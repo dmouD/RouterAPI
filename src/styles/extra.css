@@ -1,0 +1,181 @@
+.invitation {
+  padding: 28px;
+  border-color: var(--edge);
+  background: linear-gradient(120deg, var(--tint), var(--panel));
+}
+.invite-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 24px;
+  gap: 24px;
+}
+.invite-content > div:first-child {
+  align-items: start;
+  flex: 1;
+}
+.invite-content code {
+  padding: 15px;
+  width: 100%;
+  display: block;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  font-size: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.invite-content svg#invite-code {
+  box-shadow: var(--shadow);
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+.invite-stats h1 {
+  margin-top: 12px;
+}
+.user-summary {
+  padding: 24px 28px;
+  gap: 18px;
+}
+.user-summary .symbol {
+  height: 56px;
+  width: 56px;
+  font-size: 21px;
+  border-radius: 16px;
+}
+.user-summary p {
+  font-size: 13px;
+  margin-top: 5px;
+}
+.user-summary .badge {
+  margin-left: auto;
+}
+.settings-card {
+  padding: 26px;
+}
+.settings-card.stack {
+  gap: 20px;
+}
+.settings-card .row p {
+  font-size: 13px;
+}
+.settings-card.stack-sm h2 {
+  margin-top: 8px;
+}
+.changelog h1 {
+  font-size: 30px;
+}
+.changelog > p {
+  font-size: 16px;
+  color: var(--muted);
+}
+.release-search {
+  width: min(380px, 100%);
+  position: relative;
+}
+.release-search svg {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  color: var(--muted);
+}
+.release-search input[type='search'] {
+  padding-left: 38px;
+  border-radius: 8px;
+  min-height: 44px;
+}
+.changelog > .choices {
+  border-radius: 0;
+  background: none;
+  display: flex;
+  gap: 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 16px 0;
+  margin-bottom: 22px;
+}
+.changelog > .choices button {
+  font-size: 14px;
+  border: 1px solid transparent;
+  line-height: 1.35;
+}
+.changelog > .choices button[aria-pressed='true'] {
+  border-color: var(--line);
+}
+.release {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.release-main {
+  padding: 24px 28px;
+}
+.release-main .between {
+  align-items: start;
+}
+.release-main .btn {
+  flex: none;
+}
+.release h2 {
+  font-size: 26px;
+  line-height: 1.4;
+}
+.release .badge {
+  margin-top: 10px;
+}
+.release-meta {
+  margin-block: 12px 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.release-meta img {
+  border-radius: 6px;
+}
+.release-main p,
+.release-main ul {
+  line-height: 1.8;
+  font-size: 16px;
+  color: var(--fg);
+}
+.release-main ul {
+  margin-top: 16px;
+}
+.release .panel-foot {
+  background: var(--bg);
+  padding: 12px 28px;
+  justify-content: start;
+  gap: 20px;
+  color: var(--fg);
+}
+.release .panel-foot .badge {
+  margin: 0;
+}
+.release .chip {
+  font-size: 16px;
+  padding: 4px 10px;
+}
+@media (max-width: 760px) {
+  .invite-content {
+    flex-direction: column;
+  }
+  .invitation,
+  .settings-card,
+  .user-summary,
+  .release-main {
+    padding: 18px;
+  }
+  .release h2 {
+    font-size: 20px;
+  }
+  .release-main .between {
+    flex-wrap: wrap;
+  }
+  .changelog > .choices button {
+    padding-inline: 10px;
+  }
+  .release-main p,
+  .release-main ul {
+    font-size: 14px;
+  }
+}

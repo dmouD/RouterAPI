@@ -1,0 +1,356 @@
+.connection-modal {
+  --connect-fill: #f0f7f3;
+  --connect-edge: #c7e6d3;
+  --connect-checked: #65b587;
+  --connect-text: #387959;
+  --connect-stroke: #e2e8f0;
+  width: 650px;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  border-color: var(--connect-stroke);
+}
+[data-theme='dark'] .connection-modal {
+  --connect-fill: var(--tint);
+  --connect-edge: var(--edge);
+  --connect-checked: #34b785;
+  --connect-text: var(--accent);
+  --connect-stroke: #334155;
+}
+.connection-modal .modal-title {
+  margin-bottom: 4px;
+}
+.connection-modal .modal-title h2 {
+  font-weight: 650;
+}
+.connection-modal .modal-title .icon-button {
+  align-self: flex-start;
+  margin-block: 0 -10px;
+  border: none;
+  background: transparent;
+}
+.connection-modal .modal-title .icon-button:hover {
+  background: var(--soft);
+}
+.connection-steps {
+  padding: 0 0 20px;
+  margin: 21px 0 20px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  list-style: none;
+  gap: 10px;
+  border-bottom: 1px solid var(--divider);
+}
+.connection-steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--connect-stroke);
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.connection-steps li[aria-current] {
+  border-color: var(--fg);
+  background: var(--panel);
+  color: var(--fg);
+  outline: none;
+}
+.connection-steps li span {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  background: var(--panel);
+  border: 1px solid var(--connect-stroke);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.connection-steps [aria-current] span {
+  background: var(--fg);
+  color: var(--panel);
+  border-color: var(--fg);
+}
+.connection-steps li.done,
+.connection-verified {
+  background: var(--connect-fill);
+  border-color: var(--connect-edge);
+  color: var(--connect-text);
+}
+.connection-steps .done span {
+  color: white;
+  background: var(--connect-checked);
+  border-color: var(--connect-checked);
+}
+.connection-steps .done svg {
+  width: 12px;
+  height: 12px;
+}
+.connection-body,
+.connection-auth {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.connection-body {
+  font-size: 13.5px;
+}
+.connection-line,
+.connection-alert,
+.connection-consent,
+.connection-verified {
+  padding: 14px 16px;
+  border: 1px solid var(--connect-stroke);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.connection-line,
+.connection-consent {
+  background: var(--soft);
+}
+.connection-line {
+  padding-block: 15px 14px;
+}
+.connection-line .row {
+  gap: 8px;
+}
+.connection-line strong,
+.connection-alert strong,
+.connection-progress strong {
+  font-weight: 600;
+}
+.connection-line select {
+  max-width: 50%;
+  min-height: 32px;
+  padding-block: 4px;
+}
+.connection-line-name {
+  margin-top: 10px;
+}
+.connection-line-name b {
+  font-size: 14px;
+  font-weight: 650;
+}
+.connection-line-name span {
+  background: color-mix(in srgb, var(--connect-checked) 10%, transparent);
+  color: var(--connect-text);
+  border: 1px solid color-mix(in srgb, var(--connect-checked) 30%, transparent);
+  border-radius: 18px;
+  padding: 2px 11px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.connection-line small {
+  font-size: 12px;
+}
+.connection-line > small,
+.connection-line p {
+  margin-top: 4px;
+}
+.connection-alert {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.65;
+  background: var(--warn-bg);
+  border-color: var(--warn-edge);
+  color: var(--warn);
+}
+.connection-consent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block: 4px 2px;
+  cursor: pointer;
+  font-weight: 500;
+}
+.connection-consent input[type='checkbox'] {
+  flex: none;
+  accent-color: #528e69;
+  width: 18px;
+  height: 18px;
+}
+.connection-consent.confirmed input {
+  outline: 3px solid color-mix(in srgb, var(--connect-checked) 25%, transparent);
+}
+.connection-modal .modal-title + .muted,
+.connection-body p {
+  text-wrap: pretty;
+}
+.connection-consent.confirmed {
+  border-color: var(--connect-checked);
+  background: var(--connect-fill);
+}
+.connection-next {
+  box-shadow: 0 2px 10px #0f172a2b;
+}
+.connection-foot {
+  display: flex;
+  gap: 9px;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.connection-line svg,
+.connection-foot svg,
+.connection-progress svg {
+  width: 14px;
+  height: 14px;
+}
+.connection-foot svg {
+  margin-top: 4px;
+  color: var(--quiet);
+}
+.connection-progress {
+  padding: 10px 14px;
+  margin-bottom: 2px;
+  background: var(--soft);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.connection-progress button {
+  color: var(--body);
+  font-weight: 500;
+  gap: 6px;
+}
+.connection-progress button:hover {
+  color: var(--accent);
+}
+.connection-auth {
+  border-radius: 16px;
+  padding: 20px;
+  border: 1px solid var(--connect-stroke);
+  font-size: 13px;
+}
+.connection-auth h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 14.5px;
+}
+.connection-auth h3 span {
+  background: var(--connect-fill);
+  color: var(--connect-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.connection-auth .badge {
+  margin-left: auto;
+}
+.connection-diagnostic {
+  border-radius: 10px;
+  background: var(--soft);
+  padding: 10px 14px;
+}
+.connection-diagnostic summary {
+  color: var(--body);
+  cursor: pointer;
+  font-weight: 500;
+}
+.connection-diagnostic code {
+  display: block;
+  margin: 10px 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.75;
+}
+.connection-diagnostic .row {
+  gap: 8px;
+}
+.connection-permission p {
+  margin: 10px 0;
+  color: var(--body);
+  line-height: 1.7;
+}
+.connection-permission .row {
+  gap: 10px 16px;
+  margin-top: 14px;
+}
+.connection-links,
+.connection-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 12px;
+}
+.connection-links .btn.plan-sign-in {
+  padding: 12px;
+  font-size: 14px;
+}
+.connection-verified {
+  border-color: var(--connect-edge);
+}
+.connection-verified small {
+  margin-top: 3px;
+}
+@media (max-width: 680px) {
+  .connection-modal {
+    max-height: calc(100dvh - 24px);
+    max-width: calc(100vw - 24px);
+  }
+  .connection-modal .modal-inner {
+    padding: 18px;
+  }
+  .connection-steps {
+    gap: 6px;
+    margin: 16px 0;
+    padding-bottom: 16px;
+  }
+  .connection-steps li {
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 3px;
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .connection-body,
+  .connection-auth {
+    gap: 12px;
+  }
+  .connection-line,
+  .connection-alert,
+  .connection-consent,
+  .connection-auth,
+  .connection-verified {
+    padding: 12px;
+  }
+  .connection-line select {
+    max-width: 100%;
+    width: 100%;
+  }
+  .connection-foot,
+  .connection-explain {
+    font-size: 12.5px;
+  }
+}
+@media (max-width: 520px) {
+  .connection-actions,
+  .connection-links {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .connection-progress button {
+    min-height: 34px;
+  }
+  .connection-progress {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .connection-auth h3 {
+    gap: 6px;
+  }
+}

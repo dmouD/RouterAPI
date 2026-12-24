@@ -1,0 +1,246 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { createServer as createTLS } from 'node:https'
+import { createServer } from 'node:http'
+import { connect, createServer as proxy, type Server, type Socket } from 'node:net'
+import { randomUUID } from 'node:crypto'
+import { codexFixture } from './codex-fixture.ts'
+import { planFixture } from './plan-fixture.ts'
+import { router } from '../../server/app.ts'
+import { settings } from '../../server/config.ts'
+import { staticFiles } from '../../server/static.ts'
+
+const connections = new WeakMap<Server, Set<Socket>>()
+async function listen(server: Server, port = 0) {
+  const sockets = new Set<Socket>()
+  connections.set(server, sockets)
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('测试服务未启动')
+  return address.port
+}
+async function stop(server: Server) {
+  const closed = once(server, 'close')
+  server.close()
+  for (const socket of connections.get(server) ?? []) socket.destroy()
+  await closed
+}
+
+export async function fixture(port = 0) {
+  const dir = mkdtempSync(join(tmpdir(), 'routerapi-test-'))
+  const cert = join(dir, 'test.crt')
+  const key = join(dir, 'test.key')
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+      '-days',
+      '1',
+      '-subj',
+      '/CN=upstream.test',
+      '-addext',
+      'subjectAltName=DNS:upstream.test,DNS:exit.test',
+    ],
+    { stdio: 'ignore' },
+  )
+  const tls = { key: readFileSync(key), cert: readFileSync(cert) }
+  const calls: { url: string; identity: string }[] = []
+  const targets: string[] = []
+  const failures = new Map<string, number>()
+  const exit = {
+    ip: '203.0.113.37',
+    country_code: 'us',
+    wait: undefined as Promise<void> | undefined,
+  }
+  const upstream = createTLS(tls, async (req, res) => {
+    const identity = req.headers.authorization?.slice(7) ?? ''
+    calls.push({ url: req.url ?? '', identity })
+    const reply = (data: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(data))
+    }
+    if (req.url === '/ip') {
+      const { ip, country_code, wait } = exit
+      await wait
+      return reply({ ip, country_code })
+    }
+    if (!identity.startsWith('fixture-')) return reply({ error: 'denied' }, 401)
+    if (failures.get(identity) === 429) res.setHeader('Retry-After', '120')
+    if (failures.has(identity))
+      return reply({ error: 'provider-private-detail' }, failures.get(identity))
+    if (req.url === '/v1/models')
+      return reply({ data: [{ id: 'test-model' }, { id: 'other-model' }] })
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const input = JSON.parse(Buffer.concat(chunks).toString())
+    const text = String(input.input)
+    const message = identity.endsWith('bad')
+      ? 'wrong'
+      : (text.match(/ready-\w+/)?.[0] ?? 'test output: ' + text)
+    const response = {
+      id: 'resp_' + randomUUID(),
+      object: req.url === '/v1/responses/compact' ? 'response.compaction' : 'response',
+      model: input.model,
+      status: 'completed',
+      created_at: Math.floor(Date.now() / 1000),
+      output: [
+        {
+          type: 'message',
+          id: 'msg_' + randomUUID(),
+          role: 'assistant',
+          status: 'completed',
+          content: [
+            { type: 'output_text', text: input.stream ? '你好' : message, annotations: [] },
+          ],
+        },
+      ],
+      usage: {
+        input_tokens: 12,
+        output_tokens: 5,
+        total_tokens: 17,
+        input_tokens_details: { cached_tokens: 3 },
+      },
+    }
+    res.setHeader('x-ratelimit-limit-requests', '60')
+    res.setHeader('x-ratelimit-remaining-requests', '38')
+    res.setHeader('x-ratelimit-limit-tokens', '12000')
+    res.setHeader('x-ratelimit-remaining-tokens', '9500')
+    res.setHeader('x-ratelimit-reset-tokens', '31s')
+    if (text === 'invalid') return reply({ error: 'incorrect' })
+    if (!input.stream) return reply(response)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\n',
+    )
+    if (text === 'stall') return
+    if (text === 'incomplete') {
+      res.end(
+        'event: response.incomplete\ndata: ' +
+          JSON.stringify({
+            type: 'response.incomplete',
+            response: { ...response, status: 'incomplete' },
+          }) +
+          '\n\n',
+      )
+      return
+    }
+    if (text === 'cut') {
+      res.end()
+      return
+    }
+    const end =
+      'event: response.completed\r\ndata: ' +
+      JSON.stringify({ type: 'response.completed', response }) +
+      '\r\n\r\n'
+    if (text === 'keep-open') {
+      res.write(end)
+      return
+    }
+    res.write(end.slice(0, 39))
+    setTimeout(() => res.end(end.slice(39)), 20)
+  })
+  const upstreamPort = await listen(upstream)
+
+  // 只接受测试域名且只转到上面的固定 TLS 端口。校验 SOCKS5 用户认证和远端 DNS。
+  const socks = proxy((socket) => {
+    socket.on('error', () => socket.destroy())
+    socket.once('data', (hello: Buffer) => {
+      if (hello[0] !== 5 || !hello.subarray(2).includes(2)) {
+        socket.destroy()
+        return
+      }
+      socket.write(Buffer.from([5, 2]))
+      socket.once('data', (auth: Buffer) => {
+        const user = auth.subarray(2, 2 + auth[1]).toString()
+        const password = auth.subarray(3 + auth[1]).toString()
+        if (user !== 'test-user' || password !== 'test-proxy') {
+          socket.end(Buffer.from([1, 1]))
+          return
+        }
+        socket.write(Buffer.from([1, 0]))
+        socket.once('data', (request: Buffer) => {
+          const target = request.subarray(5, 5 + request[4]).toString()
+          if (
+            request[3] !== 3 ||
+            !['upstream.test', 'exit.test'].includes(target) ||
+            request.readUInt16BE(5 + request[4]) !== 443
+          ) {
+            socket.destroy()
+            return
+          }
+          targets.push(target)
+          const dest = connect(upstreamPort, '127.0.0.1', () => {
+            socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
+            socket.pipe(dest).pipe(socket)
+          })
+          dest.on('error', () => socket.destroy())
+          socket.on('close', () => dest.destroy())
+        })
+      })
+    })
+  })
+  const proxyPort = await listen(socks, port ? port + 1 : 0)
+  const config = {
+    ...settings({
+      ROUTER_DATA_DIR: dir,
+      ROUTER_UPSTREAM_BASE_URL: 'https://upstream.test/v1',
+      ROUTER_CHECK_URL: 'https://exit.test/ip',
+      ROUTER_TRUSTED_PROXIES: '127.0.0.1:' + proxyPort,
+    }),
+    ca: tls.cert.toString(),
+    rates: { 'test-model': { input: 2, cached: 1, output: 8 } },
+  }
+  const plan = planFixture()
+  const codex = codexFixture()
+  let app = router(config, plan.network, codex.provider)
+  const files = port ? staticFiles() : undefined
+  const server = createServer((req, res) => {
+    // 浏览器测试会在本机拦截跳转，不与真实身份服务通信。
+    if (port && req.url?.startsWith('/api/chatgpt/management/open?'))
+      res.once('finish', () => {
+        if (res.statusCode === 303) codex.stats.finish()
+      })
+    void app.handle(req, res, () => (files ? files(req, res) : res.writeHead(404).end()))
+  })
+  const base = 'http://127.0.0.1:' + (await listen(server, port))
+  return {
+    dir,
+    base,
+    config,
+    calls,
+    exit,
+    failures,
+    targets,
+    proxyPort,
+    plan: plan.stats,
+    codex: codex.stats,
+    tick: () => app.tick(),
+    restart: async () => {
+      await app.close()
+      app = router(config, plan.network, codex.provider)
+    },
+    close: async () => {
+      await stop(server)
+      await app.close()
+      await stop(socks)
+      await stop(upstream)
+      rmSync(dir, { force: true, recursive: true })
+    },
+  }
+}

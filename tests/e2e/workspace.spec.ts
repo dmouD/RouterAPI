@@ -1,0 +1,231 @@
+import { test, expect, post, provision, state } from './fixture'
+const pages = [
+  ['/', '工作台'],
+  ['/guide', '接入指南'],
+  ['/proxy', '我的 ISP'],
+  ['/accounts', '我的号池'],
+  ['/chatgpt', 'ChatGPT 套餐'],
+  ['/keys', 'API 密钥'],
+  ['/usage', '使用记录'],
+  ['/iq-test', '智商测试'],
+  ['/settings', '个人设置'],
+  ['/invite', '邀请注册'],
+  ['/changelog', 'Changelog'],
+  ['/tutorial', '教程视频'],
+  ['/login', '登录私人工作空间'],
+]
+
+test('主要页面跨断点检查，无横向溢出或控制台错误', async ({ page }) => {
+  test.setTimeout(90000)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  for (const [path, name] of pages) {
+    if (path === '/login') await post(page.request, 'logout')
+    await page.goto(path)
+    await expect(page.locator('main')).toBeVisible()
+    await expect(page.locator('body')).toContainText(name)
+    for (const [width, height] of [
+      [1440, 960],
+      [1024, 768],
+      [961, 810],
+      [768, 1024],
+      [390, 844],
+      [320, 700],
+    ]) {
+      await page.setViewportSize({ width, height })
+      if (width >= 961 && path !== '/login') {
+        const profile = page.locator('.profile')
+        await expect(profile).toBeInViewport({ ratio: 1 })
+      }
+      const causes = await page.evaluate(() => {
+        if (document.documentElement.scrollWidth <= window.innerWidth) return []
+        return [...document.querySelectorAll('body *')]
+          .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1)
+          .slice(0, 5)
+          .map((el) => el.tagName + '.' + el.className)
+      })
+      expect.soft(causes, path + ' ' + width + 'px').toEqual([])
+    }
+  }
+  expect(errors).toEqual([])
+})
+
+test('本地服务不提供仓库说明文件', async ({ request }) => {
+  for (const path of ['/README.md', '/@fs/' + process.cwd() + '/README.md', '/AGENTS.md']) {
+    const response = await request.get(path)
+    expect([403, 404]).toContain(response.status())
+  }
+})
+
+test('教程支持播放、切换倍速、跳转和加载字幕', async ({ page }) => {
+  await page.goto('/tutorial')
+  const video = page.locator('video')
+  await page.getByRole('button', { name: '点击播放 · 接入流程与中文字幕' }).click()
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false)
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.textTracks[0]?.cues?.length))
+    .toBe(18)
+  await page.getByRole('button', { name: '1.5x' }).click()
+  await expect(video).toHaveJSProperty('playbackRate', 1.5)
+  await page.getByRole('button', { name: /00:30.*创建 API 密钥/ }).click()
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime))
+    .toBeGreaterThanOrEqual(30)
+  await expect(video).toHaveJSProperty('duration', 54)
+})
+
+test('退出后需重新登录，回到原访问页面', async ({ page, member }) => {
+  await page.goto('/guide')
+  await page.getByRole('button', { name: '退出' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await page.goto('/accounts')
+  await expect(page).toHaveURL(/\/login$/)
+  expect((await state(page.request)).workspace).toBeNull()
+  await page.getByRole('button', { name: /使用 CDK 注册/ }).click()
+  await expect(page.getByText('CDK 激活码')).toBeVisible()
+  await page.getByRole('button', { name: /返回登录/ }).click()
+  await page.getByRole('button', { name: '随机重构' }).click()
+  await page.getByLabel('邮箱地址').fill(member.email)
+  await page.getByLabel('登录密码', { exact: true }).fill(member.password)
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: '进入工作空间' }).click()
+  await expect(page).toHaveURL(/accounts$/)
+  expect((await state(page.request)).workspace?.user.email).toBe(member.email)
+})
+
+test('邀请重置、预览和更新日志筛选', async ({ page, browser }) => {
+  await page.goto('/invite')
+  const url = await page.locator('.invitation code').innerText()
+  await expect(page.locator('#invite-code')).toBeVisible()
+  await page.getByRole('button', { name: '重置邀请码' }).click()
+  await page.getByRole('button', { name: '取消' }).click()
+  await expect(page.locator('.invitation code')).toHaveText(url)
+  await page.getByRole('button', { name: '重置邀请码' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '重置' }).click()
+  await expect(page.locator('.invitation code')).not.toHaveText(url)
+  await page.getByRole('button', { name: '预览邀请页' }).click()
+  await expect(page.getByText('免 CDK 邀请注册')).toBeVisible()
+  const guest = await browser.newPage()
+  await guest.goto(url)
+  await guest.getByLabel('邮箱地址').fill('inactive@example.com')
+  await guest.getByLabel('登录密码', { exact: true }).fill('invalid-link')
+  await guest.getByRole('button', { name: '注册并进入工作空间' }).click()
+  await expect(guest.getByRole('alert')).toContainText('邀请链接已失效')
+  await guest.close()
+  await page.goto('/changelog')
+  await page.getByRole('searchbox').fill('R41')
+  await expect(page.locator('article')).toContainText('额度重置券')
+  await page.getByRole('searchbox').fill('R46')
+  await expect(page.locator('article')).toHaveCount(1)
+  await page.getByRole('button', { name: '展开详情' }).click()
+  await expect(page.locator('article ul')).toBeVisible()
+  await page.getByRole('button', { name: 'Pre-release' }).click()
+  await expect(page.getByText('没有匹配的版本')).toBeVisible()
+})
+
+test('模型测试与统计、筛选、导出及工作台联动', async ({ page }) => {
+  const { key } = await provision(page.request)
+  await page.goto('/iq-test')
+  await page.getByLabel('使用我的 API 密钥').selectOption(key.id)
+  await page.getByLabel('测试模型').selectOption('test-model')
+  await page.getByRole('button', { name: '立即生成' }).click()
+  await page.getByRole('button', { name: '确认调用' }).click()
+  await expect(page.locator('figure')).toContainText('鹈鹕')
+  await page.getByRole('button', { name: '糖果测试' }).click()
+  await page.getByRole('button', { name: '立即生成' }).click()
+  await page.getByRole('button', { name: '确认调用' }).click()
+  await expect(page.locator('figure')).toContainText('35 颗糖果')
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: '开启每小时测试' }).click()
+  await expect(page.getByText(/下次运行/)).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: '关闭每小时测试' }).click()
+  await page.getByRole('button', { name: '确认关闭' }).click()
+  await expect(page.getByText('已关闭', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'API 调用' }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(3)
+  await expect(page.locator('.usage-stat').first().locator('strong')).toHaveText('3')
+  await page.getByLabel('请求类别').selectOption('糖果测试')
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await page.getByRole('button', { name: '重置' }).click()
+  await page.getByRole('button', { name: '列设置' }).click()
+  await page.getByLabel('IP', { exact: true }).uncheck()
+  await page.getByRole('button', { name: '完成' }).click()
+  await expect(page.getByRole('columnheader', { name: 'IP' })).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出 CSV' }).click()
+  expect((await download).suggestedFilename()).toBe('usage.csv')
+  await page.getByRole('link', { name: '工作台' }).click()
+  await expect(page.locator('.stats a').nth(1).locator('strong')).toHaveText('3')
+})
+
+test('网关通过服务端鉴权，停用立即生效', async ({ page, request }) => {
+  const { key } = await provision(page.request)
+  const headers = { Authorization: 'Bearer ' + key.value }
+  expect((await request.post('/__demo/state')).status()).toBe(404)
+  const noKey = await request.get('/v1/models')
+  expect(noKey.status()).toBe(401)
+  const models = await request.get('/v1/models', { headers })
+  expect((await models.json()).data[0].id).toEqual('test-model')
+  const example = { model: 'test-model', input: 'Hello' }
+  const result = await request.post('/v1/responses', { headers, data: example })
+  expect((await result.json()).output[0].content[0].text).toContain('test output: Hello')
+  const sse = await request.post('/v1/responses', { headers, data: { ...example, stream: true } })
+  expect(sse.headers()['content-type']).toMatch(/text\/event-stream/)
+  const events = (await sse.text())
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)))
+  expect(events.at(-1).type).toBe('response.completed')
+  expect(
+    events
+      .filter((e) => e.type === 'response.output_text.delta')
+      .map((e) => e.delta)
+      .join(''),
+  ).toEqual('你好')
+  const wrongModel = await request.post('/v1/responses', {
+    headers,
+    data: { ...example, model: 'unknown' },
+  })
+  expect(wrongModel.status()).toBe(400)
+  const wrongType = await request.post('/v1/responses', { headers, data: '{}' })
+  expect(wrongType.status()).toBe(415)
+  const broken = await request.post('/v1/responses', {
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    data: '{no',
+  })
+  expect(broken.status()).toBe(400)
+  await page.goto('/usage')
+  await expect(page.locator('tbody tr')).toHaveCount(3)
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('status')).toContainText('已刷新')
+  await expect(page.locator('tbody tr')).toHaveCount(3)
+  await page.getByRole('link', { name: 'API 密钥', exact: true }).click()
+  await page.getByRole('button', { name: '停用' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '停用' }).click()
+  await expect.poll(async () => (await request.get('/v1/models', { headers })).status()).toBe(401)
+})
+
+test('窄屏长名称可换行，跨标签停用密钥会更新接入指南', async ({ page, context }) => {
+  const long = 'demo'.repeat(16)
+  await provision(page.request, long)
+  await page.setViewportSize({ width: 320, height: 690 })
+  for (const path of ['/', '/accounts', '/proxy', '/keys', '/guide']) {
+    await page.goto(path)
+    await expect(page.locator('h1').first()).toBeVisible()
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      path,
+    ).toBeLessThanOrEqual(320)
+  }
+  await expect(page.getByRole('button', { name: '导入 Cockpit Tools' })).toBeVisible()
+  const other = await context.newPage()
+  await other.goto('/keys')
+  await other.getByRole('button', { name: '停用' }).click()
+  await other.getByRole('dialog').getByRole('button', { name: '停用' }).click()
+  await expect(page.getByRole('link', { name: '前往创建 API 密钥' })).toHaveCount(2)
+  await other.close()
+})

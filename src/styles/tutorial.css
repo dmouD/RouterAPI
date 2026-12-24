@@ -1,0 +1,122 @@
+.tutorial {
+  overflow: hidden;
+  background: var(--soft);
+}
+.player {
+  background: #080d16;
+  position: relative;
+}
+.player video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16/9;
+  max-height: min(65vh, 540px);
+  object-fit: contain;
+}
+.player video::cue {
+  font-size: 95%;
+  background: #0f172acf;
+  color: white;
+}
+.play-overlay {
+  position: absolute;
+  inset: 0 0 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-direction: column;
+  color: white;
+  background: linear-gradient(180deg, #0f172a26, #0f172a59 90%, transparent);
+}
+.play-overlay span {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: #10b981e8;
+  border: 2px solid #9cf8d3;
+  box-shadow: 0 8px 30px #10b98177;
+}
+.play-overlay span svg {
+  width: 30px;
+  height: 30px;
+}
+.play-overlay b {
+  font-weight: 500;
+  padding: 6px 14px;
+  background: #0f172abc;
+  border-radius: 24px;
+}
+.chapters {
+  padding: 12px 18px;
+  font-size: 12px;
+  color: var(--muted);
+  gap: 8px;
+}
+.chapters .chip {
+  font-size: 12px;
+  gap: 6px;
+  padding: 6px 11px;
+}
+.chapters code {
+  font-size: 11px;
+}
+.quick-start {
+  margin-top: 18px;
+}
+.quick-start > p {
+  margin-top: -12px;
+  font-size: 13px;
+}
+.quick-start article {
+  padding: 16px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.quick-start article .chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  min-height: 26px;
+}
+.quick-start article .chip svg {
+  width: 12px;
+}
+.quick-start b {
+  background: #0f172a;
+  color: #fff;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.quick-start svg,
+.quick-start a:hover {
+  color: var(--accent);
+}
+.quick-start a p {
+  margin-top: 6px;
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .player video {
+    max-height: none;
+  }
+  .play-overlay {
+    bottom: 32px;
+    gap: 8px;
+  }
+  .play-overlay span {
+    width: 48px;
+    height: 48px;
+  }
+  .play-overlay span svg {
+    width: 20px;
+    height: 20px;
+  }
+  .play-overlay b {
+    font-size: 12px;
+  }
+}

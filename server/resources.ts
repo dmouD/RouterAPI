@@ -1,0 +1,464 @@
+import { z } from 'zod'
+import { type Config, idField, modelField, nameField, Problem, requireThat } from './config.ts'
+import { type Store, digest, id, random } from './store.ts'
+import {
+  accountById,
+  accounts,
+  connection,
+  keyById,
+  limitFor,
+  lineById,
+  upstreamKey,
+  type SavedAccount,
+} from './repository.ts'
+import {
+  checkExit,
+  queryModels,
+  readUpstream,
+  resolveProxy,
+  through,
+  type Connection,
+} from './transport.ts'
+import { measure, textContent, type Trace } from './meter.ts'
+import { plans } from '../src/lib/workspace.ts'
+import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
+import { Limiter } from './http.ts'
+
+const ref = z.object({ id: idField })
+const apiToken = z
+  .string()
+  .trim()
+  .min(8)
+  .max(4096)
+  .regex(/^[!-~]+$/)
+const discover = z.object({ token: apiToken, lineId: idField })
+const confirm = z.object({ confirm: z.literal(true) })
+type Exit = Awaited<ReturnType<typeof checkExit>>
+type Temporary = { owner: string; expires: number } & (
+  | { kind: 'proxy'; line: Connection; check: Exit }
+  | { kind: 'account'; models: string[]; lineId: string; token: string }
+)
+
+export class Resources {
+  db: Store
+  config: Config
+  tickets = new Map<string, Temporary>()
+  limiter = new Limiter()
+  onKeyRevoked?: (keyId: string) => void
+  private rechecking = new Map<string, symbol>()
+  constructor(db: Store, config: Config) {
+    this.db = db
+    this.config = config
+  }
+  clean() {
+    this.limiter.clean()
+    for (const [key, t] of this.tickets) if (t.expires <= Date.now()) this.tickets.delete(key)
+  }
+  private lookup(owner: string, ticket: string) {
+    const value = this.tickets.get(ticket)
+    requireThat(
+      value && value.owner === owner && value.expires > Date.now(),
+      409,
+      '检测结果已过期，请重新检测',
+    )
+    return value
+  }
+  async lines(owner: string, path: string, body: unknown) {
+    const db = this.db
+    if (path === '/api/lines/check') {
+      this.limiter.allow('check:' + owner, 12)
+      const line = await resolveProxy(this.config, body)
+      const check = await checkExit(this.config, line)
+      const ticket = id()
+      this.tickets.set(ticket, { kind: 'proxy', line, check, owner, expires: Date.now() + 300000 })
+      return { ticket, ...check }
+    }
+    if (path === '/api/lines/create') {
+      const input = z
+        .object({ ticket: idField, name: nameField, note: z.string().trim().max(120) })
+        .parse(body)
+      const cached = this.lookup(owner, input.ticket)
+      requireThat(cached.kind === 'proxy', 400, '线路检测无效')
+      const { line, check } = cached
+      const lineId = id()
+      db.atomic(() => {
+        const count = db.one<{ n: number }>(
+          'SELECT COUNT(*) AS n FROM lines WHERE owner=?',
+          owner,
+        )!.n
+        requireThat(count < 10, 409, '已达到 10 条线路上限')
+        db.run(
+          'INSERT INTO lines(id,owner,name,host,port,note,sealed,exitIp,checkedAt,latency,healthy,priority,country) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          lineId,
+          owner,
+          input.name,
+          line.host,
+          line.port,
+          input.note,
+          db.seal('line:' + owner + ':' + lineId, JSON.stringify(line)),
+          check.exitIp,
+          check.checkedAt,
+          check.latency,
+          1,
+          count === 0 ? 1 : 0,
+          check.country,
+        )
+      })
+      this.tickets.delete(input.ticket)
+      return { id: lineId }
+    }
+    const input = ref.parse(body)
+    if (path === '/api/lines/recheck') return this.recheck(owner, input.id)
+    const line = lineById(db, owner, input.id, false)
+    switch (path) {
+      case '/api/lines/default':
+        db.run('UPDATE lines SET priority=(id=?) WHERE owner=?', line.id, owner)
+        return {}
+      case '/api/lines/delete':
+        requireThat(
+          !db.one('SELECT 1 FROM accounts WHERE owner=? AND lineId=?', owner, line.id),
+          409,
+          '请先移除或重新绑定正在使用该线路的账号',
+        )
+        requireThat(
+          !db.one('SELECT 1 FROM chatgpt_lines WHERE owner=? AND lineId=?', owner, line.id),
+          409,
+          '此线路已绑定 ChatGPT 账号，请先重新授权更换出口或移除连接',
+        )
+        db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, line.id)
+        return {}
+      default:
+        throw new Problem(404, '未找到线路操作')
+    }
+  }
+
+  async recheck(owner: string, lineId: string) {
+    const db = this.db
+    const line = lineById(db, owner, lineId, false)
+    this.limiter.allow('check:' + owner, 12)
+    const current = Symbol()
+    this.rechecking.set(lineId, current)
+    try {
+      const check = await checkExit(this.config, connection(db, line))
+      requireThat(this.rechecking.get(lineId) === current, 409, '该出口已有新的检测，请刷新后重试')
+      requireThat(
+        db.run(
+          'UPDATE lines SET exitIp=?,country=?,checkedAt=?,latency=?,healthy=1 WHERE owner=? AND id=?',
+          check.exitIp,
+          check.country,
+          check.checkedAt,
+          check.latency,
+          owner,
+          lineId,
+        ),
+        404,
+        '该线路已被移除',
+      )
+      return check
+    } catch (e) {
+      if (this.rechecking.get(lineId) === current)
+        db.run(
+          'UPDATE lines SET healthy=0,checkedAt=? WHERE owner=? AND id=?',
+          Date.now(),
+          owner,
+          lineId,
+        )
+      throw e
+    } finally {
+      if (this.rechecking.get(lineId) === current) this.rechecking.delete(lineId)
+    }
+  }
+
+  private async probe(owner: string, line: Connection, token: string, model: string, name: string) {
+    const trace: Trace = {
+      key: { owner, name: '接入质检', id: 'probe' },
+      accountName: name,
+      model,
+      task: '模型质检',
+      endpoint: '/v1/responses',
+      ip: '服务端',
+      strength: '默认',
+      variant: false,
+      stream: false,
+      start: Date.now(),
+    }
+    const code = 'ready-' + id().slice(0, 8)
+    const body = Buffer.from(
+      JSON.stringify({
+        model,
+        input: 'Reply with exactly this string and no other text: ' + code,
+        store: false,
+        max_output_tokens: 256,
+      }),
+    )
+    let data: unknown
+    let status = 502
+    try {
+      const up = await through(this.config, line, this.config.upstream + '/responses', {
+        token,
+        body,
+      })
+      data = (await readUpstream(up)).data
+      const complete = z.object({ status: z.literal('completed') }).safeParse(data).success
+      requireThat(
+        complete && textContent(data).includes(code),
+        422,
+        '模型未完成本次质检，请核对所选模型与额度',
+      )
+      status = 200
+      return limitsFrom(up.headers, model)
+    } catch (e) {
+      if (e instanceof Problem) status = e.status
+      throw e
+    } finally {
+      measure(this.db, this.config, trace, status, data)
+    }
+  }
+
+  private async refresh(account: SavedAccount, check = false) {
+    const { owner, id: accountId } = account
+    const line = connection(this.db, lineById(this.db, owner, account.lineId))
+    const token = upstreamKey(this.db, account)
+    try {
+      const models = await queryModels(this.config, line, token)
+      if (check) {
+        requireThat(
+          models.includes(account.probeModel),
+          422,
+          '原质检模型已不可用，请重新授权并指定可用模型',
+        )
+        const sample = await this.probe(owner, line, token, account.probeModel, account.name)
+        saveLimits(this.db, account, sample)
+      }
+      this.db.run(
+        `UPDATE accounts SET models=?,status=?,reason='',cooldown=0,checkedAt=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=?`,
+        JSON.stringify(models),
+        check ? '正常' : account.status,
+        check ? Date.now() : account.checkedAt,
+        owner,
+        accountId,
+        account.sealed,
+        account.status,
+        account.cooldown,
+      )
+      return { models }
+    } catch (e) {
+      const failure = e instanceof Problem ? e : new Problem(502, '上游连接失败')
+      const lost = [401, 403].includes(failure.status)
+      const transient = !check && (failure.status === 429 || failure.status >= 500)
+      this.db.run(
+        'UPDATE accounts SET status=?,reason=?,cooldown=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=?',
+        lost ? '掉授权' : transient ? account.status : '待处理',
+        failure.message,
+        transient ? Date.now() + retryDelay(undefined, failure.status) : 0,
+        owner,
+        accountId,
+        account.sealed,
+        account.status,
+        account.cooldown,
+      )
+      throw failure
+    }
+  }
+
+  private async createAccount(owner: string, body: unknown) {
+    const input = confirm
+      .extend({
+        ticket: idField,
+        name: nameField,
+        model: modelField,
+        plan: z.enum(plans).default('API'),
+        replace: idField.optional(),
+      })
+      .parse(body)
+    const cached = this.lookup(owner, input.ticket)
+    requireThat(cached.kind === 'account', 400, '授权结果无效')
+    const { models, lineId, token } = cached
+    requireThat(models.includes(input.model), 400, '请从授权账号的模型目录选择质检模型')
+    const line = connection(this.db, lineById(this.db, owner, lineId))
+    const accountId = input.replace ?? id()
+    const fingerprint = digest(token)
+    const validate = () => {
+      lineById(this.db, owner, lineId)
+      if (input.replace) accountById(this.db, owner, accountId)
+      else
+        requireThat(
+          accounts(this.db, owner).length < limitFor(this.db, owner),
+          409,
+          '已达到账号名额上限',
+        )
+      requireThat(
+        !this.db.one(
+          'SELECT 1 FROM accounts WHERE owner=? AND id<>? AND (fingerprint=? OR name=?)',
+          owner,
+          accountId,
+          fingerprint,
+          input.name,
+        ),
+        409,
+        '该凭据或账号名称已存在',
+      )
+    }
+    validate()
+    this.tickets.delete(input.ticket)
+    const sample = await this.probe(owner, line, token, input.model, input.name)
+    this.db.atomic(() => {
+      validate()
+      const secret = this.db.seal('account:' + owner + ':' + accountId, token)
+      this.db.run(
+        `INSERT INTO accounts(id,owner,name,lineId,plan,status,models,probeModel,checkedAt,sealed,fingerprint)
+        VALUES(?,?,?,?,?,'正常',?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,lineId=excluded.lineId,plan=excluded.plan,
+        status='正常',models=excluded.models,probeModel=excluded.probeModel,checkedAt=excluded.checkedAt,
+        sealed=excluded.sealed,fingerprint=excluded.fingerprint,reason='',cooldown=0 WHERE owner=excluded.owner`,
+        accountId,
+        owner,
+        input.name,
+        lineId,
+        input.plan,
+        JSON.stringify(models),
+        input.model,
+        Date.now(),
+        secret,
+        fingerprint,
+      )
+      if (input.replace) {
+        this.db.run('DELETE FROM bindings WHERE owner=? AND accountId=?', owner, accountId)
+        this.db.run('DELETE FROM rate_samples WHERE accountId=?', accountId)
+      }
+      saveLimits(this.db, { id: accountId, owner, sealed: secret }, sample)
+      this.db.run('UPDATE users SET activated=1 WHERE id=?', owner)
+    })
+    return { id: accountId }
+  }
+
+  async account(owner: string, path: string, body: unknown) {
+    const db = this.db
+    if (path === '/api/accounts/discover') {
+      this.limiter.allow('auth:' + owner, 12)
+      const { lineId, token } = discover.parse(body)
+      const line = connection(db, lineById(db, owner, lineId))
+      const models = await queryModels(this.config, line, token)
+      const ticket = id()
+      this.tickets.set(ticket, {
+        kind: 'account',
+        owner,
+        expires: Date.now() + 300000,
+        lineId,
+        token,
+        models,
+      })
+      return { ticket, models }
+    }
+    if (path === '/api/accounts/create') return this.createAccount(owner, body)
+    if (path === '/api/accounts/catalog') {
+      this.limiter.allow('catalog:' + owner, 10)
+      const list = accounts(db, owner).filter(
+        (a) => a.status === '正常' && a.cooldown <= Date.now(),
+      )
+      const results = await Promise.allSettled(list.map((a) => this.refresh(a)))
+      return { failed: results.filter((r) => r.status === 'rejected').length }
+    }
+    const input = ref.parse(body)
+    const account = accountById(db, owner, input.id)
+    if (path === '/api/accounts/edit') {
+      const info = z
+        .object({
+          name: nameField,
+          plan: z.enum(plans),
+          expires: z.union([z.literal(''), z.iso.date()]),
+        })
+        .parse(body)
+      db.atomic(() => {
+        db.run(
+          'UPDATE accounts SET name=?,plan=? WHERE owner=? AND id=?',
+          info.name,
+          info.plan,
+          owner,
+          account.id,
+        )
+        db.run('INSERT OR REPLACE INTO account_notes VALUES(?,?)', account.id, info.expires)
+      })
+      return {}
+    }
+    if (path === '/api/accounts/delete') {
+      db.atomic(() => {
+        db.run('DELETE FROM bindings WHERE owner=? AND accountId=?', owner, account.id)
+        db.run('DELETE FROM accounts WHERE owner=? AND id=?', owner, account.id)
+      })
+      return {}
+    }
+    if (path === '/api/accounts/pause') {
+      requireThat(account.status === '正常', 409, '当前账号未参与调度')
+      db.run("UPDATE accounts SET status='已暂停' WHERE owner=? AND id=?", owner, account.id)
+      return {}
+    }
+    if (path === '/api/accounts/resume') {
+      requireThat(account.status === '已暂停', 409, '请重新质检或重新授权')
+      lineById(db, owner, account.lineId)
+      db.run("UPDATE accounts SET status='正常' WHERE owner=? AND id=?", owner, account.id)
+      return {}
+    }
+    if (path === '/api/accounts/check') {
+      confirm.parse(body)
+      requireThat(account.cooldown <= Date.now(), 429, '请等待冷却结束后再重新质检')
+      this.limiter.allow('test:' + owner, 10)
+      return this.refresh(account, true)
+    }
+    throw new Problem(404, '未找到账号操作')
+  }
+
+  keys(owner: string, path: string, body: unknown, local: boolean) {
+    const db = this.db
+    if (path === '/api/keys/create') {
+      const { name, scope, confirm } = z
+        .strictObject({
+          name: nameField,
+          scope: z.enum(['api', 'chatgpt']).default('api'),
+          confirm: z.literal(true).optional(),
+        })
+        .parse(body)
+      if (scope === 'chatgpt') {
+        requireThat(local, 403, '套餐密钥仅供本人在本机使用')
+        requireThat(confirm, 400, '请明确确认使用 ChatGPT 套餐额度')
+      }
+      const keyId = id()
+      const value = 'rp-' + random()
+      db.run(
+        'INSERT INTO keys(id,owner,name,active,createdAt,hint,hash,sealed,scope) VALUES (?,?,?,?,?,?,?,?,?)',
+        keyId,
+        owner,
+        name,
+        1,
+        Date.now(),
+        value.slice(-5),
+        digest(value),
+        db.seal('key:' + owner + ':' + keyId, value),
+        scope,
+      )
+      return { id: keyId, value }
+    }
+    const { id: keyId } = ref.parse(body)
+    const key = keyById(db, owner, keyId)
+    if (key.scope === 'chatgpt' && (path === '/api/keys/reveal' || path === '/api/keys/enable'))
+      requireThat(local, 403, '套餐密钥仅供本人在本机使用')
+    if (path === '/api/keys/reveal') {
+      this.limiter.allow('reveal:' + owner, 30)
+      requireThat(key.active, 409, '已停用的密钥不可导出')
+      return { value: db.open('key:' + owner + ':' + keyId, key.sealed) }
+    }
+    if (path === '/api/keys/enable') {
+      db.run('UPDATE keys SET active=1 WHERE owner=? AND id=?', owner, keyId)
+    } else {
+      requireThat(['/api/keys/disable', '/api/keys/delete'].includes(path), 404, '未找到密钥操作')
+      db.atomic(() => {
+        db.run('DELETE FROM jobs WHERE owner=? AND keyId=?', owner, keyId)
+        if (path === '/api/keys/delete')
+          db.run('DELETE FROM keys WHERE owner=? AND id=?', owner, keyId)
+        else db.run('UPDATE keys SET active=0 WHERE owner=? AND id=?', owner, keyId)
+      })
+      if (key.scope === 'chatgpt') this.onKeyRevoked?.(keyId)
+    }
+    return {}
+  }
+}

@@ -1,0 +1,109 @@
+.plan-pool-strip {
+  padding: 16px var(--gap);
+  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.plan-pool-strip small {
+  margin-top: 6px;
+}
+.plan-pool-strip .warning {
+  flex-basis: 100%;
+}
+.plan-account > .plan-account-info {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.plan-account .plan-account-actions {
+  flex: 0 1 332px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.plan-warning {
+  color: var(--warn);
+}
+.plan-quota-dialog,
+.quota-details {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.quota-summary {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.quota-summary b {
+  color: var(--accent);
+}
+.quota-summary strong {
+  color: var(--body);
+}
+.quota-details {
+  padding: 16px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.quota-details > .row strong {
+  font-size: 14px;
+}
+.quota-bucket {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px 18px;
+}
+.quota-bucket > strong,
+.quota-bucket > small {
+  grid-column: 1/-1;
+}
+.quota-bucket > strong {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.quota-item progress {
+  display: block;
+  height: 7px;
+  width: 100%;
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+  accent-color: var(--accent);
+  margin: 6px 0;
+  background: var(--line);
+}
+.quota-item progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.quota-item progress::-webkit-progress-value {
+  background: var(--green);
+  border-radius: 8px;
+}
+.quota-item strong {
+  color: var(--accent);
+}
+@media (max-width: 1120px) {
+  .plan-account .plan-account-actions {
+    justify-content: flex-start;
+    flex: auto;
+  }
+}
+
+.quota-more summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+}
+.quota-more .quota-bucket {
+  margin-top: 10px;
+}

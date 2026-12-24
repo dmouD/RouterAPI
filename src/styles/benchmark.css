@@ -1,0 +1,137 @@
+.benchmark .page-title > .title-actions > .choices {
+  margin-right: 30px;
+  counter-reset: option;
+}
+.benchmark .title-actions .choices button {
+  counter-increment: option;
+}
+.benchmark .title-actions .choices button::before {
+  content: counter(option);
+  background: var(--tint);
+  border-radius: 50%;
+  padding: 3px 6px;
+  margin-right: 7px;
+  font-size: 11px;
+}
+.benchmark .grid-2 {
+  gap: 24px;
+}
+.benchmark-controls,
+.benchmark-prompt {
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.benchmark-controls .row + p,
+.benchmark-prompt h2 + p {
+  margin-top: -12px;
+}
+.benchmark-controls .row + p {
+  margin-bottom: 20px;
+}
+.benchmark-controls label {
+  font-weight: 600;
+}
+.benchmark-controls a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.consent {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  padding: 15px;
+  background: var(--tint);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+.consent input {
+  margin-top: 4px;
+  flex: none;
+}
+.prompt {
+  border-radius: 0 12px 12px 0;
+  border-left: 3px solid var(--green);
+  background: var(--soft);
+  padding: 20px;
+  line-height: 1.9;
+}
+.benchmark-prompt .note {
+  background: var(--panel);
+}
+.benchmark-results {
+  margin-top: 24px;
+  background: linear-gradient(var(--panel), var(--soft));
+}
+.benchmark-results .empty {
+  background: var(--panel);
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  padding-block: 44px;
+}
+.benchmark-results figure {
+  overflow: hidden;
+}
+.benchmark-results figcaption {
+  padding: 14px;
+}
+.pelican,
+.test-answer {
+  aspect-ratio: 16/9;
+  display: block;
+  width: 100%;
+}
+.test-answer {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 18px;
+  max-height: 240px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 14px;
+}
+.benchmark-results figure {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.benchmark-results figure > .btn {
+  margin: 14px 14px 0;
+}
+.model-output {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.7 var(--mono);
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+
+@media (max-width: 1300px) {
+  .benchmark .page-title {
+    flex-direction: column;
+    align-items: start;
+  }
+  .benchmark .title-actions {
+    max-width: 100%;
+  }
+  .benchmark .page-title > .title-actions > .choices {
+    margin-right: 0;
+  }
+}
+@media (max-width: 760px) {
+  .benchmark-controls,
+  .benchmark-prompt {
+    padding: 18px;
+  }
+  .benchmark .choices button {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .benchmark .title-actions .choices button::before {
+    display: none;
+  }
+}

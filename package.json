@@ -1,0 +1,47 @@
+{
+  "name": "routerapi",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "check": "tsc --noEmit && prettier --check .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "record:tutorial": "npm run build && node --experimental-strip-types scripts/record-tutorial.mjs",
+    "chatgpt": "node --experimental-strip-types scripts/chatgpt.ts",
+    "start": "node --experimental-strip-types server/start.ts"
+  },
+  "dependencies": {
+    "eventsource-parser": "^3.1.1",
+    "ipaddr.js": "^2.5.0",
+    "jose": "^6.3.1",
+    "lucide-react": "^1.96.0",
+    "otpauth": "^9.6.0",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^7.18.8",
+    "sirv": "^3.0.2",
+    "socks-proxy-agent": "^8.0.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "openai": "^7.82.1",
+    "prettier": "^3.10.3",
+    "typescript": "5.9",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

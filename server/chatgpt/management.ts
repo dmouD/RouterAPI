@@ -1,0 +1,391 @@
+import { z } from 'zod'
+import { quota, type Managed } from '../../src/lib/quota.ts'
+import { Problem, requireThat } from '../config.ts'
+import { id, type Store } from '../store.ts'
+import type { CodexClient, CodexProvider } from './codex.ts'
+import type { Profiles } from './profiles.ts'
+import { verifyAccount, readQuota } from './quota.ts'
+
+const lifetime = 10 * 60000
+const interval = 5 * 60000
+const login = z.object({
+  type: z.literal('chatgpt'),
+  loginId: z.string().min(1),
+  authUrl: z.string().max(16384),
+})
+const stale = '本次管理授权已结束，请重新发起'
+const retry = '未能读取 Codex 额度，将自动重试'
+type Session = { owner: string; sid: string }
+type Pending = Session & {
+  profileId: string
+  slot: string
+  flow: string
+  until: number
+  stop: AbortController
+  launch?: string
+  data?: Managed
+  error?: string
+}
+type Row = {
+  owner: string
+  profileId: string
+  slot: string
+  snapshot: string
+  checkedAt: number
+  nextAt: number
+  error: string
+  failures: number
+}
+
+function authorizationUrl(raw: unknown) {
+  const parsed = login.safeParse(raw)
+  const url = parsed.success ? URL.parse(parsed.data.authUrl) : null
+  requireThat(
+    parsed.success &&
+      url &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      ['https://auth.openai.com', 'https://chatgpt.com'].includes(url.origin),
+    502,
+    'Codex 未提供可用的 OpenAI 授权链接',
+  )
+  const callbacks = url.searchParams.getAll('redirect_uri')
+  if (callbacks.length) {
+    const callback = URL.parse(callbacks[0])
+    requireThat(
+      callbacks.length === 1 &&
+        callback &&
+        callback.protocol === 'http:' &&
+        !callback.username &&
+        !callback.password &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(callback.hostname),
+      502,
+      'Codex 必须使用本机回环接收管理授权',
+    )
+  }
+  return { loginId: parsed.data.loginId, launch: url.href }
+}
+const context = (row: Pick<Row, 'owner' | 'profileId' | 'slot'>) =>
+  ['quota', row.owner, row.profileId, row.slot].join(':')
+
+// 管理授权只用于查询。登录结果在原浏览器确认前属于暂存目录，旧连接继续可用。
+export class Management {
+  private db: Store
+  private profiles: Profiles
+  private provider: CodexProvider
+  private closed = false
+  private pending = new Map<string, Pending>()
+  private tasks = new Set<Promise<unknown>>()
+  private reads = new Map<string, Promise<void>>()
+  private cleaning = new Set<string>()
+  constructor(db: Store, profiles: Profiles, provider: CodexProvider) {
+    this.db = db
+    this.profiles = profiles
+    this.provider = provider
+  }
+  private track<T>(promise: Promise<T>) {
+    this.tasks.add(promise)
+    const done = () => this.tasks.delete(promise)
+    void promise.then(done, done)
+    return promise
+  }
+  private row(owner: string, profileId: string) {
+    return this.db.one<Row>(
+      'SELECT * FROM chatgpt_management WHERE owner=? AND profileId=?',
+      owner,
+      profileId,
+    )
+  }
+  status(owner: string, profileId: string): Managed | undefined {
+    const row = this.row(owner, profileId)
+    if (!row) return
+    if (!row.nextAt)
+      return {
+        snapshot: { plan: 'unknown', buckets: [], resetCredits: null },
+        checkedAt: 0,
+        nextAt: 0,
+        error: row.error,
+      }
+    const snapshot = quota.parse(JSON.parse(this.db.open(context(row), row.snapshot)))
+    return { snapshot, checkedAt: row.checkedAt, nextAt: row.nextAt, error: row.error }
+  }
+  private email(owner: string, profileId: string, linking = false) {
+    const profile = this.profiles.load(owner, profileId)
+    if (linking)
+      requireThat(profile.lockedUntil <= Date.now(), 409, '主授权正在更新，请稍后连接管理授权')
+    requireThat(profile.data.tokens && profile.data.email, 409, '请先完成带邮箱的 ChatGPT 主授权')
+    return profile.data.email
+  }
+  private alive(item: Pending) {
+    return (
+      !this.closed &&
+      this.pending.get(item.sid) === item &&
+      item.until > Date.now() &&
+      !!this.db.one(
+        'SELECT 1 FROM sessions WHERE owner=? AND hash=? AND expires>?',
+        item.owner,
+        item.sid,
+        Date.now(),
+      )
+    )
+  }
+  private find(binding: Session, flow: string) {
+    const item = this.pending.get(binding.sid)
+    requireThat(
+      item && item.flow === flow && item.owner === binding.owner && this.alive(item),
+      409,
+      stale,
+    )
+    return item
+  }
+  cancel(sid: string, flow?: string) {
+    const item = this.pending.get(sid)
+    if (!item || (flow && flow !== item.flow)) return
+    this.pending.delete(sid)
+    item.stop.abort()
+    if (item.data) this.retire(item.slot)
+  }
+  private enqueue(slot: string, removeAt = Date.now() + interval) {
+    this.db.run('INSERT OR REPLACE INTO chatgpt_cleanup VALUES(?,?)', slot, removeAt)
+  }
+  private async clear(slot: string) {
+    if (this.cleaning.has(slot)) return false
+    this.cleaning.add(slot)
+    try {
+      if (this.db.one('SELECT 1 FROM chatgpt_management WHERE slot=?', slot)) return false
+      await this.provider.clear(slot)
+      this.db.run('DELETE FROM chatgpt_cleanup WHERE slot=?', slot)
+      return true
+    } catch {
+      this.enqueue(slot)
+      return false
+    } finally {
+      this.cleaning.delete(slot)
+    }
+  }
+  private retire(slot: string) {
+    this.enqueue(slot)
+    return this.track(this.signOut(slot))
+  }
+  private async signOut(slot: string) {
+    await this.reads.get(slot)?.catch(() => {})
+    let client: CodexClient | undefined
+    let revoked = false
+    try {
+      client = await this.provider.open(slot, false)
+      await client.call('account/logout')
+      revoked = true
+    } catch {
+      /* 本机登录目录仍须清理 */
+    } finally {
+      await client?.close()
+    }
+    const removed = await this.clear(slot)
+    return { revoked, removed }
+  }
+  disconnect(owner: string, profileId: string) {
+    for (const item of this.pending.values())
+      if (item.profileId === profileId && item.owner === owner) this.cancel(item.sid)
+    const current = this.row(owner, profileId)
+    if (!current) return Promise.resolve({ revoked: true, removed: true })
+    this.db.atomic(() => {
+      this.enqueue(current.slot)
+      this.db.run('DELETE FROM chatgpt_management WHERE slot=?', current.slot)
+    })
+    return this.track(this.signOut(current.slot))
+  }
+  start(binding: Session, profileId: string) {
+    return this.track(this.begin(binding, profileId))
+  }
+  private async begin(binding: Session, profileId: string) {
+    this.clean()
+    if (this.pending.get(binding.sid)?.error) this.cancel(binding.sid)
+    this.email(binding.owner, profileId, true)
+    requireThat(
+      !this.closed &&
+        !this.pending.has(binding.sid) &&
+        ![...this.pending.values()].some((p) => p.profileId === profileId || (!p.data && !p.error)),
+      409,
+      '本机已有管理授权在进行，请先完成或关闭原窗口',
+    )
+    const item: Pending = {
+      ...binding,
+      profileId,
+      slot: id(),
+      flow: id(),
+      until: Date.now() + lifetime,
+      stop: new AbortController(),
+    }
+    this.pending.set(item.sid, item)
+    this.enqueue(item.slot, item.until + 60000)
+    let client: CodexClient | undefined
+    try {
+      client = await this.provider.open(item.slot, true)
+      requireThat(this.alive(item), 409, stale)
+      const { loginId, launch } = authorizationUrl(
+        await client.call('account/login/start', { type: 'chatgpt' }),
+      )
+      requireThat(this.alive(item), 409, stale)
+      item.launch = launch
+      this.track(this.watch(item, client, loginId))
+      return { flow: item.flow, until: item.until }
+    } catch (e) {
+      this.cancel(binding.sid, item.flow)
+      await client?.close()
+      await this.clear(item.slot)
+      throw e instanceof Problem ? e : new Problem(503, '无法启动本机 Codex 管理授权')
+    }
+  }
+  open(binding: Session, flow: string) {
+    const item = this.find(binding, flow)
+    requireThat(
+      item.launch && !item.data && !item.error,
+      409,
+      '该授权链接已使用，请回原窗口查看进度',
+    )
+    const url = item.launch
+    item.launch = undefined
+    return url
+  }
+  private async watch(item: Pending, client: CodexClient, loginId: string) {
+    let signedIn = false
+    let verified: Managed | undefined
+    try {
+      signedIn = await client.completed(loginId, item.stop.signal)
+      requireThat(signedIn, 409, 'Codex 管理授权已取消或未完成')
+      requireThat(this.alive(item), 409, stale)
+      item.launch = undefined
+      const plan = await verifyAccount(client, this.email(item.owner, item.profileId))
+      requireThat(this.alive(item), 409, stale)
+      try {
+        const snapshot = await readQuota(client, plan)
+        verified = { snapshot, checkedAt: Date.now(), nextAt: Date.now() + interval, error: '' }
+      } catch {
+        verified = {
+          snapshot: { plan, buckets: [], resetCredits: null },
+          checkedAt: 0,
+          nextAt: Date.now() + interval,
+          error: retry,
+        }
+      }
+    } catch (e) {
+      if (this.alive(item)) item.error = e instanceof Problem ? e.message : 'Codex 管理授权未完成'
+    } finally {
+      if (!verified || !this.alive(item)) {
+        if (signedIn) await client.call('account/logout').catch(() => {})
+        else await client.call('account/login/cancel', { loginId }).catch(() => {})
+      }
+      await client.close()
+      if (verified && this.alive(item)) item.data = verified
+      else await this.clear(item.slot)
+    }
+  }
+  progress(binding: Session, flow: string) {
+    const item = this.find(binding, flow)
+    return {
+      phase: item.data ? 'verified' : item.error ? 'failed' : 'waiting',
+      unopened: !!item.launch && !item.error,
+      until: item.until,
+      error: item.error,
+      management: item.data,
+    }
+  }
+  confirm(binding: Session, flow: string) {
+    const item = this.find(binding, flow)
+    const { owner, profileId, slot, data } = item
+    requireThat(data, 409, '请先完成 Codex 管理授权并核对工作区')
+    this.email(owner, profileId, true)
+    const prior = this.row(owner, profileId)
+    this.db.atomic(() => {
+      if (prior) this.enqueue(prior.slot)
+      this.db.run(
+        `INSERT OR REPLACE INTO chatgpt_management(profileId,owner,slot,snapshot,checkedAt,nextAt,error)
+        VALUES(?,?,?,?,?,?,?)`,
+        profileId,
+        owner,
+        slot,
+        this.db.seal(context(item), JSON.stringify(data.snapshot)),
+        data.checkedAt,
+        data.nextAt,
+        data.error,
+      )
+      this.db.run('DELETE FROM chatgpt_cleanup WHERE slot=?', slot)
+    })
+    this.pending.delete(item.sid)
+    if (prior) this.track(this.signOut(prior.slot))
+    return data
+  }
+
+  private async query(row: Row) {
+    const { slot, owner, profileId } = row
+    let client: CodexClient | undefined
+    try {
+      const email = this.email(owner, profileId)
+      client = await this.provider.open(slot, false)
+      const plan = await verifyAccount(client, email)
+      if (this.closed || this.row(owner, profileId)?.slot !== slot) return
+      const snapshot = await readQuota(client, plan)
+      if (this.closed) return
+      const now = Date.now()
+      this.db.run(
+        `UPDATE chatgpt_management SET snapshot=?,checkedAt=?,nextAt=?,failures=0,error='' WHERE slot=?`,
+        this.db.seal(context(row), JSON.stringify(snapshot)),
+        now,
+        now + interval,
+        slot,
+      )
+    } catch (e) {
+      if (this.closed) return
+      const identity = e instanceof Problem && e.status === 409
+      const next = identity ? 0 : Date.now() + interval * Math.min(12, 2 ** row.failures)
+      this.db.run(
+        'UPDATE chatgpt_management SET nextAt=?,failures=failures+1,error=? WHERE slot=?',
+        next,
+        identity ? e.message : retry,
+        slot,
+      )
+    } finally {
+      await client?.close()
+    }
+  }
+  async refresh(owner: string, profileId: string) {
+    const row = this.row(owner, profileId)
+    requireThat(row, 409, '请先连接 OS OAuth 管理授权')
+    requireThat(row.nextAt > 0, 409, '管理授权已失效，请重新授权')
+    let task = this.reads.get(row.slot)
+    if (!task) {
+      task = this.track(this.query(row).finally(() => this.reads.delete(row.slot)))
+      this.reads.set(row.slot, task)
+    }
+    await task
+    if (this.closed) return
+    requireThat(this.row(owner, profileId)?.slot === row.slot, 409, '管理授权已更换或断开')
+    return this.status(owner, profileId)
+  }
+  private clean() {
+    for (const item of this.pending.values()) if (!this.alive(item)) this.cancel(item.sid)
+  }
+  async tick() {
+    if (this.closed) return
+    this.clean()
+    const now = Date.now()
+    const stale = this.db.all<{ slot: string }>(
+      'SELECT slot FROM chatgpt_cleanup WHERE removeAt<=? LIMIT 5',
+      now,
+    )
+    const due = this.db.all<Pick<Row, 'owner' | 'profileId'>>(
+      'SELECT owner,profileId FROM chatgpt_management WHERE nextAt>0 AND nextAt<=? ORDER BY nextAt LIMIT 3',
+      now,
+    )
+    await Promise.allSettled([
+      ...stale.map((row) => this.track(this.clear(row.slot))),
+      ...due.map((row) => this.refresh(row.owner, row.profileId)),
+    ])
+  }
+  async close() {
+    this.closed = true
+    for (const sid of this.pending.keys()) this.cancel(sid)
+    await Promise.allSettled(this.tasks)
+  }
+}

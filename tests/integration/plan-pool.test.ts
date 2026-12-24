@@ -1,0 +1,524 @@
+import OpenAI from 'openai'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { client } from './client'
+import { fixture } from './fixture'
+import { simulatedCallback } from './plan-fixture'
+
+let app: Awaited<ReturnType<typeof fixture>>
+let owner: ReturnType<typeof client>
+const user = { email: 'local-owner@example.org', password: 'local-fixture' }
+const model = 'test-model'
+const base = '/api/chatgpt/'
+const manage = base + 'management/'
+const status = () => owner.call(base + 'status', {})
+const navigate = (path: string, member = owner) =>
+  fetch(new URL(path, app.base), { redirect: 'manual', headers: { cookie: member.cookie() } })
+const addKey = (who = owner) =>
+  who.call('/api/keys/create', { name: 'tool', scope: 'chatgpt', confirm: true })
+const setPool = (id: string, join = true, code = 200) =>
+  owner.call(base + 'pool', { id, join, confirm: true }, code)
+const check = (id: string) => owner.call(base + 'check', { id, model, confirm: true })
+async function connect(mode = 'success', id?: string) {
+  const { launch } = await owner.call(base + 'start', { id })
+  const auth = await navigate(base + 'authorize?ticket=' + launch)
+  const callback = simulatedCallback(new URL(auth.headers.get('location')!), mode)
+  const back = await fetch(callback, { redirect: 'manual' })
+  expect((await navigate(back.headers.get('location')!)).headers.get('location')).toBe(
+    '/chatgpt?notice=connected',
+  )
+  return String((await status()).profiles.find((p: { active: boolean }) => p.active).id)
+}
+async function joinPool(mode = 'success') {
+  const id = await connect(mode)
+  await check(id)
+  await setPool(id)
+  return id
+}
+const api = (
+  value: string,
+  input?: unknown,
+  headers: Record<string, string> = {},
+  extra: object = {},
+) =>
+  fetch(app.base + '/v1/' + (input === undefined ? 'models' : 'responses'), {
+    method: input === undefined ? 'GET' : 'POST',
+    headers: { Authorization: 'Bearer ' + value, 'Content-Type': 'application/json', ...headers },
+    body: input === undefined ? undefined : JSON.stringify({ input, model, ...extra }),
+  })
+async function guest() {
+  const second = client(app.base)
+  await second.call('/api/register', {
+    email: 'other@example.org',
+    password: 'other-local',
+    invite: (await owner.state()).invite,
+  })
+  return second
+}
+beforeEach(async () => {
+  app = await fixture()
+  owner = client(app.base)
+  await owner.call('/api/register', user)
+})
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await app.close()
+})
+
+it('授权、单模型质检、显式加入和专用密钥缺一不可，旧密钥和定时测试不会触发套餐', async () => {
+  const normal = await owner.call('/api/keys/create', { name: 'existing' })
+  await owner.call('/api/keys/create', { name: 'missing', scope: 'chatgpt' }, 400)
+  const key = await addKey()
+  const identity = await connect('identity')
+  await setPool(identity, true, 409)
+  const id = await connect()
+  await setPool(id, true, 409)
+  await check(id)
+  expect((await api(key.value, 'first')).status).toBe(503)
+  await owner.call(base + 'pool', { id, join: true }, 400)
+  await setPool(id)
+  expect((await api(normal.value, 'first')).status).toBe(503)
+  const other = await guest()
+  await other.call(base + 'pool', { id, join: true, confirm: true }, 404)
+  const outsider = await addKey(other)
+  expect((await api(outsider.value, 'first')).status).toBe(503)
+  expect((await api(key.value, 'first', { 'x-forwarded-for': '192.0.2.1' })).status).toBe(403)
+  expect((await api(key.value, 'first', {}, { model: 'second-model' })).status).toBe(503)
+  for (const extra of [
+    { previous_response_id: 'resp_a' },
+    { store: true },
+    { temperature: 0.1 },
+    { tools: [{ type: 'file_search' }] },
+  ])
+    expect((await api(key.value, 'first', {}, extra)).status).toBe(400)
+  for (const action of ['run', 'start'])
+    await owner.call(
+      '/api/tests/' + action,
+      {
+        model,
+        keyId: key.id,
+        confirm: true,
+        task: '鹈鹕测试',
+        strength: 'default',
+        variant: false,
+      },
+      403,
+    )
+  expect(app.plan.inputs).toHaveLength(1)
+  expect(app.calls).toEqual([])
+  await app.restart()
+  expect((await owner.state()).keys.map((k) => k.scope)).toEqual(['chatgpt', 'api'])
+  expect((await (await api(key.value)).json()).data).toEqual([
+    { id: model, object: 'model', owned_by: 'chatgpt_plan' },
+  ])
+  await connect('success', id)
+  expect((await (await api(key.value)).json()).data).toEqual([])
+  expect((await api(key.value, 'again')).status).toBe(503)
+})
+
+it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不按 API 计价，保留工具输入', async () => {
+  const id = await joinPool()
+  const key = await addKey()
+  const sdk = new OpenAI({
+    baseURL: app.base + '/v1',
+    apiKey: key.value,
+    maxRetries: 0,
+    timeout: 5000,
+  })
+  expect((await sdk.models.list()).data.map((m) => m.id)).toEqual([model])
+  const result = await sdk.responses.create({ model, input: 'hello secret' })
+  expect(result.output_text).toContain('本机测试')
+  expect(JSON.stringify(result)).not.toContain('private-')
+  expect(app.plan.inputs.at(-1)).toEqual({
+    model,
+    input: [{ role: 'user', content: 'hello secret' }],
+    store: false,
+    stream: true,
+  })
+  const tools = [
+    {
+      type: 'function' as const,
+      name: 'find_weather',
+      parameters: { type: 'object' },
+      strict: true,
+    },
+  ]
+  const stream = await sdk.responses.create({
+    model,
+    input: [
+      { role: 'system', content: 'hello' },
+      { role: 'user', content: 'stream' },
+    ],
+    tools,
+    reasoning: { effort: 'low' },
+    stream: true,
+  })
+  const events = []
+  for await (const event of stream) events.push(event)
+  expect(events.map((e) => e.type)).toEqual([
+    'response.output_text.delta',
+    'response.output_text.delta',
+    'response.completed',
+  ])
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [
+      { role: 'developer', content: 'hello' },
+      { role: 'user', content: 'stream' },
+    ],
+    tools,
+    reasoning: { effort: 'low' },
+  })
+  const { history } = await owner.state()
+  expect(history[0]).toMatchObject({
+    task: 'ChatGPT API',
+    keyId: key.id,
+    accountName: 'ChatGPT · ' + id.slice(0, 8),
+    stream: true,
+    strength: 'low',
+    cost: null,
+    status: 200,
+    input: 12,
+    output: 5,
+    cached: 2,
+  })
+  expect(JSON.stringify(history)).not.toMatch(
+    /hello secret|private-|fixture-access|person@example|oaiapp_/,
+  )
+  expect(app.calls).toEqual([])
+})
+
+it('按模型轮换已加入的账号，支持显式固定，限额时整池停止分配且只尝试一次', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const { value } = await addKey()
+  for (const expected of [a, b, a])
+    expect((await api(value, 'hello')).headers.get('x-routerapi-profile')).toBe(expected)
+  expect(
+    (await api(value, 'pin', { 'x-routerapi-profile': a })).headers.get('x-routerapi-profile'),
+  ).toBe(a)
+  const before = app.plan.inputs.length
+  const limited = await api(value, 'limited')
+  expect(limited.status).toBe(429)
+  expect(limited.headers.get('x-request-id')).toBe('req-test')
+  expect(await limited.json()).toMatchObject({
+    error: { code: 'subscription_sharing_usage_limit_exceeded' },
+  })
+  expect((await status()).profiles[1]).toMatchObject({ pool: { paused: 429 } })
+  expect((await api(value, 'again')).status).toBe(429)
+  expect(app.plan.inputs).toHaveLength(before + 1)
+  await setPool(b)
+  const failed = await api(value, 'fail', {}, { stream: true })
+  const text = await failed.text()
+  expect(text).toContain('event: error')
+  expect(text).not.toMatch(/private-|response.completed/)
+  expect(app.plan.inputs).toHaveLength(before + 2)
+  expect((await api(value, 'again')).status).toBe(429)
+  await setPool(a, false)
+  const cut = await api(value, 'cut', {}, { stream: true })
+  expect(await cut.text()).toContain('未收到完成事件')
+  expect((await owner.state()).history[0].status).toBe(502)
+  await owner.call(base + 'signout', { id: b })
+  expect((await api(value, 'hello')).status).toBe(503)
+})
+
+it('流式调用期间退出号池或停用密钥会中止发送，普通账号切换与客户端授权互不影响', async () => {
+  const a = await joinPool()
+  const b = await connect('second')
+  const { value, id } = await addKey()
+  for (const mode of ['pool', 'disable']) {
+    const stream = await api(value, 'stall', {}, { stream: true })
+    await owner.call(base + 'select', { id: mode === 'pool' ? a : b })
+    if (mode === 'pool') await setPool(a, false)
+    else await owner.call('/api/keys/disable', { id })
+    const text = await stream.text()
+    expect(text).toContain('cancelled')
+    expect((await owner.state()).history[0].status).toBe(499)
+    if (mode === 'pool') await setPool(a)
+  }
+  expect((await api(value, 'hello')).status).toBe(401)
+})
+
+const launchManage = (id: string) => owner.call(manage + 'start', { id, confirm: true })
+async function managementLogin(id: string, success = true) {
+  const { flow } = await launchManage(id)
+  const redirect = await navigate(manage + 'open?flow=' + flow)
+  expect(redirect.status).toBe(303)
+  expect(redirect.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(redirect.headers.get('location')).toBe(app.codex.url)
+  expect((await navigate(manage + 'open?flow=' + flow)).status).toBe(409)
+  app.codex.finish(success)
+  const progress = await vi.waitFor(async () => {
+    const result = await owner.call(manage + 'progress', { flow })
+    expect(result.phase).not.toBe('waiting')
+    return result
+  })
+  return { flow, progress }
+}
+async function manageAccount(id: string) {
+  const { flow, progress } = await managementLogin(id)
+  expect(progress.phase).toBe('verified')
+  return owner.call(manage + 'confirm', { flow, confirm: true })
+}
+const current = async () => (await status()).profiles[0].management
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>((release) => {
+    resolve = release
+  })
+  return { resolve, promise }
+}
+function forceDue() {
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.exec('UPDATE chatgpt_management SET nextAt=1')
+  } finally {
+    db.close()
+  }
+}
+
+it('双授权阶段仅原会话可查看或确认，校验两边身份并保存脱敏快照，支持重启、定时和主动刷新', async () => {
+  const id = await connect()
+  const other = await guest()
+  await other.call(manage + 'start', { id, confirm: true }, 404)
+  await owner.call(manage + 'start', { id }, 400)
+  const { flow } = await launchManage(id)
+  expect((await navigate(manage + 'open?flow=' + flow, other)).status).toBe(409)
+  await other.call(manage + 'progress', { flow }, 409)
+  await other.call(manage + 'confirm', { flow, confirm: true }, 409)
+  await other.call(manage + 'cancel', { flow })
+  expect((await owner.call(manage + 'progress', { flow })).phase).toBe('waiting')
+  await owner.call(manage + 'confirm', { flow, confirm: true }, 409)
+  await owner.call(manage + 'cancel', { flow })
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+  const { flow: ok, progress } = await managementLogin(id)
+  expect(progress.phase).toBe('verified')
+  expect(await current()).toBeUndefined()
+  await owner.call(manage + 'confirm', { flow: ok }, 400)
+  const result = await owner.call(manage + 'confirm', { flow: ok, confirm: true })
+  expect(result.snapshot).toMatchObject({
+    plan: 'plus',
+    buckets: [
+      {
+        id: 'codex',
+        balance: '12.50',
+        windows: [
+          { kind: 'primary', minutes: 300, remaining: 73 },
+          { kind: 'secondary', minutes: 10080, remaining: 11, resetsAt: null },
+        ],
+      },
+      { id: 'other', windows: [{ remaining: 0 }] },
+    ],
+    resetCredits: 2,
+  })
+  expect(result.snapshot.buckets[0].windows[0].resetsAt).toBeGreaterThan(Date.now())
+  expect(JSON.stringify([result, progress, await current()])).not.toMatch(
+    /private-|authUrl|access_token|slot|loginId/,
+  )
+  await owner.call(manage + 'confirm', { flow: ok, confirm: true }, 409)
+  await other.call(manage + 'refresh', { id }, 409)
+  await other.call(manage + 'disconnect', { id, confirm: true }, 404)
+  await app.restart()
+  expect(await current()).toEqual(result)
+  await app.tick()
+  expect(app.codex.reads).toBe(1)
+  app.codex.used = 93
+  forceDue()
+  await app.tick()
+  expect((await current()).snapshot.buckets[0].windows[0].remaining).toBe(7)
+  expect(app.codex.reads).toBe(2)
+  app.codex.used = 100
+  expect(
+    (await owner.call(manage + 'refresh', { id })).snapshot.buckets[0].windows[0].remaining,
+  ).toBe(0)
+  expect(app.plan.inputs).toHaveLength(0)
+  await owner.call(manage + 'disconnect', { id }, 400)
+  expect(await owner.call(manage + 'disconnect', { id, confirm: true })).toEqual({
+    revoked: true,
+    removed: true,
+  })
+  expect(app.codex.sessions.size).toBe(0)
+  expect(await current()).toBeUndefined()
+  expect((await status()).profiles[0].status).toBe('ready')
+})
+
+it('二次授权拒绝不可信 URL、不同账号和取消结果，保留原连接。刷新失效后停止自动查询', async () => {
+  const id = await connect()
+  const url = app.codex.url
+  app.codex.url = 'https://auth.openai.com.other.test/fake'
+  await owner.call(manage + 'start', { id, confirm: true }, 502)
+  app.codex.url = url
+  const first = await manageAccount(id)
+  app.codex.email = 'other-person@example.org'
+  const { flow, progress } = await managementLogin(id)
+  expect(progress.error).toContain('邮箱不一致')
+  expect(JSON.stringify(progress)).not.toContain(app.codex.email)
+  expect(app.codex.reads).toBe(1)
+  await owner.call(manage + 'confirm', { flow, confirm: true }, 409)
+  await owner.call(manage + 'cancel', { flow })
+  expect(await current()).toEqual(first)
+  const failed = await managementLogin(id, false)
+  expect(failed.progress.phase).toBe('failed')
+  await owner.call(manage + 'cancel', { flow: failed.flow })
+  expect(await current()).toEqual(first)
+  const stale = await owner.call(manage + 'refresh', { id })
+  expect(stale.nextAt).toBe(0)
+  expect(stale.error).toContain('邮箱不一致')
+  await owner.call(manage + 'refresh', { id }, 409)
+  await app.tick()
+  expect(app.codex.reads).toBe(1)
+  await owner.call(base + 'forget', { id })
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+})
+
+it('同步失败保留旧值并退避，并发请求合并。断开时迟到的额度不会覆盖新状态', async () => {
+  const id = await connect()
+  const first = await manageAccount(id)
+  app.codex.failure = true
+  const stale = await owner.call(manage + 'refresh', { id })
+  expect(stale.error).toContain('自动重试')
+  expect(stale.snapshot).toEqual(first.snapshot)
+  expect(stale.checkedAt).toBe(first.checkedAt)
+  expect(stale.nextAt).toBeGreaterThan(Date.now())
+  app.codex.failure = false
+  app.codex.used = 53
+  const wait = gate()
+  app.codex.wait = wait.promise
+  forceDue()
+  const tick = app.tick()
+  await vi.waitFor(() => expect(app.codex.reads).toBe(3))
+  const concurrent = app.tick()
+  wait.resolve()
+  await Promise.all([tick, concurrent])
+  expect(app.codex.reads).toBe(3)
+  expect((await current()).error).toBe('')
+  const late = gate()
+  app.codex.wait = late.promise
+  const reading = owner.call(manage + 'refresh', { id }, 409)
+  await vi.waitFor(() => expect(app.codex.reads).toBe(4))
+  const disconnect = owner.call(manage + 'disconnect', { id, confirm: true })
+  await vi.waitFor(async () => expect(await current()).toBeUndefined())
+  late.resolve()
+  await Promise.all([reading, disconnect])
+  expect(await current()).toBeUndefined()
+  expect(app.codex.sessions.size).toBe(0)
+})
+
+it('关窗、主授权变更和注销清理独立登录，过期管理流程不能提交', async () => {
+  const id = await connect()
+  const { flow } = await managementLogin(id)
+  await owner.call(manage + 'cancel', { flow })
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+  await manageAccount(id)
+  await connect('success', id)
+  expect(await current()).toBeUndefined()
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+  const expired = await launchManage(id)
+  const time = vi.spyOn(Date, 'now').mockReturnValue(expired.until + 1)
+  await app.tick()
+  time.mockRestore()
+  await owner.call(manage + 'progress', { flow: expired.flow }, 409)
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+  await launchManage(id)
+  await owner.call('/api/logout', {})
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+})
+
+it('旧实例升级将已有密钥标记为普通用途，不会隐式获得套餐权限', async () => {
+  const key = await owner.call('/api/keys/create', { name: 'legacy' })
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.exec('ALTER TABLE keys DROP COLUMN scope')
+  } finally {
+    db.close()
+  }
+  await app.restart()
+  await joinPool()
+  expect((await owner.state()).keys[0]).toMatchObject({ scope: 'api', id: key.id })
+  expect((await api(key.value, 'keep scope')).status).toBe(503)
+  expect((await (await api(key.value)).json()).data).toEqual([])
+  expect((await owner.call('/api/keys/reveal', { id: key.id })).value === key.value).toBe(true)
+  expect(app.plan.inputs.length).toBe(1)
+})
+
+it('套餐续期失效立刻移出号池、断开管理授权、保留主授权注册，不把请求转给别的账号', async () => {
+  const a = await joinPool()
+  await manageAccount(a)
+  await joinPool('second')
+  const { value } = await addKey()
+  app.plan.refreshError = 'invalid_grant'
+  const time = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3600000)
+  const expired = await api(value, 'expired')
+  time.mockRestore()
+  expect(expired.status).toBe(401)
+  expect(await expired.text()).toContain('授权已失效')
+  const [one, two] = (await status()).profiles
+  expect(one.status).toBe('signed_out')
+  expect(one.management).toBeUndefined()
+  expect(one.pool).toBeUndefined()
+  expect(two.pool.paused).toBe(0)
+  expect(app.plan.refresh).toBe(1)
+  expect(app.plan.inputs).toHaveLength(2)
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+})
+
+it('启用公网源后封闭所有套餐接口与专用密钥导出，连后台额度刷新也不运行', async () => {
+  const id = await joinPool()
+  await manageAccount(id)
+  const key = await addKey()
+  app.config.origin = 'https://workspace.test'
+  forceDue()
+  await app.tick()
+  expect(app.codex.reads).toBe(1)
+  await owner.call('/api/keys/create', { name: 'other', scope: 'chatgpt', confirm: true }, 403)
+  await owner.call('/api/keys/reveal', { id: key.id }, 403)
+  await owner.call(manage + 'refresh', { id }, 403)
+  expect((await api(key.value)).status).toBe(403)
+  expect((await api(key.value, 'no')).status).toBe(403)
+  expect(app.plan.inputs).toHaveLength(1)
+})
+
+it('官方 SDK 开启默认重试时，套餐接口中断和额度拒绝仍只发送一次', async () => {
+  await joinPool()
+  const key = await addKey()
+  let requests = 0
+  const sdk = new OpenAI({
+    apiKey: key.value,
+    baseURL: app.base + '/v1',
+    timeout: 5000,
+    fetch: (url, init) => {
+      requests++
+      return fetch(url, init)
+    },
+  })
+  await expect(sdk.responses.create({ model, input: 'cut' })).rejects.toMatchObject({ status: 502 })
+  expect(requests).toBe(1)
+  await expect(sdk.responses.create({ model, input: 'limited' })).rejects.toMatchObject({
+    status: 429,
+  })
+  expect(requests).toBe(2)
+  expect(app.plan.inputs).toHaveLength(3)
+})
+
+it('初次未读到额度仍能确认身份，后续成功自动补齐。拒绝定向到外部的回调', async () => {
+  const id = await connect()
+  const url = app.codex.url
+  app.codex.url = url + '&redirect_uri=' + encodeURIComponent('https://outside.test/callback')
+  await owner.call(manage + 'start', { id, confirm: true }, 502)
+  expect(app.codex.sessions.size).toBe(0)
+  app.codex.url = url + '&redirect_uri=' + encodeURIComponent('http://localhost:1455/auth/callback')
+  app.codex.failure = true
+  const unknown = await manageAccount(id)
+  expect(unknown.snapshot.buckets).toEqual([])
+  expect(unknown.checkedAt).toBe(0)
+  expect(unknown.error).toContain('重试')
+  app.codex.failure = false
+  forceDue()
+  await app.tick()
+  expect((await current()).snapshot.buckets[0].windows[0].remaining).toBe(73)
+  app.codex.expired = true
+  const expired = await owner.call(manage + 'refresh', { id })
+  expect(expired.snapshot.buckets).toEqual([])
+  expect(expired.checkedAt).toBe(0)
+  expect(expired.nextAt).toBe(0)
+})

@@ -1,0 +1,169 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { z } from 'zod'
+import { react, watch } from './community.ts'
+import { ChatGPT } from './chatgpt/router.ts'
+import type { CodexProvider } from './chatgpt/codex.ts'
+import type { PlanFetch } from './chatgpt/oauth.ts'
+import { getSid, Auth } from './auth.ts'
+import { due, testAction } from './benchmark.ts'
+import { type Config, Problem, requireThat, hour } from './config.ts'
+import { Gateway } from './gateway.ts'
+import { json, readJson, validateHost, personalAccess } from './http.ts'
+import { publicState } from './repository.ts'
+import { Resources } from './resources.ts'
+import { Store } from './store.ts'
+
+type Next = () => void
+export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexProvider) {
+  const db = new Store(config)
+  const auth = new Auth(db, config)
+  const resources = new Resources(db, config)
+  const chatgpt = new ChatGPT(db, config, auth, resources, planNetwork, codex)
+  const gateway = new Gateway(db, config, chatgpt.pool)
+  resources.onKeyRevoked = (keyId) => chatgpt.pool.stopKey(keyId)
+  const provider = new URL(config.upstream).host
+  let jobs: Promise<void> | undefined
+  const tick = () => {
+    const now = Date.now()
+    db.run('DELETE FROM sessions WHERE expires<=?', now)
+    db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
+    db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
+    resources.clean()
+    chatgpt.authorization.clean()
+    chatgpt.terminals.clean()
+    auth.limiter.clean()
+    for (const [key, item] of auth.pending) if (item.expires <= now) auth.pending.delete(key)
+    if (!jobs)
+      jobs = due(gateway, now)
+        .catch(() => console.error('定时测试未完成，请检查数据库状态'))
+        .finally(() => {
+          jobs = undefined
+        })
+    if (config.origin) return jobs
+    return Promise.all([
+      jobs,
+      chatgpt.management.tick().catch(() => console.error('管理额度同步未完成，请检查数据库状态')),
+    ])
+  }
+  const timer = setInterval(tick, 30000)
+  timer.unref()
+
+  async function handle(req: IncomingMessage, res: ServerResponse, next: Next) {
+    const path = req.url?.split('?')[0] ?? ''
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(path)
+    } catch {
+      res.writeHead(400).end()
+      return
+    }
+    if (
+      /\.md\/?$|\/(?:\.env(?:\.[^/]*)?|\.routerapi|\.git|master\.key|codex-sessions|auth\.json|workspace\.db(?:-wal|-shm)?)(\/|$)/i.test(
+        decoded,
+      ) ||
+      decoded.startsWith('/__demo')
+    ) {
+      res.writeHead(404).end()
+      return
+    }
+    if (!/^\/(?:api|v1)(?:\/|$)/.test(path)) {
+      next()
+      return
+    }
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    try {
+      const api = path.startsWith('/api/')
+      const secure = validateHost(config, req, api)
+      if (!api) {
+        await gateway.handle(req, res, path)
+        return
+      }
+      const user = auth.current(req)
+      if (path.startsWith('/api/chatgpt/')) {
+        return await chatgpt.handle(user?.id, path, req, res, secure)
+      }
+      if (req.method === 'GET' && path === '/api/session') {
+        const params = new URL(req.url ?? path, 'http://localhost').searchParams
+        const view = params.get('view')
+        return json(
+          res,
+          user
+            ? publicState(db, user, provider, {
+                history:
+                  view === 'usage' || params.get('history') === 'all'
+                    ? 'all'
+                    : view
+                      ? 'none'
+                      : 'recent',
+                results: !view || view === 'tests',
+              })
+            : { first: auth.first(), provider, workspace: null },
+        )
+      }
+      requireThat(req.method === 'POST', 405, '请使用 POST')
+      const input = await readJson(req)
+      if (['/api/login', '/api/register'].includes(path)) {
+        return json(res, await auth.signIn(path, input, req, res, secure))
+      }
+      requireThat(user, 401, '登录已过期，请重新登录')
+      const owner = user.id
+      if (path === '/api/logout') {
+        chatgpt.authorization.logout(getSid(req))
+        chatgpt.management.cancel(getSid(req))
+        chatgpt.terminals.disconnect(owner, getSid(req))
+      }
+      if (path === '/api/tutorial/watch') return json(res, watch(db, owner))
+      if (path === '/api/releases/react') {
+        auth.limiter.allow('reactions:' + owner, 60)
+        return json(res, react(db, owner, input))
+      }
+      if (path.startsWith('/api/lines/'))
+        return json(res, await resources.lines(owner, path, input))
+      if (path.startsWith('/api/accounts/'))
+        return json(res, await resources.account(owner, path, input))
+      if (path.startsWith('/api/keys/'))
+        return json(res, resources.keys(owner, path, input, personalAccess(config, req)))
+      if (path.startsWith('/api/tests/')) {
+        if (path !== '/api/tests/stop') auth.limiter.allow('tests:' + owner, 12)
+        return json(res, await testAction(gateway, owner, path, input))
+      }
+      return json(res, await auth.manage(path, input, user, req, res, secure))
+    } catch (e) {
+      if (res.destroyed || res.writableEnded) return
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      if (!req.complete) res.setHeader('Connection', 'close')
+      const problem =
+        e instanceof Problem
+          ? e
+          : e instanceof z.ZodError
+            ? new Problem(400, '输入信息格式不正确，请检查必填项和字段长度')
+            : e instanceof Error && e.message.includes('UNIQUE constraint')
+              ? new Problem(409, '已有同名资源，请更换名称')
+              : new Problem(500, '服务内部错误')
+      json(
+        res,
+        {
+          error: {
+            type: problem.status === 401 ? 'authentication_error' : 'request_error',
+            message: problem.message,
+          },
+        },
+        problem.status,
+      )
+    }
+  }
+  return {
+    handle,
+    tick,
+    close: async () => {
+      clearInterval(timer)
+      await chatgpt.close()
+      await jobs
+      db.close()
+    },
+  }
+}

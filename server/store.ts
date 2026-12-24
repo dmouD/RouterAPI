@@ -1,0 +1,187 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import {
+  createHash,
+  randomBytes,
+  createCipheriv,
+  createDecipheriv,
+  timingSafeEqual,
+  scrypt,
+} from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { requireThat, type Config } from './config.ts'
+
+export const id = () => randomBytes(16).toString('hex')
+export const random = () => randomBytes(32).toString('base64url')
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+
+function derive(password: string, salt: string) {
+  return new Promise<Buffer>((accept, reject) => {
+    scrypt(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }, (err, key) =>
+      err ? reject(err) : accept(key),
+    )
+  })
+}
+export async function hashPassword(password: string) {
+  const salt = random()
+  return salt + '.' + (await derive(password, salt)).toString('hex')
+}
+export async function verifyPassword(password: string, hash: string | undefined) {
+  const [salt, old] = (hash ?? 'blank.').split('.')
+  const key = await derive(password, salt)
+  return old.length === 128 && timingSafeEqual(key, Buffer.from(old, 'hex'))
+}
+
+const schema = `
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+ id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
+ invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
+ totp TEXT,counter INTEGER NOT NULL DEFAULT -1);
+CREATE TABLE IF NOT EXISTS votes(
+ owner TEXT NOT NULL REFERENCES users(id),version TEXT NOT NULL,reaction TEXT NOT NULL,PRIMARY KEY(owner,version,reaction));
+CREATE TABLE IF NOT EXISTS views(
+ owner TEXT PRIMARY KEY REFERENCES users(id),plays INTEGER NOT NULL,latest INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY,creator TEXT NOT NULL,created INTEGER NOT NULL,usedBy TEXT);
+CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS chatgpt_profiles (
+ id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),registration TEXT UNIQUE NOT NULL,
+ sealed TEXT NOT NULL,active INTEGER NOT NULL,lockedUntil INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS chatgpt_active ON chatgpt_profiles(owner) WHERE active=1;
+CREATE TABLE IF NOT EXISTS lines (
+ id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,host TEXT NOT NULL,port INTEGER NOT NULL,
+ note TEXT NOT NULL,sealed TEXT NOT NULL,exitIp TEXT NOT NULL,checkedAt INTEGER NOT NULL,latency INTEGER NOT NULL,
+ healthy INTEGER NOT NULL,priority INTEGER NOT NULL,country TEXT NOT NULL DEFAULT '',UNIQUE(owner,name),UNIQUE(owner,id));
+CREATE UNIQUE INDEX IF NOT EXISTS chatgpt_owner_profile ON chatgpt_profiles(owner,id);
+CREATE TABLE IF NOT EXISTS chatgpt_lines (
+ profileId TEXT PRIMARY KEY, owner TEXT NOT NULL, lineId TEXT NOT NULL, exitIp TEXT NOT NULL,
+ FOREIGN KEY(owner,profileId) REFERENCES chatgpt_profiles(owner,id) ON DELETE CASCADE,
+ FOREIGN KEY(owner,lineId) REFERENCES lines(owner,id));
+CREATE INDEX IF NOT EXISTS chatgpt_line_usage ON chatgpt_lines(owner,lineId);
+CREATE TABLE IF NOT EXISTS chatgpt_checks (
+ profileId TEXT NOT NULL REFERENCES chatgpt_profiles(id) ON DELETE CASCADE, model TEXT NOT NULL,
+ checkedAt INTEGER NOT NULL, status INTEGER NOT NULL, duration INTEGER NOT NULL, PRIMARY KEY(profileId,model));
+CREATE TABLE IF NOT EXISTS chatgpt_pool (
+ profileId TEXT PRIMARY KEY, owner TEXT NOT NULL, membership TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+ FOREIGN KEY(owner,profileId) REFERENCES chatgpt_profiles(owner,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS pool_by_owner ON chatgpt_pool(owner,paused);
+CREATE TABLE IF NOT EXISTS chatgpt_management (
+ profileId TEXT PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE NOT NULL, snapshot TEXT NOT NULL,
+ checkedAt INTEGER NOT NULL, nextAt INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+ FOREIGN KEY(owner,profileId) REFERENCES chatgpt_profiles(owner,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS quota_due ON chatgpt_management(nextAt);
+CREATE TABLE IF NOT EXISTS chatgpt_cleanup(slot TEXT PRIMARY KEY,removeAt INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS accounts (
+ id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,lineId TEXT NOT NULL,
+ plan TEXT NOT NULL,status TEXT NOT NULL,models TEXT NOT NULL,probeModel TEXT NOT NULL,checkedAt INTEGER NOT NULL,
+ reason TEXT NOT NULL DEFAULT '',cooldown INTEGER NOT NULL DEFAULT 0,sealed TEXT NOT NULL,fingerprint TEXT NOT NULL,
+ UNIQUE(owner,name), UNIQUE(owner,fingerprint), FOREIGN KEY(owner,lineId) REFERENCES lines(owner,id));
+CREATE TABLE IF NOT EXISTS account_notes(
+ accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,expires TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rate_samples(
+ accountId TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,model TEXT NOT NULL,checkedAt INTEGER NOT NULL,
+ requests INTEGER,requestsLeft INTEGER,requestsReset TEXT NOT NULL,tokens INTEGER,tokensLeft INTEGER,tokensReset TEXT NOT NULL,
+ PRIMARY KEY(accountId,model));
+CREATE TABLE IF NOT EXISTS keys (
+ id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,active INTEGER NOT NULL,
+ createdAt INTEGER NOT NULL,hint TEXT NOT NULL,hash TEXT UNIQUE NOT NULL,sealed TEXT NOT NULL,
+ scope TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt')),UNIQUE(owner,name));
+CREATE TABLE IF NOT EXISTS usage (
+ id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),keyId TEXT NOT NULL,keyName TEXT NOT NULL,accountName TEXT NOT NULL,
+ model TEXT NOT NULL,stream INTEGER NOT NULL,task TEXT NOT NULL,strength TEXT NOT NULL,variant INTEGER NOT NULL,
+ time INTEGER NOT NULL,duration INTEGER NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,cached INTEGER NOT NULL,
+ status INTEGER NOT NULL,endpoint TEXT NOT NULL,ip TEXT NOT NULL,cost REAL);
+CREATE INDEX IF NOT EXISTS by_time ON usage(owner,time DESC);
+CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL, accountId TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(owner,response));
+CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY,keyId TEXT NOT NULL,config TEXT NOT NULL,next INTEGER NOT NULL,error TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL,variant INTEGER NOT NULL,
+ model TEXT NOT NULL,strength TEXT NOT NULL,time INTEGER NOT NULL,content TEXT NOT NULL);
+`
+
+export class Store {
+  conn: DatabaseSync
+  private secret: Buffer
+  constructor(config: Config) {
+    const dir = config.directory
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const dbFile = join(dir, 'workspace.db')
+    const keyFile = join(dir, 'master.key')
+    if (!config.masterKey && !existsSync(keyFile)) {
+      requireThat(!existsSync(dbFile), 500, '现有工作空间缺少主密钥，请恢复原密钥')
+      writeFileSync(keyFile, random(), { flag: 'wx', mode: 0o600 })
+    }
+    const encoded = config.masterKey ?? readFileSync(keyFile, 'utf8').trim()
+    requireThat(/^[A-Za-z0-9_-]{43}=?$/.test(encoded), 500, '请提供有效的主密钥')
+    this.secret = Buffer.from(encoded, 'base64url')
+    requireThat(this.secret.length === 32, 500, '主密钥需要为 32 字节的 Base64URL 值')
+    if (!existsSync(dbFile)) writeFileSync(dbFile, '', { flag: 'wx', mode: 0o600 })
+    chmodSync(dbFile, 0o600)
+    this.conn = new DatabaseSync(dbFile)
+    this.conn.exec(schema)
+    this.atomic(() => {
+      if (!this.one("SELECT 1 FROM pragma_table_info('lines') WHERE name='country'"))
+        this.run("ALTER TABLE lines ADD COLUMN country TEXT NOT NULL DEFAULT ''")
+      if (!this.one("SELECT 1 FROM pragma_table_info('keys') WHERE name='scope'"))
+        this.run(
+          "ALTER TABLE keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt'))",
+        )
+    })
+    const tag = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'check')
+    if (!tag) this.run('INSERT INTO meta VALUES (?,?)', 'check', this.seal('meta', 'routerapi'))
+    else {
+      try {
+        this.open('meta', tag.value)
+      } catch {
+        this.close()
+        throw Error('无法解密当前工作空间，请使用原主密钥')
+      }
+    }
+    // 防止配置错误使一批既有的上游凭据被发送至不同的服务。
+    const saved = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'upstream')
+    if (saved && saved.value !== config.upstream && this.one('SELECT 1 FROM accounts LIMIT 1')) {
+      this.close()
+      throw Error('现有凭据与上游地址绑定，请使用原入口或单独的数据目录')
+    }
+    this.run('INSERT OR REPLACE INTO meta VALUES (?,?)', 'upstream', config.upstream)
+  }
+  one<T>(sql: string, ...args: SQLInputValue[]): T | undefined {
+    return this.conn.prepare(sql).get(...args) as T | undefined
+  }
+  all<T>(sql: string, ...args: SQLInputValue[]): T[] {
+    return this.conn.prepare(sql).all(...args) as T[]
+  }
+  run(sql: string, ...args: SQLInputValue[]) {
+    return this.conn.prepare(sql).run(...args).changes
+  }
+  atomic<T>(work: () => T) {
+    this.conn.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.conn.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.conn.exec('ROLLBACK')
+      throw error
+    }
+  }
+  seal(context: string, raw: string) {
+    const nonce = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.secret, nonce)
+    cipher.setAAD(Buffer.from(context))
+    const data = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()])
+    return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString('base64url')
+  }
+  open(context: string, sealed: string) {
+    const data = Buffer.from(sealed, 'base64url')
+    const decipher = createDecipheriv('aes-256-gcm', this.secret, data.subarray(0, 12))
+    decipher.setAAD(Buffer.from(context))
+    decipher.setAuthTag(data.subarray(12, 28))
+    return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8')
+  }
+  close() {
+    this.conn.close()
+  }
+}
