@@ -15,6 +15,8 @@ export function codexFixture() {
     cancelled: 0,
     unavailable: false,
     expired: false,
+    nullReads: 0,
+    staleLoginCache: false,
     wait: undefined as Promise<void> | undefined,
     failure: false,
     used: 27,
@@ -34,6 +36,11 @@ export function codexFixture() {
           }
           if (method === 'account/read') {
             if (stats.expired) return { account: null }
+            if (stats.nullReads > 0) {
+              stats.nullReads--
+              return { account: null }
+            }
+            if (stats.staleLoginCache && create) return { account: null }
             return {
               account: {
                 type: 'chatgpt',

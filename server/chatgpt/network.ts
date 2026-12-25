@@ -48,7 +48,8 @@ export function proxyFetch(config: Config, line: Connection): PlanFetch {
     }
     const responseHeaders = new Headers()
     for (const name of ['content-type', 'x-request-id']) {
-      const value = res.headers[name]
+      const raw = res.headers[name]
+      const value = Array.isArray(raw) ? raw[0] : raw
       if (typeof value === 'string') responseHeaders.set(name, value)
     }
     const empty = status === 204 || status === 205

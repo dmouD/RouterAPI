@@ -21,11 +21,12 @@ export async function apiRequest(
   signal?: AbortSignal,
   keepalive = false,
 ) {
+  // 页面设置了 Referrer-Policy: no-referrer；按 Fetch 规范，mode: 'same-origin' 的 POST 会使 Firefox 将 Origin 降级为 null，使用 cors 模式保留真实 Origin 且仍不发送 Referrer。
   const res = await fetch('/api/' + path, {
     signal,
     keepalive,
     method: body ? 'POST' : 'GET',
-    mode: 'same-origin',
+    mode: 'cors',
     credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
