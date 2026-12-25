@@ -59,6 +59,18 @@ type Row = {
   failures: number
 }
 
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+function sameLoopbackOrigin(target: URL, expected: URL) {
+  if (target.protocol !== expected.protocol || target.port !== expected.port) return false
+  if (target.username || target.password) return false
+  if (target.hostname === expected.hostname) return true
+  return (
+    (target.hostname === 'localhost' || target.hostname === '127.0.0.1') &&
+    (expected.hostname === 'localhost' || expected.hostname === '127.0.0.1')
+  )
+}
+
 function authorizationUrl(raw: unknown) {
   const parsed = login.safeParse(raw)
   const url = parsed.success ? URL.parse(parsed.data.authUrl) : null
@@ -82,7 +94,7 @@ function authorizationUrl(raw: unknown) {
         callback.protocol === 'http:' &&
         !callback.username &&
         !callback.password &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(callback.hostname),
+        loopbackHosts.has(callback.hostname),
       502,
       'Codex 必须使用本机回环接收管理授权',
     )
@@ -366,6 +378,7 @@ export class Management {
     requireThat(item.manual && item.callbackUri, 409, '当前管理授权不需要手动提交回调')
     requireThat(!item.data && !item.error, 409, '管理授权已有结果，请刷新进度')
     requireThat(!item.submitting, 409, '正在提交回调，请稍候')
+    requireThat(item.launch, 409, '已提交回调，请等待核对结果或刷新进度')
     const parsed = URL.parse(callbackUrl.trim())
     const expected = new URL(item.callbackUri)
     requireThat(
@@ -386,18 +399,44 @@ export class Management {
       const response = await fetch(parsed.href, {
         method: 'GET',
         redirect: 'manual',
-        signal: AbortSignal.any([item.stop.signal, AbortSignal.timeout(10000)]),
+        signal: AbortSignal.any([item.stop.signal, AbortSignal.timeout(25000)]),
       }).catch(() => {
+        if (!this.alive(item)) throw new Problem(409, stale)
         throw new Problem(502, '无法连接服务器上的 Codex 回调端口，请重新发起管理授权')
       })
+      const location = response.headers.get('location')
       await response.body?.cancel().catch(() => {})
-      requireThat(
-        response.status < 500,
-        502,
-        'Codex 回环服务未接受该回调，请核对链接或重新发起管理授权',
-      )
+      if (response.status >= 400) {
+        if (item.watched) await Promise.race([item.watched, pause(150)])
+        if (item.error) return this.progress(binding, flow)
+        throw new Problem(
+          response.status >= 500 ? 502 : 400,
+          response.status >= 500
+            ? 'Codex 回环服务未接受该回调，请核对链接或重新发起管理授权'
+            : 'Codex 回环服务拒绝了该回调，请确认复制的是本次授权的完整回调链接',
+        )
+      }
+      // Codex 兑换成功后返回 302 -> /success，直到收到该同源回环请求后才退出回调服务并发送 account/login/completed。
+      if (response.status >= 300 && response.status < 400 && location) {
+        const next = URL.parse(location, parsed.href)
+        if (next && sameLoopbackOrigin(next, expected) && next.pathname !== expected.pathname) {
+          const follow = await fetch(next.href, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: AbortSignal.any([item.stop.signal, AbortSignal.timeout(10000)]),
+          }).catch(() => undefined)
+          if (follow) {
+            await follow.body?.cancel().catch(() => {})
+            requireThat(
+              follow.status < 500,
+              502,
+              'Codex 回环服务未能完成授权收尾，请重新发起管理授权',
+            )
+          }
+        }
+      }
       item.launch = undefined
-      if (item.watched) await Promise.race([item.watched, pause(1500)])
+      if (item.watched) await Promise.race([item.watched, pause(2000)])
     } finally {
       item.submitting = false
     }

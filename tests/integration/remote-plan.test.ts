@@ -589,3 +589,136 @@ it('已绑定 ISP 的账号在 Codex 管理授权、刷新和注销时严格经�
     codexServer.close()
   }
 })
+
+it('远程 Codex 管理授权跟进同源回环 302 /success 收尾、拒绝 400 并允许重试，且绝不跟进外部或跨端口跳转', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.20' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+
+  const started = await owner.call('/api/chatgpt/start', {})
+  await owner.call('/api/chatgpt/callback', {
+    flow: started.flow,
+    callbackUrl: simulatedCallback(new URL(started.url), 'success').href,
+  })
+  const profileId = (await owner.call('/api/chatgpt/status', {})).profiles[0].id as string
+
+  // 1. 真实 Codex 行为：错 state 返回 400 且不退出；正确回调返回 302 -> /success，收到 /success 后才发出 completed
+  const hits: string[] = []
+  let mode: 'redirect-local' | 'redirect-external' | 'terminal-error' = 'redirect-local'
+  let trapHits = 0
+  const trapServer = createServer((_req, res) => {
+    trapHits++
+    res.writeHead(200).end('trap')
+  })
+  trapServer.listen(0, '127.0.0.1')
+  await once(trapServer, 'listening')
+  const trapAddr = trapServer.address()
+  if (!trapAddr || typeof trapAddr === 'string') throw Error('failed to bind trap server')
+
+  const codexServer = createServer((req, res) => {
+    const url = req.url ?? ''
+    hits.push(url)
+    if (url.startsWith('/auth/callback')) {
+      const parsed = new URL(url, 'http://127.0.0.1')
+      if (mode === 'terminal-error') {
+        app.codex.finish(false)
+        res.writeHead(400).end('login failed')
+        return
+      }
+      if (parsed.searchParams.get('state') !== 'codex-ok') {
+        res.writeHead(400).end('State mismatch')
+        return
+      }
+      if (mode === 'redirect-external') {
+        app.codex.finish(true)
+        res.writeHead(302, { Location: `http://127.0.0.1:${trapAddr.port}/steal` }).end()
+        return
+      }
+      const addr = codexServer.address()
+      const port = addr && typeof addr !== 'string' ? addr.port : 0
+      res
+        .writeHead(302, {
+          Location: `http://localhost:${port}/success?codex_streamlined_login=true`,
+        })
+        .end()
+      return
+    }
+    if (url.startsWith('/success')) {
+      app.codex.finish(true)
+      res.writeHead(200).end('ok')
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+  codexServer.listen(0, '127.0.0.1')
+  await once(codexServer, 'listening')
+  const codexAddr = codexServer.address()
+  if (!codexAddr || typeof codexAddr === 'string') throw Error('failed to bind codex mock')
+  const expectedCallback = `http://127.0.0.1:${codexAddr.port}/auth/callback`
+  app.codex.url =
+    'https://auth.openai.com/authorize?state=codex-ok&redirect_uri=' +
+    encodeURIComponent(expectedCallback)
+
+  try {
+    const mgmt = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+
+    // 错 state 返回 400，且流程保持等待允许重试
+    await owner.call(
+      '/api/chatgpt/management/callback',
+      { flow: mgmt.flow, callbackUrl: expectedCallback + '?code=c1&state=wrong' },
+      400,
+    )
+    expect(await owner.call('/api/chatgpt/management/progress', { flow: mgmt.flow })).toMatchObject(
+      { phase: 'waiting', unopened: true },
+    )
+
+    // 正确回调触发 302 -> http://localhost:<port>/success，服务端自动跟进并完成校验
+    const verified = await owner.call('/api/chatgpt/management/callback', {
+      flow: mgmt.flow,
+      callbackUrl: expectedCallback + '?code=c2&state=codex-ok',
+    })
+    expect(verified.phase).toBe('verified')
+    expect(hits).toEqual([
+      '/auth/callback?code=c1&state=wrong',
+      '/auth/callback?code=c2&state=codex-ok',
+      '/success?codex_streamlined_login=true',
+    ])
+    await owner.call('/api/chatgpt/management/cancel', { flow: mgmt.flow })
+
+    // 2. 跨端口跳转（SSRF 防护）绝不跟进
+    mode = 'redirect-external'
+    const externalFlow = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    const externalVerified = await owner.call('/api/chatgpt/management/callback', {
+      flow: externalFlow.flow,
+      callbackUrl: expectedCallback + '?code=c3&state=codex-ok',
+    })
+    expect(externalVerified.phase).toBe('verified')
+    expect(trapHits).toBe(0)
+    await owner.call('/api/chatgpt/management/cancel', { flow: externalFlow.flow })
+
+    // 3. Codex 返回 400 并立即结束登录时，直接进入 failed 态而不是假装可重试
+    mode = 'terminal-error'
+    const errFlow = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    const failed = await owner.call('/api/chatgpt/management/callback', {
+      flow: errFlow.flow,
+      callbackUrl: expectedCallback + '?error=access_denied&state=codex-ok',
+    })
+    expect(failed.phase).toBe('failed')
+  } finally {
+    codexServer.close()
+    trapServer.close()
+  }
+})

@@ -162,50 +162,54 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
       {state?.phase === 'waiting' ? (
         manual ? (
           <>
-            <p>
-              打开下方 Codex
-              授权页，选择与主授权相同的账号和工作区。授权完成后浏览器会跳转到无法打开的{' '}
-              <code>http://localhost</code> 或 <code>http://127.0.0.1</code>{' '}
-              页面，请复制地址栏完整链接粘贴到下方提交。
-            </p>
-            {state.url && (
-              <div className="connection-links">
-                <CopyButton value={state.url}>复制授权链接</CopyButton>
-                <a className="btn primary" rel="noreferrer" target="_blank" href={state.url}>
-                  打开 Codex 授权页 <ArrowUpRight />
-                </a>
-              </div>
+            {!submitted && (
+              <>
+                <p>
+                  打开下方 Codex
+                  授权页，选择与主授权相同的账号和工作区。授权完成后浏览器会跳转到无法打开的{' '}
+                  <code>http://localhost</code> 或 <code>http://127.0.0.1</code>{' '}
+                  页面，请复制地址栏完整链接粘贴到下方提交。
+                </p>
+                {state.url && (
+                  <div className="connection-links">
+                    <CopyButton value={state.url}>复制授权链接</CopyButton>
+                    <a className="btn primary" rel="noreferrer" target="_blank" href={state.url}>
+                      打开 Codex 授权页 <ArrowUpRight />
+                    </a>
+                  </div>
+                )}
+                <form
+                  className="stack-sm connection-callback"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const value = callbackUrl.trim()
+                    if (!value || !!busy) return
+                    setCallbackUrl('')
+                    void run('callback', value)
+                  }}
+                >
+                  <label className="field">
+                    粘贴 Codex 浏览器回调链接
+                    <input
+                      type="url"
+                      required
+                      disabled={!!busy}
+                      value={callbackUrl}
+                      onChange={(e) => setCallbackUrl(e.target.value)}
+                      placeholder="http://localhost:1455/auth/callback?code=...&state=..."
+                      autoComplete="off"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="btn primary"
+                    disabled={!!busy || !callbackUrl.trim()}
+                  >
+                    {busy === 'callback' ? '正在提交回调并核验…' : '提交回调链接'}
+                  </button>
+                </form>
+              </>
             )}
-            <form
-              className="stack-sm connection-callback"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const value = callbackUrl.trim()
-                if (!value || !!busy) return
-                setCallbackUrl('')
-                void run('callback', value)
-              }}
-            >
-              <label className="field">
-                粘贴 Codex 浏览器回调链接
-                <input
-                  type="url"
-                  required
-                  disabled={!!busy}
-                  value={callbackUrl}
-                  onChange={(e) => setCallbackUrl(e.target.value)}
-                  placeholder="http://localhost:1455/auth/callback?code=...&state=..."
-                  autoComplete="off"
-                />
-              </label>
-              <button
-                type="submit"
-                className="btn primary"
-                disabled={!!busy || !callbackUrl.trim()}
-              >
-                {busy === 'callback' ? '正在提交回调并核验…' : '提交回调链接'}
-              </button>
-            </form>
             <div className="row between wrap">
               <small role="status">
                 {submitted ? '已提交回调，正在核对账号与额度…' : '等待授权'} · 有效至{' '}
