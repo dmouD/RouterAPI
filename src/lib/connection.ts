@@ -9,6 +9,7 @@ const progress = z.object({
   phase: z.enum(['locked', 'creating', 'waiting', 'checking', 'verified', 'failed']),
   until: z.number(),
   opened: z.boolean(),
+  manual: z.optional(z.boolean()),
   canResume: z.optional(z.boolean()),
   diagnostic: z.optional(grantDiagnostic),
   needsConsent: z.optional(z.boolean()),
@@ -18,7 +19,11 @@ const progress = z.object({
 const launch = z.extend(progress, {
   url: z
     .string()
-    .check(z.regex(/^http:\/\/127\.0\.0\.1:\d{1,5}\/auth\/start\?ticket=[a-f0-9]{32}$/)),
+    .check(
+      z.regex(
+        /^(?:http:\/\/127\.0\.0\.1:\d{1,5}\/auth\/start\?ticket=[a-f0-9]{32}|https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?.+)$/,
+      ),
+    ),
 })
 export type Progress = z.infer<typeof progress>
 
@@ -27,6 +32,8 @@ export const lockExit = (line: Line, profileId?: string) =>
 export const generateLink = (flow: string, newAccount = false) =>
   post(path + 'generate', { flow, confirm: true, newAccount: newAccount || undefined }, launch)
 export const checkProgress = (flow: string) => post(path + 'progress', { flow }, progress)
+export const submitConnectionCallback = (flow: string, callbackUrl: string) =>
+  post(path + 'callback', { flow, callbackUrl }, progress)
 export const saveConnection = (flow: string) =>
   post(path + 'complete', { flow, confirm: true }, z.object({ id: z.string() }))
 

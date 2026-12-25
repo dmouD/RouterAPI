@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp, Search, Tag } from 'lucide-react'
 import { reactions } from '../lib/releases'
 import { useWorkspace } from '../components/Workspace'
-import { Choices } from '../components/ui'
+import { Choices, PageTitle } from '../components/ui'
 import mark from '../mark.svg'
 import '../styles/extra.css'
 
@@ -163,22 +163,23 @@ export function Changelog() {
   )
   return (
     <div className="changelog page-sections">
-      <div className="row between wrap">
-        <h1 className="row">
-          Changelog <span className="badge">{shown.length}</span>
-        </h1>
+      <PageTitle
+        icon={Tag}
+        eyebrow="Changelog"
+        title="更新日志"
+        description={`共 ${shown.length} 条记录。R 系列为参考站的历史版本。`}
+      >
         <label className="release-search">
           <Search />
           <input
             aria-label="查找更新"
-            placeholder="Find a release / 搜索 R 版本或更新内容…"
+            placeholder="搜索版本或更新内容…"
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
-      </div>
-      <p>RouterAPI 版本记录与参考站更新节选。R 系列仅为参考站历史记录。</p>
+      </PageTitle>
       <Choices label="版本类别" items={categories} value={filter} change={setFilter} />
       <div className="stack-lg">
         {shown.map((r) => (

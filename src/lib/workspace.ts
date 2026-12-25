@@ -6,6 +6,8 @@ export const strengths = ['default', 'low', 'medium', 'high', 'xhigh'] as const
 export const checkIntervals = [0, 1, 5, 15, 30, 60] as const
 export const routePolicies = ['primary', 'auto', 'backup'] as const
 export type RoutePolicy = (typeof routePolicies)[number]
+export const planPoolPolicies = ['pool_pause', 'account_pause', 'failover'] as const
+export type PlanPoolPolicy = (typeof planPoolPolicies)[number]
 const str = z.string(),
   num = z.number(),
   bool = z.boolean()
@@ -114,7 +116,14 @@ export const job = z.object({
 const data = z.object({
   views: num,
   reactions: z.array(z.object({ version: str, reaction: str, count: num, selected: bool })),
-  user: z.object({ email: str, admin: bool, totp: bool, id: str, limit: num }),
+  user: z.object({
+    email: str,
+    admin: bool,
+    totp: bool,
+    id: str,
+    limit: num,
+    planPolicy: z.enum(planPoolPolicies),
+  }),
   lines: z.array(line),
   accounts: z.array(account),
   keys: z.array(key),

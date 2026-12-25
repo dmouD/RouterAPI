@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
  invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
- totp TEXT,counter INTEGER NOT NULL DEFAULT -1);
+ totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
+ planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')));
 CREATE TABLE IF NOT EXISTS votes(
  owner TEXT NOT NULL REFERENCES users(id),version TEXT NOT NULL,reaction TEXT NOT NULL,PRIMARY KEY(owner,version,reaction));
 CREATE TABLE IF NOT EXISTS views(
@@ -151,6 +152,10 @@ export class Store {
           policy: "TEXT NOT NULL DEFAULT 'primary' CHECK(policy IN ('primary','auto','backup'))",
         })
       addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER' })
+      addColumns('users', {
+        planPolicy:
+          "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",
+      })
       this.run(
         'CREATE INDEX IF NOT EXISTS usage_lines ON usage(owner,lineId,status,lineDuration) WHERE lineId IS NOT NULL',
       )

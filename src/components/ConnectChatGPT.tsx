@@ -22,7 +22,7 @@ import { useConnection } from './useConnection'
 import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/connection.css'
 
-const steps = ['确认出口', 'SharkCLI 主授权', 'OS OAuth']
+const steps = ['确认出口', 'RouterCli 主授权', 'OS OAuth']
 function Steps({ current }: { current: number }) {
   const list = useRef<HTMLOListElement>(null)
   useEffect(() => {
@@ -152,7 +152,7 @@ function actionLabel(progress: Progress) {
   if (progress.phase === 'waiting') return '重新生成并使旧链接失效'
   if (progress.needsConsent) return '重新请求套餐权限'
   if (progress.phase === 'failed') return '重新生成授权链接'
-  return progress.canResume ? '继续上次授权' : '生成 SharkCLI 授权链接'
+  return progress.canResume ? '继续上次授权' : '生成 RouterCli 授权链接'
 }
 
 function PermissionHelp({ stop, addApiKey }: { stop: () => void; addApiKey?: () => void }) {
@@ -195,7 +195,9 @@ function Primary({
   url,
   confirmed,
   busy,
+  remote,
   generate,
+  submitCallback,
   stop,
   addApiKey,
 }: {
@@ -204,21 +206,31 @@ function Primary({
   url?: string
   confirmed: boolean
   busy: boolean
+  remote: boolean
   generate: (newAccount: boolean) => void
+  submitCallback: (callbackUrl: string) => void
   stop: () => void
   addApiKey?: () => void
 }) {
+  const [callbackUrl, setCallbackUrl] = useState('')
+  const manual = !!progress.manual || remote
   const waiting = progress.phase === 'waiting'
   const checking = progress.phase === 'checking' || progress.phase === 'creating'
   return (
     <section className="connection-auth">
       <h3>
-        <span>STEP 01</span>SharkCLI 主授权
+        <span>STEP 01</span>RouterCli 主授权
       </h3>
       {progress.canResume && progress.phase === 'locked' ? (
         <p role="status">
-          <strong>上次注册尚未完成。</strong>继续时会生成新链接。请在同一台电脑上用原来的 ChatGPT
+          <strong>上次注册尚未完成。</strong>继续时会生成新链接。请用原来的 ChatGPT
           账号和工作区登录，核对应用名为 RouterAPI。
+        </p>
+      ) : manual ? (
+        <p>
+          复制授权链接到已配置专属 ISP 的浏览器中打开并登录，在 OpenAI 核对应用名{' '}
+          <strong>RouterAPI</strong>。授权后浏览器会跳转到无法打开的 <code>http://127.0.0.1</code>{' '}
+          页面，复制地址栏完整链接粘贴到下方提交。
         </p>
       ) : (
         <p>
@@ -247,16 +259,48 @@ function Primary({
               Continue with ChatGPT
             </a>
           </div>
-          <small>链接仅可在本机使用一次，请勿转发。若当前浏览器已配置该出口，可直接打开。</small>
+          <small>
+            {manual
+              ? '该授权链接仅用于本次流程，请勿转发。授权完成后请从地址栏复制完整回调链接提交。'
+              : '链接仅可在本机使用一次，请勿转发。若当前浏览器已配置该出口，可直接打开。'}
+          </small>
+          {manual && waiting && (
+            <form
+              className="stack-sm connection-callback"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const value = callbackUrl.trim()
+                if (!value || busy) return
+                setCallbackUrl('')
+                submitCallback(value)
+              }}
+            >
+              <label className="field">
+                粘贴浏览器回调链接
+                <input
+                  type="url"
+                  required
+                  disabled={busy}
+                  value={callbackUrl}
+                  onChange={(e) => setCallbackUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:.../auth/callback?code=...&state=..."
+                  autoComplete="off"
+                />
+              </label>
+              <button type="submit" className="btn primary" disabled={busy || !callbackUrl.trim()}>
+                {busy ? '正在核验回调…' : '提交回调链接并核验'}
+              </button>
+            </form>
+          )}
         </>
       )}
       {waiting && progress.opened && (
         <p role="status">等待 OpenAI 返回授权结果。请在浏览器完成授权，再回到这里核对账号。</p>
       )}
-      {waiting && progress.opened && previousDiagnostic && (
+      {waiting && (progress.opened || manual) && previousDiagnostic && (
         <Diagnostic diagnostic={previousDiagnostic} previous />
       )}
-      {((waiting && progress.opened) || progress.phase === 'failed') && (
+      {((waiting && (progress.opened || manual)) || progress.phase === 'failed') && (
         <PermissionHelp stop={stop} addApiKey={addApiKey} />
       )}
       {checking ? (
@@ -265,14 +309,24 @@ function Primary({
         <button
           className={'btn' + (waiting ? ' small' : '')}
           disabled={busy || !confirmed}
-          onClick={() => generate(false)}
+          onClick={() => {
+            setCallbackUrl('')
+            generate(false)
+          }}
         >
           <KeyRound />
           {actionLabel(progress)}
         </button>
       )}
-      {progress.canResume && (!waiting || progress.opened) && !checking && (
-        <button className="text-link" disabled={busy || !confirmed} onClick={() => generate(true)}>
+      {progress.canResume && (!waiting || progress.opened || manual) && !checking && (
+        <button
+          className="text-link"
+          disabled={busy || !confirmed}
+          onClick={() => {
+            setCallbackUrl('')
+            generate(true)
+          }}
+        >
           为其他账号或工作区生成链接
         </button>
       )}
@@ -298,7 +352,7 @@ function Management({
       <div className="connection-verified row">
         <CircleCheck />
         <div>
-          <strong>SharkCLI 主授权已核验</strong>
+          <strong>RouterCli 主授权已核验</strong>
           <small>{email || 'OpenAI 未返回邮箱，请确认本次登录的账号。'}</small>
         </div>
       </div>
@@ -340,11 +394,13 @@ export function ConnectChatGPT({
   profile,
   addApiKey,
   local = true,
+  remote = false,
 }: {
   close: () => void
   profile?: PlanProfile
   addApiKey?: (lineId: string) => void
   local?: boolean
+  remote?: boolean
 }) {
   const { workspace: w } = useWorkspace()
   const { pending, saved, busy, error, run, reset } = useConnection(close, profile?.id)
@@ -390,7 +446,7 @@ export function ConnectChatGPT({
             <h3>
               <span>STEP 02</span>OS OAuth 管理授权
             </h3>
-            <PlanManagement id={saved.id} email={saved.email} close={close} />
+            <PlanManagement id={saved.id} email={saved.email} remote={remote} close={close} />
           </section>
         </div>
       </Modal>
@@ -398,7 +454,7 @@ export function ConnectChatGPT({
   return (
     <Modal
       title="连接 ChatGPT 账号"
-      description="依次完成出口核对、SharkCLI 主授权与 OS OAuth 管理授权"
+      description="依次完成出口核对、RouterCli 主授权与 OS OAuth 管理授权"
       className="connection-modal"
       onClose={leave}
     >
@@ -420,8 +476,8 @@ export function ConnectChatGPT({
         ) : !local ? (
           <>
             <p className="warning">
-              请在运行 RouterAPI
-              的同一台电脑上打开本机工作空间。公网和反向代理模式下无法接收本机回调。
+              当前部署未开启远程 ChatGPT 个人套餐。请在本机工作空间连接，或由管理员在服务端配置{' '}
+              <code>ROUTER_ALLOW_REMOTE_PLAN=1</code> 后重试。
             </p>
             <button className="btn" onClick={close}>
               知道了
@@ -440,7 +496,7 @@ export function ConnectChatGPT({
               前往我的 ISP <ArrowRight />
             </Link>
             <Link className="text-link" to="/chatgpt">
-              不绑定 ISP，直接使用本机对话
+              {remote ? '不绑定 ISP，直接使用服务器直连对话' : '不绑定 ISP，直接使用本机对话'}
             </Link>
           </>
         ) : (
@@ -520,7 +576,7 @@ export function ConnectChatGPT({
                   <>
                     <div className="row between wrap connection-progress">
                       <span role="status">
-                        <strong>SharkCLI</strong> 主授权
+                        <strong>RouterCli</strong> 主授权
                         {progress.phase === 'failed'
                           ? '未完成'
                           : progress.phase === 'checking'
@@ -539,7 +595,9 @@ export function ConnectChatGPT({
                       url={pending?.url}
                       confirmed={checked}
                       busy={!!busy}
+                      remote={remote}
                       generate={(newAccount) => void run(newAccount ? 'newAccount' : 'generate')}
+                      submitCallback={(value) => void run('callback', value)}
                       stop={close}
                       addApiKey={
                         addApiKey
@@ -568,8 +626,9 @@ export function ConnectChatGPT({
           <p className="connection-foot">
             <LockKeyhole />
             <span>
-              授权码和临时令牌仅在本机内存中处理。刷新或关窗后，可在收到回调的 10
-              分钟内继续上次注册。OS OAuth 需在本机另行登录 Codex。
+              {remote
+                ? '授权码和临时令牌仅在服务端内存中处理，提交的回调链接不会被持久化。刷新或关窗后，可在收到回调的 10 分钟内继续上次注册。OS OAuth 需服务器已安装 Codex CLI。'
+                : '授权码和临时令牌仅在本机内存中处理。刷新或关窗后，可在收到回调的 10 分钟内继续上次注册。OS OAuth 需在本机另行登录 Codex。'}
             </span>
           </p>
         )}

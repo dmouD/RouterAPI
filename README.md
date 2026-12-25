@@ -2,8 +2,8 @@
 
 RouterAPI 是一个可自行部署的模型工作空间。你可以在同一套界面内管理 ISP 线路、上游账号与工作空间密钥，在 `/guide` 生成客户端配置，并查看模型质检结果和实际用量。
 
-- **服务器部署**适合通过 HTTPS 提供工作空间和 API Key 网关。网关支持 Models、Responses、SSE 流式输出和上游支持的 Compact 请求。
-- **个人本机部署**还可以连接本人获授权的 ChatGPT 套餐，使用本机对话、独立套餐密钥和可选的 Codex 额度管理。配置公网域名或经过反向代理的请求无法使用个人套餐。
+- **服务器部署**默认通过 HTTPS 提供工作空间和 API Key 网关。网关支持 Models、Responses、SSE 流式输出和上游支持的 Compact 请求。按需设置 `ROUTER_ALLOW_REMOTE_PLAN=1` 后也可在远程使用个人 ChatGPT 套餐（支持粘贴回调授权、Codex 额度管理与三档号池异常策略），无域名私网环境还可配合 `HOST` 和 `ROUTER_ALLOW_INSECURE_HTTP=1` 接入。
+- **个人本机部署**可直接连接本人获授权的 ChatGPT 套餐，使用本机对话、本机终端配对、独立套餐密钥和可选的 Codex 额度管理。未显式开启 `ROUTER_ALLOW_REMOTE_PLAN=1` 时，公网源或反向代理请求默认关闭个人套餐。
 
 「我的 ISP」默认每 5 分钟检测一次各线路的出口，可查看 IP 变化、连续失败次数和模型请求统计。「我的号池」可为每个已绑定 ISP 的账号设置[备用线路和切换策略](docs/development.md#isp-监控与备用线路)。默认仅用主线路。
 

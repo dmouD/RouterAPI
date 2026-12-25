@@ -3,8 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { getSid, type Auth } from '../auth.ts'
 import { idField, Problem, requireThat, type Config } from '../config.ts'
-import { json, readJson, personalAccess } from '../http.ts'
+import { clientIp, json, readJson, personalAccess, requestOrigin } from '../http.ts'
 import { measure } from '../meter.ts'
+import { planPoolPolicies } from '../../src/lib/workspace.ts'
 import { id as randomId, type Store } from '../store.ts'
 import type { Resources } from '../resources.ts'
 import { setRoute } from '../routes.ts'
@@ -29,6 +30,9 @@ const lock = z.strictObject({
   confirm: z.literal(true),
 })
 const ticket = z.strictObject({ flow: idField })
+const callbackPayload = ticket.extend({ callbackUrl: z.string().trim().min(1).max(16384) })
+const optionalFlow = z.strictObject({ flow: idField.optional() })
+const poolPolicy = z.strictObject({ policy: z.enum(planPoolPolicies) })
 const confirmed = ticket.extend({ confirm: z.literal(true) })
 const generate = confirmed.extend({ newAccount: z.literal(true).optional() })
 
@@ -87,12 +91,13 @@ export class ChatGPT {
     path: string,
     req: IncomingMessage,
     res: ServerResponse,
-    secure: boolean,
+    external: boolean,
   ) {
-    const local = !secure && personalAccess(this.config, req)
+    const directLocal = !external && personalAccess(this.config, req)
+    const allowed = directLocal || this.config.allowRemotePlan
     if (path.startsWith('/api/chatgpt/terminal/')) {
       requireThat(
-        local &&
+        directLocal &&
           req.method === 'POST' &&
           !req.headers.origin &&
           !req.headers.cookie &&
@@ -102,20 +107,36 @@ export class ChatGPT {
       )
       return this.terminal(path, req, res)
     }
-    if (local && path === '/api/chatgpt/received' && req.method === 'GET') return received(res)
+    if (directLocal && path === '/api/chatgpt/received' && req.method === 'GET')
+      return received(res)
     requireThat(owner, 401, '工作空间登录已过期，请重新登录')
     if (path === '/api/chatgpt/status' && req.method === 'POST') {
       await readJson(req)
       requireThat(this.auth.current(req)?.id === owner, 401, '工作空间登录已过期')
       return json(
         res,
-        local
-          ? { local, terminalUntil: this.terminals.status(owner), ...this.status(owner) }
-          : { local, profiles: [], welcome: false },
+        allowed
+          ? {
+              local: true,
+              remote: !directLocal,
+              poolPolicy: this.pool.policy(owner),
+              terminalUntil: directLocal ? this.terminals.status(owner) : null,
+              ...this.status(owner),
+            }
+          : {
+              local: false,
+              profiles: [],
+              welcome: false,
+            },
       )
     }
-    requireThat(local, 403, 'ChatGPT 套餐连接仅供个人在本机运行的 RouterAPI 使用')
-    const binding = { owner, sid: getSid(req), origin: 'http://' + req.headers.host }
+    requireThat(allowed, 403, 'ChatGPT 套餐连接仅供个人在本机运行的 RouterAPI 使用')
+    const binding = {
+      owner,
+      sid: getSid(req),
+      origin: requestOrigin(this.config, req, external),
+      manual: !directLocal,
+    }
     if (path === '/api/chatgpt/management/open' && req.method === 'GET') {
       const flow = idField.parse(new URL(req.url ?? path, binding.origin).searchParams.get('flow'))
       return redirect(res, this.management.open(binding, flow))
@@ -153,6 +174,11 @@ export class ChatGPT {
         this.auth.limiter.allow('codex-progress:' + owner, 90)
         return json(res, this.management.progress(binding, ticket.parse(body).flow))
       }
+      case '/api/chatgpt/management/callback': {
+        this.auth.limiter.allow('codex-callback:' + owner, 20)
+        const { flow, callbackUrl } = callbackPayload.parse(body)
+        return json(res, await this.management.submitCallback(binding, flow, callbackUrl))
+      }
       case '/api/chatgpt/management/confirm':
         return json(res, this.management.confirm(binding, confirmed.parse(body).flow))
       case '/api/chatgpt/management/cancel':
@@ -189,6 +215,11 @@ export class ChatGPT {
         const { flow } = ticket.parse(body)
         return json(res, this.authorization.progress(binding, flow))
       }
+      case '/api/chatgpt/connect/callback': {
+        this.auth.limiter.allow('chatgpt-callback:' + owner, 20)
+        const { flow, callbackUrl } = callbackPayload.parse(body)
+        return json(res, await this.authorization.submitConnection(binding, flow, callbackUrl))
+      }
       case '/api/chatgpt/connect/complete': {
         const { flow } = confirmed.parse(body)
         return json(res, this.authorization.complete(binding, flow))
@@ -202,17 +233,29 @@ export class ChatGPT {
       const { id, retry } = start.parse(body)
       return json(res, await this.authorization.start(binding, id, retry))
     }
+    if (path === '/api/chatgpt/callback') {
+      this.auth.limiter.allow('chatgpt-callback:' + owner, 20)
+      const { flow, callbackUrl } = callbackPayload.parse(body)
+      return json(res, await this.authorization.submitDirect(binding, flow, callbackUrl))
+    }
+    if (path === '/api/chatgpt/cancel') {
+      const { flow } = optionalFlow.parse(body)
+      this.authorization.cancel(binding.sid, flow)
+      return json(res, {})
+    }
     if (path === '/api/chatgpt/welcome') {
       this.profiles.acknowledge(owner)
       return json(res, {})
     }
     if (path === '/api/chatgpt/pair') {
+      requireThat(directLocal, 403, '终端配对仅供本机使用')
       this.auth.limiter.allow('pair:' + owner, 8)
       const { id, code } = picked.extend({ code: z.string().regex(/^\d{8}$/) }).parse(body)
       this.terminals.approve(owner, binding.sid, id, code)
       return json(res, {})
     }
     if (path === '/api/chatgpt/unpair') {
+      requireThat(directLocal, 403, '终端配对仅供本机使用')
       this.terminals.disconnect(owner)
       return json(res, {})
     }
@@ -222,6 +265,10 @@ export class ChatGPT {
         .parse(body)
       this.pool.set(owner, id, join)
       return json(res, {})
+    }
+    if (path === '/api/chatgpt/pool/policy') {
+      const { policy } = poolPolicy.parse(body)
+      return json(res, this.pool.setPolicy(owner, policy))
     }
     if (path === '/api/chatgpt/check') {
       const { id, model } = check.parse(body)
@@ -379,7 +426,7 @@ export class ChatGPT {
           strength: '默认',
           task: 'ChatGPT 质检',
           variant: false,
-          ip: req.socket.remoteAddress ?? '',
+          ip: clientIp(this.config, req),
           start,
         },
         status,
@@ -469,7 +516,7 @@ export class ChatGPT {
           strength: '默认',
           task: 'ChatGPT 对话',
           variant: false,
-          ip: req.socket.remoteAddress ?? '',
+          ip: clientIp(this.config, req),
           start,
         },
         status,

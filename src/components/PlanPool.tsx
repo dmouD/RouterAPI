@@ -1,37 +1,52 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowRight, KeyRound, Layers } from 'lucide-react'
-import { planOutlet, poolModels, type PlanProfile } from '../lib/chatgpt'
+import { planOutlet, planPoolPolicyMeta, poolModels, type PlanProfile } from '../lib/chatgpt'
+import type { PlanPoolPolicy } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
 import { Modal } from './ui'
 import { ManageUsage } from './PlanChat'
 import '../styles/plan-pool.css'
 
-export function PoolSummary({ profiles }: { profiles: PlanProfile[] }) {
+export function PoolSummary({
+  profiles,
+  remote = false,
+  policy,
+}: {
+  profiles: PlanProfile[]
+  remote?: boolean
+  policy?: PlanPoolPolicy
+}) {
   const { workspace } = useWorkspace()
+  const activePolicy = policy ?? workspace.user.planPolicy
   const members = profiles.filter((p) => p.pool)
-  const paused = members.find((p) => p.pool?.paused)
+  const pausedList = members.filter((p) => p.pool?.paused)
+  const paused = pausedList[0]
+  const poolStopped = activePolicy === 'pool_pause' && pausedList.length > 0
   const keys = workspace.keys.filter((k) => k.scope === 'chatgpt' && k.active)
-  const models = poolModels(profiles, workspace.lines)
+  const models = poolModels(profiles, workspace.lines, activePolicy)
   if (!members.length && !keys.length) return null
   return (
     <section className="panel plan-pool-strip">
       <div>
         <div className="row wrap">
           <Layers className="accent" />
-          <strong>本机套餐号池</strong>
+          <strong>{remote ? 'ChatGPT 套餐号池（远程已启用）' : '本机套餐号池'}</strong>
           <span className={'badge' + (models.length && keys.length ? ' green' : '')}>
-            {paused
+            {poolStopped
               ? '分配已暂停'
               : !models.length
-                ? '未就绪'
+                ? paused
+                  ? '可用账号均已暂停'
+                  : '未就绪'
                 : keys.length
                   ? '可调用'
                   : '待创建密钥'}
           </span>
         </div>
         <small>
-          {members.length} 个账号 · {models.length} 个可用模型 · {keys.length} 把已启用的套餐密钥
+          {members.length} 个账号 · {models.length} 个可用模型 · {keys.length} 把已启用的套餐密钥 ·
+          异常策略：{planPoolPolicyMeta[activePolicy].label}（<Link to="/settings">调整</Link>）
         </small>
       </div>
       <div className="row wrap">
@@ -46,9 +61,20 @@ export function PoolSummary({ profiles }: { profiles: PlanProfile[] }) {
       </div>
       {paused && (
         <div className="warning" role="status">
-          {paused.label}{' '}
-          {paused.pool?.paused === 429 ? '达到套餐或应用限额' : '主授权或使用权限异常'}
-          。号池已停止分配，请核对后手动处理。 <ManageUsage />
+          {poolStopped ? (
+            <>
+              {paused.label}{' '}
+              {paused.pool?.paused === 429 ? '达到套餐或应用限额' : '主授权或使用权限异常'}
+              。号池已按「整池熔断」停止分配，请核对后手动处理。 <ManageUsage />
+            </>
+          ) : (
+            <>
+              {pausedList.map((p) => p.label).join('、')} 已暂停调度（
+              {paused.pool?.paused === 429 ? '限额/限流' : '授权异常'}
+              ）。{models.length ? '其余正常入池账号仍可继续服务，' : '当前已无可用账号，'}
+              被暂停账号需核对后手动恢复。 <ManageUsage />
+            </>
+          )}
         </div>
       )}
     </section>
@@ -58,14 +84,16 @@ export function PoolSummary({ profiles }: { profiles: PlanProfile[] }) {
 export function PoolChange({
   profile,
   join,
+  remote = false,
   close,
 }: {
   profile: PlanProfile
   join: boolean
+  remote?: boolean
   close: () => void
 }) {
   const { perform, workspace } = useWorkspace()
-  const outlet = planOutlet(profile, workspace.lines)
+  const outlet = planOutlet(profile, workspace.lines, remote)
   const [busy, setBusy] = useState(false)
   const models = profile.checks?.filter((c) => c.status === 200).map((c) => c.model) ?? []
   const title = join ? (profile.pool ? '恢复套餐调度' : '加入套餐号池') : '移出套餐号池'
@@ -91,7 +119,7 @@ export function PoolChange({
         {join ? (
           <>
             <p>
-              你在本机签发的所有套餐密钥都可以调用这个账号。新请求将在符合条件的账号间轮流分配，消耗所选账号的
+              你签发的所有套餐密钥都可以调用这个账号。新请求将在符合条件的账号间轮流分配，消耗所选账号的
               ChatGPT 额度或点数。
             </p>
             <div className="note">

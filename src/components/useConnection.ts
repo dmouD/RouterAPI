@@ -6,12 +6,14 @@ import {
   generateLink,
   lockExit,
   saveConnection,
+  submitConnectionCallback,
   type Progress,
 } from '../lib/connection'
 import type { Line } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
 
-type Action = 'lock' | 'generate' | 'newAccount' | 'refresh' | 'poll' | 'save' | 'manage'
+type Action =
+  'lock' | 'generate' | 'newAccount' | 'callback' | 'refresh' | 'poll' | 'save' | 'manage'
 type Pending = {
   progress: Progress
   line: Line
@@ -55,7 +57,7 @@ export function useConnection(close: () => void, profileId?: string) {
     }
   }, [])
 
-  async function run(action: Action, line?: Line) {
+  async function run(action: Action, payload?: Line | string) {
     if (request.current) return
     const operation = Symbol()
     request.current = operation
@@ -64,7 +66,8 @@ export function useConnection(close: () => void, profileId?: string) {
       setError('')
     }
     try {
-      if (action === 'lock' && line) {
+      if (action === 'lock' && payload && typeof payload !== 'string') {
+        const line = payload
         const progress = await lockExit(line, profileId)
         if (request.current !== operation) return discardConnection(progress.flow)
         active.current = progress.flow
@@ -80,9 +83,19 @@ export function useConnection(close: () => void, profileId?: string) {
           if (action === 'manage') setSaved({ id, email: pending.progress.email ?? '' })
           else {
             close()
-            notify('已保存 ChatGPT 主授权，可以在本机对话。')
+            notify('已保存 ChatGPT 主授权。')
           }
           void refresh(true)
+        } else if (action === 'callback' && typeof payload === 'string') {
+          const result = await submitConnectionCallback(flow, payload)
+          if (request.current !== operation) return
+          setError('')
+          setPending({
+            line: pending.line,
+            progress: result,
+            url: result.phase === 'waiting' ? pending.url : undefined,
+            previousDiagnostic: result.phase === 'waiting' ? pending.previousDiagnostic : undefined,
+          })
         } else {
           const result =
             action === 'generate' || action === 'newAccount'
@@ -118,6 +131,7 @@ export function useConnection(close: () => void, profileId?: string) {
   }
 
   const phase = pending?.progress.phase
+  const manual = !!pending?.progress.manual
   const until = pending?.progress.until
   const poll = useEffectEvent(() => {
     if (!document.hidden) void run('poll')
@@ -131,7 +145,7 @@ export function useConnection(close: () => void, profileId?: string) {
     return () => clearTimeout(timer)
   }, [until])
   useEffect(() => {
-    if (phase !== 'waiting' && phase !== 'checking') return
+    if (phase !== 'checking' && !(phase === 'waiting' && !manual)) return
     const sync = () => poll()
     const interval = setInterval(sync, 2000)
     window.addEventListener('focus', sync)
@@ -141,6 +155,6 @@ export function useConnection(close: () => void, profileId?: string) {
       window.removeEventListener('focus', sync)
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [phase])
+  }, [phase, manual])
   return { pending, saved, error, busy, run, reset }
 }

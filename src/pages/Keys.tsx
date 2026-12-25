@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowRight, Key, Plus, SquareTerminal, Trash2 } from 'lucide-react'
+import { ArrowRight, Copy, Key, KeyRound, Plus, SquareTerminal, Trash2 } from 'lucide-react'
 import { message, post, secretValue } from '../lib/api'
 import { usePlans } from '../components/usePlans'
 import { poolModels } from '../lib/chatgpt'
@@ -32,7 +32,7 @@ function CreateKey({
   const [plan, setPlan] = useState(initialPlan)
   const [consent, setConsent] = useState(false)
   const { personal: state, issue, retry } = usePlans()
-  const models = poolModels(state?.profiles ?? [], w.lines)
+  const models = poolModels(state?.profiles ?? [], w.lines, state?.poolPolicy ?? w.user.planPolicy)
   const [name, setName] = useState('')
   const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
@@ -64,7 +64,9 @@ function CreateKey({
         onClose={close}
         description={
           plan
-            ? '仅限本人在本机调用 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
+            ? state?.remote
+              ? '仅限本人调用当前部署的 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
+              : '仅限本人在本机调用 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
             : '此密钥可调用你的 API Key 账号并消耗上游额度。请妥善保管。'
         }
       >
@@ -86,7 +88,7 @@ function CreateKey({
     <Modal
       title="创建 API 密钥"
       onClose={close}
-      description="为不同设备或工具分配独立的密钥名称以便审计管理"
+      description="建议为每台设备或每个工具单独创建密钥，方便查看用量和停用。"
     >
       <form
         className="stack"
@@ -112,7 +114,7 @@ function CreateKey({
           </div>
         )}
         <div className="row wrap muted">
-          快捷命名：
+          快捷命名
           {['主力开发机 Codex', '办公室终端', '笔记本 CLI'].map((s) => (
             <button key={s} className="chip" type="button" onClick={() => setName(s)}>
               {s}
@@ -136,7 +138,7 @@ function CreateKey({
           >
             <option value="api">API Key 账号</option>
             <option value="chatgpt" disabled={state?.local === false}>
-              ChatGPT 套餐号池 · 本机
+              {state?.remote ? 'ChatGPT 套餐号池 · 远程' : 'ChatGPT 套餐号池 · 本机'}
             </option>
           </select>
         </label>
@@ -145,7 +147,8 @@ function CreateKey({
             <LoadError issue={issue} retry={retry} />
           ) : state?.local === false ? (
             <p role="alert" className="warning">
-              套餐密钥只能在本机工作空间创建。
+              当前部署未开启远程 ChatGPT 套餐，请在本机工作空间创建或联系管理员启用{' '}
+              <code>ROUTER_ALLOW_REMOTE_PLAN=1</code>。
             </p>
           ) : (
             <>
@@ -155,7 +158,7 @@ function CreateKey({
                     ? '当前有 ' + models.length + ' 个通过质检的模型。'
                     : '暂无可用模型，请在「我的号池」核对线路、质检和入池状态。'
                   : '正在读取套餐号池…'}
-                此密钥只支持本机 Models 和 Responses 接口。
+                此密钥只支持{state?.remote ? '当前部署的' : '本机'} Models 和 Responses 接口。
               </div>
               <label className="consent">
                 <input
@@ -229,11 +232,11 @@ export function Keys() {
         icon={Key}
         eyebrow="PRIVATE CREDENTIALS"
         title="API 密钥"
-        description="为每个客户端选择一个号池。API Key 账号与本机 ChatGPT 套餐使用不同的密钥。"
+        description="为每个客户端选择一个号池。API Key 账号与 ChatGPT 套餐使用不同的密钥。"
       >
         <div data-tour="create">{createButton}</div>
       </PageTitle>
-      <section className="panel" data-tour="keylist">
+      <section className="panel key-list" data-tour="keylist">
         <div className="panel-head">
           <h2>
             我的密钥 <span className="badge count">{w.keys.length}</span>
@@ -241,34 +244,46 @@ export function Keys() {
           <Refresh />
         </div>
         {!list.length ? (
-          <Empty icon={Key} title="创建你的第一把 API 密钥" action={createButton}>
-            完成账号授权与模型质检后，即可使用此处创建的密钥连接 Codex 或 Responses API。
-          </Empty>
+          <div className="resource-start">
+            <Empty icon={KeyRound} title="创建你的第一把 API 密钥" action={createButton}>
+              为每台设备或每个工具单独创建密钥，便于查看用量和停用。
+            </Empty>
+          </div>
         ) : (
           list.map((k) => (
             <div className="resource-row" key={k.id}>
-              <div>
-                <div className="row wrap">
+              <div className="row key-identity">
+                <span className="symbol">
+                  <KeyRound />
+                </span>
+                <div>
                   <b>{k.name}</b>
-                  <span className="badge">
-                    {k.scope === 'chatgpt' ? 'ChatGPT 套餐 · 本机' : 'API Key 账号'}
-                  </span>
-                  <span className={'badge ' + (k.active ? 'green' : '')}>
-                    {k.active ? '已启用' : '已停用'}
-                  </span>
+                  <small>
+                    <code>rp-••••{k.hint}</code>
+                    <time dateTime={new Date(k.createdAt).toISOString()}>
+                      {new Date(k.createdAt).toLocaleString('zh-CN')}
+                    </time>
+                  </small>
                 </div>
-                <small>
-                  rp-••••{k.hint} · {new Date(k.createdAt).toLocaleString('zh-CN')}
-                </small>
               </div>
-              <div className="row wrap">
+              <div className="row wrap key-scope">
+                <span>{k.scope === 'chatgpt' ? 'ChatGPT 套餐' : 'API Key 账号'}</span>
+                <span className={'badge ' + (k.active ? 'green' : '')}>
+                  {k.active ? '已启用' : '已停用'}
+                </span>
+              </div>
+              <div className="row wrap key-actions">
                 {k.scope === 'chatgpt' && (
-                  <Link className="btn small" to="/guide?scope=chatgpt">
+                  <Link className="text-link" to="/guide?scope=chatgpt">
                     接入指南
                   </Link>
                 )}
-                <button className="btn small" disabled={!k.active} onClick={() => void reveal(k)}>
-                  查看并复制
+                <button
+                  className="btn small resource-open"
+                  disabled={!k.active}
+                  onClick={() => void reveal(k)}
+                >
+                  <Copy /> 查看并复制
                 </button>
                 {k.active ? (
                   <button
@@ -313,34 +328,36 @@ export function Keys() {
             </div>
           ))
         )}
-        <div className="panel-foot">
-          共 {w.keys.length} 把密钥
-          <div className="row">
-            <button
-              className="btn small"
-              disabled={current <= 1}
-              onClick={() => setPage(current - 1)}
-            >
-              上一页
-            </button>
-            <b className="page-number">{current}</b>
-            <button
-              className="btn small"
-              disabled={current >= last}
-              onClick={() => setPage(current + 1)}
-            >
-              下一页
-            </button>
+        {last > 1 && (
+          <div className="panel-foot">
+            共 {w.keys.length} 把密钥
+            <div className="row">
+              <button
+                className="btn small"
+                disabled={current <= 1}
+                onClick={() => setPage(current - 1)}
+              >
+                上一页
+              </button>
+              <b className="page-number">{current}</b>
+              <button
+                className="btn small"
+                disabled={current >= last}
+                onClick={() => setPage(current + 1)}
+              >
+                下一页
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </section>
       <div className="panel key-hint">
         <span className="symbol">
           <SquareTerminal />
         </span>
         <div>
-          <h3>准备好配置客户端了吗？</h3>
-          <p>前往接入指南一键复制当前站点的 Codex CLI 配置文件与 Responses API 示例。</p>
+          <h3>配置客户端</h3>
+          <p>账号授权和模型质检完成后，到接入指南复制 Codex CLI 配置或 Responses API 示例。</p>
         </div>
         <Link to="/guide" className="btn">
           打开接入指南

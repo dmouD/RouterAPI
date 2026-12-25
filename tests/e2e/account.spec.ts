@@ -111,3 +111,21 @@ test('管理员签发一次性 CDK，用户注册后能通过自己的邀请链�
   await page.getByRole('button', { name: '刷新数据' }).click()
   await expect(page.getByText('n***@example.org', { exact: true })).toBeVisible()
 })
+
+test('个人设置支持切换套餐号池三档异常策略并在刷新和窄屏下保持正常', async ({ page, member }) => {
+  expect(member.email).toContain('@')
+  await page.goto('/settings')
+  const group = page.getByRole('group', { name: /套餐号池异常策略/ })
+  await expect(group.getByRole('radio', { name: /整池熔断/ })).toBeChecked()
+  await group.getByRole('radio', { name: /单账号隔离暂停/ }).check()
+  await expect(group.getByRole('radio', { name: /单账号隔离暂停/ })).toBeChecked()
+  await page.reload()
+  await expect(group.getByRole('radio', { name: /单账号隔离暂停/ })).toBeChecked()
+  await group.getByRole('radio', { name: /当次无感自动切换/ }).check()
+  await expect(group.getByRole('radio', { name: /当次无感自动切换/ })).toBeChecked()
+  await page.setViewportSize({ width: 320, height: 844 })
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  )
+  expect(overflow).toBe(false)
+})

@@ -63,7 +63,7 @@ const chapters = ['工作台', '1. 我的 ISP', '2. 我的号池', '3. API 密�
 const starts = [0, 1, 3, 6, 8]
 
 export function Tour({ close }: { close: () => void }) {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const [index, setIndex] = useState(() =>
     Math.max(
@@ -71,7 +71,14 @@ export function Tour({ close }: { close: () => void }) {
       steps.findIndex((s) => s[0] === pathname),
     ),
   )
-  const [path, target, title, detail] = steps[index]
+  const [path, target, title, defaultDetail] = steps[index]
+  const planGuide = pathname === '/guide' && new URLSearchParams(search).get('scope') === 'chatgpt'
+  const detail =
+    planGuide && target === 'examples'
+      ? '在本机选择套餐账号和模型，然后切换调用方式。示例从环境变量读取套餐专用密钥，模型调用会消耗套餐额度。'
+      : planGuide && target === 'base'
+        ? '套餐号池仅支持本机地址。请先在「我的号池」完成授权和模型质检，加入号池后再创建套餐密钥。'
+        : defaultDetail
   const [rect, setRect] = useState<DOMRect>()
   const dialog = useRef<HTMLDialogElement>(null)
   const card = useRef<HTMLDivElement>(null)
@@ -100,7 +107,7 @@ export function Tour({ close }: { close: () => void }) {
       cancelAnimationFrame(frame)
       window.removeEventListener('resize', measure)
     }
-  }, [path, target, pathname, navigate])
+  }, [path, target, pathname, planGuide, navigate])
   function move(i: number) {
     if (i >= steps.length) {
       close()
@@ -187,7 +194,7 @@ export function Tour({ close }: { close: () => void }) {
             </div>
           )}
           <button className="btn primary small" onClick={() => move(index + 1)}>
-            {index === steps.length - 1 ? '完成引导' : `下一步 (${index + 1}/10)`}
+            {index === steps.length - 1 ? '完成引导' : `下一步 (${index + 1}/${steps.length})`}
             <ArrowRight />
           </button>
         </div>

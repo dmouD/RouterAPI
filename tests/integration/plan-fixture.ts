@@ -48,6 +48,7 @@ export function planFixture() {
     modelsWait: undefined as Promise<void> | undefined,
     quality: 'match',
     inputs: [] as unknown[],
+    limitCount: 0,
     refreshError: '',
     revokeWait: undefined as Promise<void> | undefined,
     revokeError: false,
@@ -192,7 +193,11 @@ export function planFixture() {
       }
       const marker =
         /^Reply with exactly this string and no other text: (ready-[a-f0-9]{12})$/.exec(last)?.[1]
-      if (last === 'limited' || (marker && stats.quality === 'limited'))
+      if (
+        last === 'limited' ||
+        (marker && stats.quality === 'limited') ||
+        (stats.limitCount > 0 && stats.limitCount--)
+      )
         return Response.json({ error }, { status: 429, headers: { 'x-request-id': 'req-test' } })
       const usage = {
         input_tokens: 12,

@@ -2,6 +2,18 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { ArrowRight, Check, Copy, RefreshCw, X, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { useWorkspace } from './Workspace'
+import mark from '../mark.svg'
+
+export function Wordmark() {
+  return (
+    <>
+      <img src={mark} width="34" height="34" alt="" />
+      <b>
+        Router<span>API</span>
+      </b>
+    </>
+  )
+}
 
 export function PageTitle({
   icon: Icon,
@@ -18,12 +30,12 @@ export function PageTitle({
 }) {
   return (
     <div className="page-title">
-      <div>
-        <div className="eyebrow">
-          <Icon />
-          {eyebrow}
+      <div className="page-heading">
+        <div className="row">
+          <Icon className="title-icon" />
+          <h1>{title}</h1>
+          <span className="eyebrow">{eyebrow}</span>
         </div>
-        <h1>{title}</h1>
         <p>{description}</p>
       </div>
       {children && <div className="title-actions">{children}</div>}
@@ -147,6 +159,7 @@ export function Modal({
       ref={ref}
       className={'modal ' + className}
       aria-labelledby={id}
+      aria-describedby={description ? id + '-description' : undefined}
       onCancel={(e) => {
         e.preventDefault()
         onClose()
@@ -162,7 +175,11 @@ export function Modal({
             <X />
           </button>
         </div>
-        {description && <p className="muted">{description}</p>}
+        {description && (
+          <p id={id + '-description'} className="muted">
+            {description}
+          </p>
+        )}
         {children}
       </div>
     </dialog>

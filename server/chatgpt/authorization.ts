@@ -2,14 +2,22 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantDiagnostic } from '../../src/lib/grant.ts'
 import { Problem, requireThat } from '../config.ts'
 import { id, type Store } from '../store.ts'
-import { listen, redirect, type CallbackResult, type Loopback } from './loopback.ts'
-import { enabled, PlanOAuth, RejectedCode, type Credentials } from './oauth.ts'
+import {
+  listen,
+  prepareManual,
+  redirect,
+  type CallbackResult,
+  type Loopback,
+  type ManualFlow,
+} from './loopback.ts'
+import { enabled, PlanOAuth, RejectedCode, type Attempt, type Credentials } from './oauth.ts'
 import type { BrowserLine, Profile, Profiles } from './profiles.ts'
 
 const lifetime = 10 * 60 * 1000
 const expired = '连接已过期或被取消，请重新确认出口'
-type Binding = { owner: string; sid: string; origin: string }
-type Registration = Binding & { line: BrowserLine; clientId: string; until: number }
+type Session = { owner: string; sid: string; origin: string }
+type Binding = Session & { manual?: boolean }
+type Registration = Session & { line: BrowserLine; clientId: string; until: number }
 type Progress =
   | { phase: 'locked' | 'creating' | 'waiting' | 'checking' }
   | { phase: 'failed'; message: string; diagnostic?: GrantDiagnostic }
@@ -20,11 +28,17 @@ type Connection = {
   progress: Progress
   retry?: { clientId: string; subject?: string }
 }
-type Pending = Binding & {
+type Pending = {
+  owner: string
+  sid: string
+  origin: string
+  remote: boolean
   timer: NodeJS.Timeout
   until: number
+  flow?: string
   prior?: Profile
   listener?: Loopback
+  manual?: ManualFlow
   connection?: Connection
 }
 
@@ -35,6 +49,7 @@ function view(item: Pending, connection: Connection) {
     until: item.until,
     phase: progress.phase,
     opened: !!item.listener?.started(),
+    ...(item.remote ? { manual: true } : {}),
     ...(!item.prior && connection.retry && !connection.retry.subject ? { canResume: true } : {}),
     ...(progress.phase === 'failed'
       ? {
@@ -62,7 +77,7 @@ export class Authorization {
     this.profiles = profiles
     this.personal = personal
   }
-  private alive(binding: Binding) {
+  private alive(binding: Session) {
     return (
       !this.closed &&
       !!this.db.one(
@@ -78,11 +93,12 @@ export class Authorization {
   }
   cancel(sid: string, flow?: string) {
     const item = this.pending.get(sid)
-    if (flow && item?.connection?.flow !== flow) return
+    if (flow && item?.connection?.flow !== flow && item?.flow !== flow) return
     if (item) {
       clearTimeout(item.timer)
       this.pending.delete(sid)
       item.listener?.close()
+      item.manual = undefined
       const progress = item.connection?.progress
       if (progress?.phase === 'verified') void progress.oauth.revoke(progress.data)
     }
@@ -119,7 +135,16 @@ export class Authorization {
     requireThat(this.pending.size < 32, 429, '同时等待授权的连接过多，请稍后再试')
     const timer = setTimeout(() => this.cancel(sid), lifetime)
     timer.unref()
-    const item: Pending = { ...binding, timer, until: Date.now() + lifetime, prior, connection }
+    const item: Pending = {
+      owner: binding.owner,
+      sid: binding.sid,
+      origin: binding.origin,
+      remote: !!binding.manual,
+      timer,
+      until: Date.now() + lifetime,
+      prior,
+      connection,
+    }
     this.pending.set(sid, item)
     return item
   }
@@ -152,10 +177,79 @@ export class Authorization {
     if (retry) requireThat(retryId, 409, '请重新发起登录')
     const item = this.reserve(binding, profileId)
     try {
+      if (item.remote) {
+        const flow = id()
+        const manual = prepareManual({
+          hostId: this.profiles.host(),
+          saved: item.prior?.data,
+          retryId,
+          consent: !!(item.prior?.data.tokens && !enabled(item.prior.data)),
+        })
+        item.flow = flow
+        item.manual = manual
+        return { flow, url: manual.url, until: item.until, manual: true as const }
+      }
       return { launch: (await this.open(item, retryId)).ticket }
     } catch (error) {
       if (this.pending.get(sid) === item) this.cancel(sid)
       throw error
+    }
+  }
+
+  async submitDirect(binding: Binding, flow: string, callbackUrl: string) {
+    const { sid, owner, origin } = binding
+    const item = this.pending.get(sid)
+    requireThat(
+      item &&
+        !item.connection &&
+        item.remote &&
+        item.flow === flow &&
+        item.manual &&
+        item.owner === owner &&
+        item.origin === origin &&
+        this.active(item),
+      410,
+      '本次连接已过期或会话已变更，请重新发起连接',
+    )
+    const result = item.manual.parse(callbackUrl)
+    let notice = 'failed'
+    try {
+      if (!result) {
+        notice = 'cancelled'
+        return { notice }
+      }
+      if (result === 'invalid') {
+        notice = 'invalid'
+        return { notice }
+      }
+      const data = await this.personal.exchange(item.manual.attempt, result)
+      if (!this.active(item)) {
+        await this.personal.revoke(data)
+        throw new Problem(410, '本次连接已过期或会话已变更，请重新发起连接')
+      }
+      try {
+        this.profiles.save(owner, data, item.prior)
+      } catch {
+        await this.personal.revoke(data)
+        notice = 'mismatch'
+        return { notice }
+      }
+      notice = 'connected'
+      return { notice }
+    } catch (error) {
+      if (error instanceof RejectedCode && !item.prior && this.active(item)) {
+        notice = 'retry'
+        return { notice }
+      }
+      if (error instanceof Problem && error.status === 410) throw error
+      notice = 'failed'
+      return { notice }
+    } finally {
+      if (this.pending.get(sid) === item) {
+        this.cancel(sid)
+        if (notice === 'retry' && result && result !== 'invalid')
+          this.retries.set(sid, { until: Date.now() + lifetime, clientId: result.clientId })
+      }
     }
   }
 
@@ -238,7 +332,7 @@ export class Authorization {
       throw error
     }
   }
-  private find(binding: Binding, flow: string) {
+  private find(binding: Session, flow: string) {
     const item = this.pending.get(binding.sid)
     const connection = item?.connection
     requireThat(
@@ -278,7 +372,21 @@ export class Authorization {
     connection.progress = { phase: 'creating' }
     item.listener?.close()
     item.listener = undefined
+    item.manual = undefined
     try {
+      if (item.remote) {
+        const manual = prepareManual({
+          hostId: this.profiles.host(),
+          saved: item.prior?.data,
+          retryId: connection.retry?.clientId,
+          consent:
+            !!connection.retry?.subject || !!(item.prior?.data.tokens && !enabled(item.prior.data)),
+          stripSavedTokens: true,
+        })
+        item.manual = manual
+        connection.progress = { phase: 'waiting' }
+        return { ...view(item, connection), url: manual.url }
+      }
       const listener = await this.open(item, connection.retry?.clientId)
       connection.progress = { phase: 'waiting' }
       return { ...view(item, connection), url: listener.url }
@@ -287,14 +395,36 @@ export class Authorization {
       throw error
     }
   }
+  async submitConnection(binding: Binding, flow: string, callbackUrl: string) {
+    const { item, connection } = this.find(binding, flow)
+    requireThat(item.remote && item.manual, 409, '请先生成授权链接')
+    requireThat(
+      connection.progress.phase === 'waiting',
+      409,
+      '当前状态不可提交回调，请先刷新进度或重新生成链接',
+    )
+    const source = item.manual
+    const result = source.parse(callbackUrl)
+    await this.verifyConnection(item, source, result)
+    requireThat(this.active(item), 410, expired)
+    return view(item, connection)
+  }
   progress(binding: Binding, flow: string) {
     const { item, connection } = this.find(binding, flow)
     return view(item, connection)
   }
   // 原窗口可能在后台。收到回调立即兑换一次，进度查询只读取结果。
-  private async verifyConnection(item: Pending, listener: Loopback, result: CallbackResult) {
+  private async verifyConnection(
+    item: Pending,
+    source: { attempt: Attempt },
+    result: CallbackResult,
+  ) {
     const connection = item.connection
-    if (item.listener !== listener || connection?.progress.phase !== 'waiting') return
+    if (
+      (item.listener !== source && item.manual !== source) ||
+      connection?.progress.phase !== 'waiting'
+    )
+      return
     let data: Credentials | undefined
     let oauth: PlanOAuth | undefined
     try {
@@ -324,7 +454,7 @@ export class Authorization {
       }
       // 以本次确认的线路兑换、验证和清理临时授权。重新授权时旧账号仍使用原线路。
       oauth = new PlanOAuth(this.profiles.boundNetwork(item.owner, connection.line))
-      data = await oauth.exchange(listener.attempt, result)
+      data = await oauth.exchange(source.attempt, result)
       this.find(item, connection.flow)
       // 只有当前流程可以清除自己的待完成注册。迟到的结果不能影响新窗口。
       if (!item.prior && !connection.retry?.subject) {
@@ -349,7 +479,7 @@ export class Authorization {
       if (error instanceof RejectedCode) {
         const registration = item.prior
           ? 'existing'
-          : listener.attempt.clientId
+          : source.attempt.clientId
             ? 'resume'
             : 'initial'
         connection.progress = {

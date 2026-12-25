@@ -16,19 +16,30 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { useWorkspace } from '../components/Workspace'
-import { Confirm, LoadingBlock, Modal, PageTitle, type Confirmation } from '../components/ui'
+import {
+  Confirm,
+  CopyButton,
+  LoadingBlock,
+  Modal,
+  PageTitle,
+  type Confirmation,
+} from '../components/ui'
 import { ConnectChatGPT } from '../components/ConnectChatGPT'
 import { PlanTerminal } from '../components/PlanTerminal'
 import { ManageUsage, PlanChat } from '../components/PlanChat'
 import { message, submit } from '../lib/api'
 import {
   authorize,
+  cancelDirectAuth,
   disconnect,
   planOutlet,
   planStatus,
+  submitDirectCallback,
+  type DirectManualAuth,
   type PlanState,
   type PlanProfile,
 } from '../lib/chatgpt'
+import { formatCheckTime } from '../lib/connection'
 import brand from '../mark.svg'
 import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/chatgpt.css'
@@ -61,10 +72,12 @@ function Intro({
   busy,
   connect,
   profile,
+  remote = false,
 }: {
   busy: boolean
   connect: () => void
   profile?: PlanProfile
+  remote?: boolean
 }) {
   return (
     <section className="panel plan-intro">
@@ -89,7 +102,9 @@ function Intro({
       <p>
         {profile?.status === 'identity'
           ? '已确认你的身份。使用套餐对话还需要你在 OpenAI 授予套餐权限。'
-          : '使用自己的 ChatGPT 账号在本机对话，无需填写上游 API Key。'}
+          : remote
+            ? '使用自己的 ChatGPT 账号进行网页对话或接入套餐号池，无需填写上游 API Key。'
+            : '使用自己的 ChatGPT 账号在本机对话，无需填写上游 API Key。'}
       </p>
       <div className="plan-permissions">
         <div>
@@ -109,19 +124,30 @@ function Intro({
         <div>
           <Laptop />
           <div>
-            <h3>仅在本机使用</h3>
+            <h3>{remote ? '服务端加密保存' : '仅在本机使用'}</h3>
             <p>
-              凭据加密保存在本机。
+              凭据加密保存在{remote ? '服务器数据目录' : '本机'}。
               {profile?.lineId
                 ? '重新授权时请核对用于套餐请求的 ISP。'
-                : '此连接从本机直连 OpenAI。你也可以在「我的号池」绑定 ISP。'}
+                : remote
+                  ? '此连接从服务器直连 OpenAI。如需固定独立出口，可在「我的号池」绑定 ISP。'
+                  : '此连接从本机直连 OpenAI。你也可以在「我的号池」绑定 ISP。'}
             </p>
           </div>
         </div>
       </div>
       <SignIn click={connect} busy={busy} />
       <small>
-        将跳转至 <strong>auth.openai.com</strong>，确认后自动返回本页。
+        {remote ? (
+          <>
+            将生成 <strong>auth.openai.com</strong> 授权链接，完成后复制浏览器地址栏的{' '}
+            <code>http://127.0.0.1</code> 回调链接粘贴提交。
+          </>
+        ) : (
+          <>
+            将跳转至 <strong>auth.openai.com</strong>，确认后自动返回本页。
+          </>
+        )}
       </small>
       <a
         href="https://learn.chatgpt.com/docs/sign-in-with-chatgpt"
@@ -144,10 +170,15 @@ export function ChatGPTPage() {
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [reconnect, setReconnect] = useState<PlanProfile>()
+  const [manualAuth, setManualAuth] = useState<DirectManualAuth>()
+  const [callbackUrl, setCallbackUrl] = useState('')
+  const [manualError, setManualError] = useState('')
   const [confirm, setConfirm] = useState<Confirmation | null>(null)
+  const manualFlow = useRef('')
   const seq = useRef(0)
+  const remote = !!state?.remote
   const current = state?.profiles.find((p) => p.active)
-  const outlet = current && planOutlet(current, workspace.lines)
+  const outlet = current && planOutlet(current, workspace.lines, remote)
   const load = useCallback(async () => {
     const turn = ++seq.current
     try {
@@ -197,9 +228,68 @@ export function ChatGPTPage() {
     }
     setBusy(false)
   }
+  useEffect(() => {
+    const discard = () => {
+      if (manualFlow.current) {
+        cancelDirectAuth(manualFlow.current)
+        manualFlow.current = ''
+      }
+    }
+    window.addEventListener('pagehide', discard)
+    return () => {
+      window.removeEventListener('pagehide', discard)
+      discard()
+    }
+  }, [])
+  function closeManual() {
+    if (manualFlow.current) {
+      cancelDirectAuth(manualFlow.current)
+      manualFlow.current = ''
+    }
+    setManualAuth(undefined)
+    setCallbackUrl('')
+    setManualError('')
+  }
+  async function submitManual(raw: string) {
+    if (!manualAuth || busy) return
+    setBusy(true)
+    setManualError('')
+    try {
+      const result = await submitDirectCallback(manualAuth.flow, raw)
+      manualFlow.current = ''
+      setManualAuth(undefined)
+      setCallbackUrl('')
+      if (result.notice === 'connected') notify('已连接 ChatGPT 套餐')
+      else setNotice(result.notice)
+      await load()
+    } catch (e) {
+      setManualError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   function connect(id?: string, retry = false) {
     if (id && current?.id === id && current.lineId) setReconnect(current)
-    else void act(() => authorize(id, retry), true)
+    else
+      void (async () => {
+        if (busy) return
+        setError('')
+        setNotice('')
+        setBusy(true)
+        try {
+          const result = await authorize(id, retry)
+          if (result) {
+            manualFlow.current = result.flow
+            setManualAuth(result)
+            setCallbackUrl('')
+            setManualError('')
+            setBusy(false)
+          }
+        } catch (e) {
+          setError(message(e))
+          setBusy(false)
+        }
+      })()
   }
   function remove(profile: PlanProfile, forget = false) {
     const label = forget ? '移除连接' : '退出 ChatGPT'
@@ -232,7 +322,11 @@ export function ChatGPTPage() {
         title="ChatGPT 套餐"
         eyebrow="PERSONAL CONNECTION"
         icon={Link2}
-        description="用个人套餐在本机对话。可在「我的号池」中管理额度和本机 API 调度。"
+        description={
+          remote
+            ? '用个人套餐直接对话。可在「我的号池」中管理额度和远程套餐 API 调度。'
+            : '用个人套餐在本机对话。可在「我的号池」中管理额度和本机 API 调度。'
+        }
       >
         <Link className="btn" to="/accounts">
           <ArrowLeft />
@@ -268,11 +362,12 @@ export function ChatGPTPage() {
         <section className="panel padded stack">
           <h2 className="row">
             <Laptop />
-            请在本机连接
+            未开启远程个人套餐
           </h2>
           <p>
-            请在运行 RouterAPI 的同一台电脑打开本地工作空间，使用个人部署连接
-            ChatGPT。公网和反向代理模式已关闭此入口。
+            公网和反向代理模式默认关闭此入口。如需在远程服务器上使用 ChatGPT
+            个人套餐，请在服务端环境变量中设置 <code>ROUTER_ALLOW_REMOTE_PLAN=1</code>{' '}
+            后重启，或在本机回环地址使用个人部署。
           </p>
           <a
             className="text-link"
@@ -284,13 +379,18 @@ export function ChatGPTPage() {
           </a>
         </section>
       ) : !current ? (
-        <Intro busy={busy} connect={() => connect()} />
+        <Intro busy={busy} remote={remote} connect={() => connect()} />
       ) : (
         <div className="two-col plan-layout">
           {current.status === 'ready' ? (
             <PlanChat key={current.id} id={current.id} checkAccount={load} />
           ) : (
-            <Intro profile={current} busy={busy} connect={() => connect(current.id)} />
+            <Intro
+              profile={current}
+              remote={remote}
+              busy={busy}
+              connect={() => connect(current.id)}
+            />
           )}
           <aside className="stack plan-side">
             <section className="panel padded stack">
@@ -368,13 +468,19 @@ export function ChatGPTPage() {
                   <UserPlus />
                   连接其他账号
                 </button>
-                {current.status === 'ready' && (
+                {current.status === 'ready' && !remote && (
                   <PlanTerminal
                     key={current.id}
                     id={current.id}
                     until={state.terminalUntil}
                     reload={load}
                   />
+                )}
+                {current.status === 'ready' && remote && (
+                  <small className="muted">
+                    本机终端配对仅限服务器本机使用。远程命令行/SDK 请在「API 密钥」创建套餐密钥并按
+                    <Link to="/guide?scope=chatgpt">接入指南</Link>调用。
+                  </small>
                 )}
                 <div className="plan-links">
                   {current.status === 'ready' && (
@@ -420,12 +526,83 @@ export function ChatGPTPage() {
       )}
       {reconnect && (
         <ConnectChatGPT
+          local={state?.local}
+          remote={remote}
           profile={reconnect}
           close={() => {
             setReconnect(undefined)
             void load()
           }}
         />
+      )}
+      {manualAuth && (
+        <Modal
+          title="完成 ChatGPT 远程授权"
+          description={'授权窗口有效至 ' + formatCheckTime(manualAuth.until)}
+          onClose={closeManual}
+        >
+          <div className="stack">
+            <p>
+              点击下方按钮或复制链接在浏览器中登录 OpenAI，核对应用名为 <strong>RouterAPI</strong>
+              。授权完成后浏览器会跳转到无法打开的 <code>http://127.0.0.1</code>{' '}
+              页面，请复制地址栏中的完整链接粘贴到下方提交。
+            </p>
+            <div className="connection-links">
+              <CopyButton value={manualAuth.url}>复制授权链接</CopyButton>
+              <a
+                className="btn plan-sign-in"
+                data-oai-siwc-button=""
+                href={manualAuth.url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <img src={logo} width="20" height="20" alt="" />
+                Continue with ChatGPT
+              </a>
+            </div>
+            <form
+              className="stack-sm"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const value = callbackUrl.trim()
+                if (!value || busy) return
+                setCallbackUrl('')
+                void submitManual(value)
+              }}
+            >
+              <label className="field">
+                粘贴浏览器回调链接
+                <input
+                  type="url"
+                  required
+                  data-focus
+                  disabled={busy}
+                  value={callbackUrl}
+                  onChange={(e) => setCallbackUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:.../auth/callback?code=...&state=..."
+                  autoComplete="off"
+                />
+              </label>
+              {manualError && (
+                <p className="warning" role="alert">
+                  {manualError}
+                </p>
+              )}
+              <div className="dialog-actions">
+                <button type="button" className="btn" disabled={busy} onClick={closeManual}>
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="btn primary"
+                  disabled={busy || !callbackUrl.trim()}
+                >
+                  {busy ? '正在核验回调…' : '提交回调链接'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </Modal>
       )}
       <Confirm value={confirm} close={() => setConfirm(null)} />
       {state?.welcome && (

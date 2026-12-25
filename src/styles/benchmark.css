@@ -1,5 +1,5 @@
 .benchmark .page-title > .title-actions > .choices {
-  margin-right: 30px;
+  margin-right: 4px;
   counter-reset: option;
 }
 .benchmark .title-actions .choices button {
@@ -7,18 +7,18 @@
 }
 .benchmark .title-actions .choices button::before {
   content: counter(option);
-  background: var(--tint);
+  background: var(--blue-bg);
   border-radius: 50%;
   padding: 3px 6px;
   margin-right: 7px;
   font-size: 11px;
 }
 .benchmark .grid-2 {
-  gap: 24px;
+  gap: var(--gap);
 }
 .benchmark-controls,
 .benchmark-prompt {
-  padding: 26px;
+  padding: var(--gap);
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -28,31 +28,31 @@
   margin-top: -12px;
 }
 .benchmark-controls .row + p {
-  margin-bottom: 20px;
+  margin-bottom: 0;
 }
 .benchmark-controls label {
   font-weight: 600;
 }
 .benchmark-controls a:hover {
-  color: var(--accent);
+  color: var(--blue);
   text-decoration: underline;
 }
-.consent {
+.benchmark .consent {
   display: flex;
   align-items: start;
   gap: 10px;
   padding: 15px;
-  background: var(--tint);
-  border: 1px solid var(--edge);
+  background: var(--blue-bg);
+  border: 1px solid var(--blue-edge);
   border-radius: 12px;
 }
-.consent input {
+.benchmark .consent input {
   margin-top: 4px;
   flex: none;
 }
 .prompt {
   border-radius: 0 12px 12px 0;
-  border-left: 3px solid var(--green);
+  border-left: 3px solid var(--blue);
   background: var(--soft);
   padding: 20px;
   line-height: 1.9;
@@ -88,8 +88,8 @@
   overflow-wrap: anywhere;
   padding: 18px;
   max-height: 240px;
-  background: var(--tint);
-  color: var(--accent);
+  background: var(--blue-bg);
+  color: var(--blue);
   font-size: 14px;
 }
 .benchmark-results figure {
@@ -110,18 +110,6 @@
   border-radius: 12px;
 }
 
-@media (max-width: 1300px) {
-  .benchmark .page-title {
-    flex-direction: column;
-    align-items: start;
-  }
-  .benchmark .title-actions {
-    max-width: 100%;
-  }
-  .benchmark .page-title > .title-actions > .choices {
-    margin-right: 0;
-  }
-}
 @media (max-width: 760px) {
   .benchmark-controls,
   .benchmark-prompt {

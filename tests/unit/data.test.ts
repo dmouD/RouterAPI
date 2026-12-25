@@ -6,6 +6,7 @@ import {
   readySteps,
   type Workspace,
 } from '../../src/lib/workspace'
+import { poolModels, type PlanProfile } from '../../src/lib/chatgpt'
 import { parseLine, validAddress } from '../../src/lib/line'
 import {
   baseUrl,
@@ -20,7 +21,14 @@ function workspace(): Workspace {
   return {
     views: 0,
     reactions: [],
-    user: { email: 'user@example.org', id: 'example', admin: false, totp: false, limit: 10 },
+    user: {
+      email: 'user@example.org',
+      id: 'example',
+      admin: false,
+      totp: false,
+      limit: 10,
+      planPolicy: 'pool_pause',
+    },
     totals: { requests: 0, tokens: 0, todayRequests: 0, todayTokens: 0 },
     invite: 'example',
     guests: [],
@@ -144,4 +152,31 @@ test('部署地址、终端和模型正确映射到所有示例', () => {
   expect(JSON.parse(importConfig('CC Switch', base, 'm', ['m'])).config).toBe(
     codexConfig(base, 'm'),
   )
+})
+
+test('套餐号池模型目录按三档异常策略过滤已暂停账号', () => {
+  const lines = workspace().lines
+  const profiles: PlanProfile[] = [
+    {
+      id: 'a'.repeat(32),
+      email: 'a@example.org',
+      label: 'ChatGPT · aaaaaaaa',
+      active: true,
+      status: 'ready',
+      pool: { paused: 429 },
+      checks: [{ model: 'gpt-a', checkedAt: 1, status: 200, duration: 100 }],
+    },
+    {
+      id: 'b'.repeat(32),
+      email: 'b@example.org',
+      label: 'ChatGPT · bbbbbbbb',
+      active: false,
+      status: 'ready',
+      pool: { paused: 0 },
+      checks: [{ model: 'gpt-b', checkedAt: 1, status: 200, duration: 100 }],
+    },
+  ]
+  expect(poolModels(profiles, lines, 'pool_pause')).toEqual([])
+  expect(poolModels(profiles, lines, 'account_pause')).toEqual(['gpt-b'])
+  expect(poolModels(profiles, lines, 'failover')).toEqual(['gpt-b'])
 })

@@ -35,7 +35,7 @@ try {
     await target.waitFor({ state: 'visible' })
     await target.evaluate((el) => {
       el.scrollIntoView({ block: 'center' })
-      el.style.outline = '3px solid #10b981'
+      el.style.outline = '3px solid #3455eb'
       el.style.outlineOffset = '4px'
     })
     await page.waitForTimeout(200)
@@ -44,7 +44,7 @@ try {
     await page.screenshot({
       path: join(temp, frame + '.png'),
       animations: 'disabled',
-      mask: [page.locator('dialog code.secret-text')],
+      mask: [page.locator('dialog code.secret-text, .profile small')],
       maskColor: '#91a3b6',
     })
 

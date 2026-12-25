@@ -2,10 +2,10 @@ import { once } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { idField, modelField, Problem, requireThat, type Config } from '../config.ts'
-import { json, personalAccess, readJson } from '../http.ts'
+import { clientIp, json, planAccess, readJson } from '../http.ts'
 import { measure, type LineAttempt } from '../meter.ts'
 import { lineStates, routedLine, type APIKey } from '../repository.ts'
-import { selectOutlet, type OutletBinding } from '../../src/lib/workspace.ts'
+import { selectOutlet, type OutletBinding, type PlanPoolPolicy } from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, type PlanEvent } from './inference.ts'
 import { enabled } from './oauth.ts'
@@ -170,17 +170,30 @@ export class PlanPool {
       membership ?? null,
     )
   }
-  private members(owner: string) {
-    // 触发限制后停止自动分配，等用户主动处理，绝不把同一个请求发给另一个账号。
-    const paused = this.db.one<{ paused: number }>(
-      'SELECT paused FROM chatgpt_pool WHERE owner=? AND paused<>0 LIMIT 1',
+  policy(owner: string): PlanPoolPolicy {
+    const row = this.db.one<{ planPolicy: PlanPoolPolicy }>(
+      'SELECT planPolicy FROM users WHERE id=?',
       owner,
     )
-    if (paused)
-      throw new Problem(
-        paused.paused === 429 ? 429 : 403,
-        'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
+    return row?.planPolicy ?? 'pool_pause'
+  }
+  setPolicy(owner: string, policy: PlanPoolPolicy) {
+    this.db.run('UPDATE users SET planPolicy=? WHERE id=?', policy, owner)
+    return { policy }
+  }
+  private members(owner: string, policy = this.policy(owner)) {
+    // 整池熔断模式下，任一账号触发限制后停止自动分配，等用户主动处理。
+    if (policy === 'pool_pause') {
+      const paused = this.db.one<{ paused: number }>(
+        'SELECT paused FROM chatgpt_pool WHERE owner=? AND paused<>0 LIMIT 1',
+        owner,
       )
+      if (paused)
+        throw new Problem(
+          paused.paused === 429 ? 429 : 403,
+          'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
+        )
+    }
     const lines = lineStates(this.db, owner)
     return this.db
       .all<Member & OutletBinding>(
@@ -194,19 +207,45 @@ export class PlanPool {
       )
       .filter((m) => m.lineId == null || selectOutlet(m, lines))
   }
-  private select(owner: string, model: string, pin?: string) {
-    const eligible = this.members(owner).filter(
+  private select(owner: string, model: string, pin: string | undefined, policy: PlanPoolPolicy) {
+    const eligible = this.members(owner, policy).filter(
       (m) => m.model === model && (!pin || m.profileId === pin),
     )
-    requireThat(
-      eligible.length,
-      503,
-      '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池',
-    )
+    if (!eligible.length) {
+      if (pin) {
+        const paused = this.db.one<{ paused: number }>(
+          'SELECT paused FROM chatgpt_pool WHERE owner=? AND profileId=? AND paused<>0',
+          owner,
+          pin,
+        )
+        if (paused)
+          throw new Problem(
+            paused.paused === 429 ? 429 : 403,
+            '指定的 ChatGPT 账号已暂停调度，请在「我的号池」核对授权和用量后手动恢复',
+          )
+      } else if (policy !== 'pool_pause') {
+        const paused = this.db.one<{ paused: number }>(
+          `SELECT p.paused FROM chatgpt_pool p
+          JOIN chatgpt_checks c ON c.profileId=p.profileId AND c.status=200
+          WHERE p.owner=? AND c.model=? AND p.paused<>0 LIMIT 1`,
+          owner,
+          model,
+        )
+        if (paused)
+          throw new Problem(
+            paused.paused === 429 ? 429 : 403,
+            '此模型已入池的 ChatGPT 账号均已暂停，请在「我的号池」核对授权和用量后手动恢复',
+          )
+      }
+      throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
+    }
     const key = owner + ':' + model
     const index = pin ? 0 : (this.cursor.get(key) ?? 0) % eligible.length
     if (!pin) this.cursor.set(key, (index + 1) % eligible.length)
-    return eligible[index]
+    if (policy === 'failover' && !pin) {
+      return eligible.slice(index).concat(eligible.slice(0, index))
+    }
+    return [eligible[index]]
   }
   private checkKey(key: APIKey) {
     requireThat(
@@ -222,12 +261,13 @@ export class PlanPool {
   async handle(key: APIKey, req: IncomingMessage, res: ServerResponse, path: string) {
     // 上游可能已经消耗额度。明确通知支持该响应头的 SDK 不要自动重放。
     res.setHeader('x-should-retry', 'false')
-    requireThat(personalAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
+    requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
     const { owner } = key
+    const policy = this.policy(owner)
     const pin = idField.optional().parse(req.headers['x-routerapi-profile'])
     if (path === '/v1/models' && req.method === 'GET') {
       const ids = new Set(
-        this.members(owner)
+        this.members(owner, policy)
           .filter((m) => !pin || m.profileId === pin)
           .map((m) => m.model),
       )
@@ -244,106 +284,142 @@ export class PlanPool {
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
     this.checkKey(key)
     const { model, stream } = payload
-    const { profileId, membership } = this.select(owner, model, pin)
-    const controller = new AbortController()
-    const request = { owner, keyId: key.id, profileId, controller }
-    this.active.add(request)
-    const stop = () => controller.abort()
-    res.once('close', stop)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.config.timeout)])
-    const start = Date.now()
-    let status = 502
-    let result: unknown
-    let line: LineAttempt | undefined
+    const candidates = this.select(owner, model, pin, policy)
+    const deadline = AbortSignal.timeout(this.config.timeout)
+    const ip = clientIp(this.config, req)
+    let clientClosed = false
+    const onClose = () => {
+      clientClosed = true
+    }
+    res.once('close', onClose)
     try {
-      const access = await this.profiles.access(owner, profileId, {
-        membership,
-        signal,
-      })
-      const { network, token } = access
-      line = access.line
-      this.checkKey(key)
-      requireThat(
-        !res.destroyed &&
-          !signal.aborted &&
-          this.members(owner).some((m) => m.membership === membership && m.model === model),
-        409,
-        '套餐号池已变更，已取消此次调用',
-      )
-      res.setHeader('x-routerapi-profile', profileId)
-      const completed = await responses(network, token, signal, payload, async (frame) => {
-        if (!stream) return
-        if (!res.headersSent)
-          res.writeHead(200, {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'X-Accel-Buffering': 'no',
+      for (const [i, candidate] of candidates.entries()) {
+        if (i > 0) this.checkKey(key)
+        const { profileId, membership } = candidate
+        const controller = new AbortController()
+        const request = { owner, keyId: key.id, profileId, controller }
+        this.active.add(request)
+        const stop = () => controller.abort()
+        if (clientClosed || res.destroyed) controller.abort()
+        else res.once('close', stop)
+        const signal = AbortSignal.any([controller.signal, deadline])
+        const start = Date.now()
+        let status = 502
+        let result: unknown
+        let line: LineAttempt | undefined
+        try {
+          const access = await this.profiles.access(owner, profileId, {
+            membership,
+            signal,
           })
-        if (
-          !res.write(
-            'event: ' + frame.type + '\ndata: ' + JSON.stringify(publicEvent(frame)) + '\n\n',
+          const { network, token } = access
+          line = access.line
+          this.checkKey(key)
+          requireThat(
+            !res.destroyed &&
+              !signal.aborted &&
+              this.members(owner, policy).some(
+                (m) => m.membership === membership && m.model === model,
+              ),
+            409,
+            '套餐号池已变更，已取消此次调用',
           )
-        )
-          await once(res, 'drain', { signal })
-      })
-      result = completed
-      status = 200
-      if (stream) res.end()
-      else json(res, publicResult(completed))
-    } catch (error) {
-      status =
-        error instanceof Problem && [401, 403].includes(error.status)
-          ? error.status
-          : controller.signal.aborted
-            ? 499
-            : signal.aborted
-              ? 504
-              : error instanceof Problem
-                ? error.status
-                : 502
-      this.pause(owner, profileId, status, membership)
-      if (res.destroyed) return
-      const upstream = error instanceof PlanError ? error : undefined
-      const detail = {
-        message:
-          status === 499
-            ? '套餐授权或密钥已撤销，调用已中断'
-            : error instanceof Problem
-              ? error.message
-              : '未能完成套餐调用',
-        type: status === 429 ? 'rate_limit_error' : 'request_error',
-        code: upstream?.code ?? (status === 499 ? 'cancelled' : 'plan_request_failed'),
-        param: upstream?.param,
-      }
-      if (res.headersSent)
-        res.end(
-          'event: error\ndata: ' + JSON.stringify({ ...detail, type: 'error', status }) + '\n\n',
-        )
-      else {
-        if (upstream?.requestId) res.setHeader('x-request-id', upstream.requestId)
-        json(res, { error: detail }, status === 499 ? 409 : status)
+          const completed = await responses(network, token, signal, payload, async (frame) => {
+            if (!stream) return
+            if (!res.headersSent) {
+              res.setHeader('x-routerapi-profile', profileId)
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'X-Accel-Buffering': 'no',
+              })
+            }
+            if (
+              !res.write(
+                'event: ' + frame.type + '\ndata: ' + JSON.stringify(publicEvent(frame)) + '\n\n',
+              )
+            )
+              await once(res, 'drain', { signal })
+          })
+          result = completed
+          status = 200
+          if (stream) res.end()
+          else {
+            res.setHeader('x-routerapi-profile', profileId)
+            json(res, publicResult(completed))
+          }
+          return
+        } catch (error) {
+          status =
+            error instanceof Problem && [401, 403].includes(error.status)
+              ? error.status
+              : controller.signal.aborted
+                ? 499
+                : signal.aborted
+                  ? 504
+                  : error instanceof Problem
+                    ? error.status
+                    : 502
+          this.pause(owner, profileId, status, membership)
+          if (res.destroyed) return
+          const canFailover =
+            policy === 'failover' &&
+            !pin &&
+            [401, 403, 429].includes(status) &&
+            i + 1 < candidates.length &&
+            !res.headersSent &&
+            !clientClosed &&
+            !deadline.aborted
+          if (canFailover) continue
+          const upstream = error instanceof PlanError ? error : undefined
+          const detail = {
+            message:
+              status === 499
+                ? '套餐授权或密钥已撤销，调用已中断'
+                : error instanceof Problem
+                  ? error.message
+                  : '未能完成套餐调用',
+            type: status === 429 ? 'rate_limit_error' : 'request_error',
+            code: upstream?.code ?? (status === 499 ? 'cancelled' : 'plan_request_failed'),
+            param: upstream?.param,
+          }
+          if (res.headersSent)
+            res.end(
+              'event: error\ndata: ' +
+                JSON.stringify({ ...detail, type: 'error', status }) +
+                '\n\n',
+            )
+          else {
+            res.setHeader('x-routerapi-profile', profileId)
+            if (upstream?.requestId) res.setHeader('x-request-id', upstream.requestId)
+            json(res, { error: detail }, status === 499 ? 409 : status)
+          }
+          return
+        } finally {
+          this.active.delete(request)
+          res.off('close', stop)
+          measure(
+            this.db,
+            this.config,
+            {
+              key,
+              line,
+              accountName: profileLabel(profileId),
+              model,
+              stream,
+              endpoint: path,
+              strength: payload.reasoning?.effort ?? '默认',
+              task: 'ChatGPT API',
+              variant: false,
+              ip,
+              start,
+            },
+            status,
+            result,
+          )
+        }
       }
     } finally {
-      this.active.delete(request)
-      res.off('close', stop)
-      measure(
-        this.db,
-        this.config,
-        {
-          key,
-          line,
-          accountName: profileLabel(profileId),
-          model,
-          stream,
-          endpoint: path,
-          strength: payload.reasoning?.effort ?? '默认',
-          task: 'ChatGPT API',
-          variant: false,
-          ip: req.socket.remoteAddress ?? '',
-          start,
-        },
-        status,
-        result,
-      )
+      res.off('close', onClose)
     }
   }
 }

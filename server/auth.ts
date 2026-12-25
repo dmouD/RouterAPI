@@ -4,6 +4,7 @@ import { TOTP, Secret } from 'otpauth'
 import { digest, hashPassword, id, random, type Store, verifyPassword } from './store.ts'
 import { type Config, hour, requireThat, Problem } from './config.ts'
 import { clientIp, Limiter } from './http.ts'
+import type { PlanPoolPolicy } from '../src/lib/workspace.ts'
 
 export type User = {
   id: string
@@ -13,6 +14,7 @@ export type User = {
   invite: string
   totp: string | null
   counter: number
+  planPolicy: PlanPoolPolicy
 }
 const login = z.object({
   email: z
@@ -113,7 +115,8 @@ export class Auth {
     body: unknown,
     req: IncomingMessage,
     res: ServerResponse,
-    secure: boolean,
+    external: boolean,
+    secure = external,
   ) {
     const ip = clientIp(this.config, req)
     this.limiter.allow('auth-ip:' + ip, 60)
@@ -128,7 +131,7 @@ export class Auth {
         let inviter: string | null = null
         const first = this.first()
         if (first) {
-          requireThat(!secure, 403, '首次初始化请在服务器本机通过回环地址完成')
+          requireThat(!external, 403, '首次初始化请在服务器本机通过回环地址完成')
         } else if (reg.invite) {
           const user = this.db.one<{ id: string }>(
             'SELECT id FROM users WHERE invite=?',

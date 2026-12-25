@@ -1,7 +1,7 @@
 import * as z from 'zod/mini'
 import { management } from './quota.ts'
 import { apiRequest, ApiError, post } from './api.ts'
-import { routeFields, type Line } from './workspace.ts'
+import { planPoolPolicies, routeFields, type Line, type PlanPoolPolicy } from './workspace.ts'
 import { describeOutlet } from './outlet.ts'
 
 const str = z.string()
@@ -27,6 +27,8 @@ const profile = z.object({
 })
 const state = z.object({
   local: z.boolean(),
+  remote: z.optional(z.boolean()),
+  poolPolicy: z.optional(z.enum(planPoolPolicies)),
   terminalUntil: z.optional(z.nullable(z.number())),
   profiles: z.array(profile),
   welcome: z.boolean(),
@@ -49,9 +51,61 @@ export const checkModel = (id: string, model: string) =>
 export const disconnect = (id: string, forget: boolean) =>
   post('chatgpt/' + (forget ? 'forget' : 'signout'), { id }, z.object({ revoked: z.boolean() }))
 
+const directStart = z.union([
+  z.object({ launch: str }),
+  z.object({
+    flow: str,
+    url: str,
+    until: z.number(),
+    manual: z.literal(true),
+  }),
+])
+export type DirectManualAuth = { flow: string; url: string; until: number; manual: true }
+
+export async function startAuthorize(id?: string, retry = false) {
+  return post('chatgpt/start', { id, retry }, directStart)
+}
+
+export const submitDirectCallback = (flow: string, callbackUrl: string) =>
+  post('chatgpt/callback', { flow, callbackUrl }, z.object({ notice: str }))
+
+export function cancelDirectAuth(flow: string) {
+  void apiRequest('chatgpt/cancel', { flow }, undefined, true).catch(() => {})
+}
+
 export async function authorize(id?: string, retry = false) {
-  const { launch } = await post('chatgpt/start', { id, retry }, z.object({ launch: str }))
-  window.location.assign('/api/chatgpt/authorize?ticket=' + encodeURIComponent(launch))
+  const result = await startAuthorize(id, retry)
+  if ('launch' in result) {
+    window.location.assign('/api/chatgpt/authorize?ticket=' + encodeURIComponent(result.launch))
+    return undefined
+  }
+  return result
+}
+
+export const updatePlanPoolPolicy = (policy: PlanPoolPolicy) =>
+  post('chatgpt/pool/policy', { policy }, z.object({ policy: z.enum(planPoolPolicies) }))
+
+export const planPoolPolicyMeta: Record<
+  PlanPoolPolicy,
+  { label: string; summary: string; detail: string }
+> = {
+  pool_pause: {
+    label: '整池熔断（默认）',
+    summary: '任一账号异常即暂停整池',
+    detail: '任意入池账号遇 401/403/429 时立即暂停整个套餐号池，防止误刷，全部需在号池手动处理。',
+  },
+  account_pause: {
+    label: '单账号隔离暂停',
+    summary: '仅暂停异常账号，后续请求切号',
+    detail:
+      '遇 401/403/429 仅暂停异常账号，当次请求照实返回错误不重放，后续新请求自动分配给其余正常账号。被暂停账号需手动恢复。',
+  },
+  failover: {
+    label: '当次无感自动切换',
+    summary: '未输出前自动切号重试',
+    detail:
+      '遇 401/403/429 且尚未向客户端输出内容时，暂停异常账号并立即切到下一个可用账号完成当次请求（流中断、超时与指定单号绝不重放）。建议多账号各自绑定独立 ISP。',
+  },
 }
 
 export async function sendChat(
@@ -101,19 +155,27 @@ export async function readPlanStream(
 }
 
 const mgmt = 'chatgpt/management/'
-const flowTicket = z.object({ flow: str, until: z.number() })
+const flowTicket = z.object({
+  flow: str,
+  until: z.number(),
+  manual: z.optional(z.boolean()),
+  url: z.optional(str),
+})
 const managementProgress = z.object({
   phase: z.enum(['waiting', 'verified', 'failed']),
   unopened: z.boolean(),
+  manual: z.optional(z.boolean()),
   until: z.number(),
   error: z.optional(str),
   management: z.optional(management),
 })
-export type ManagementFlow = z.infer<typeof managementProgress> & { flow: string }
+export type ManagementFlow = z.infer<typeof managementProgress> & { flow: string; url?: string }
 export const beginManagement = (id: string) =>
   post(mgmt + 'start', { id, confirm: true }, flowTicket)
 export const pollManagement = (flow: string) =>
   post(mgmt + 'progress', { flow }, managementProgress)
+export const submitManagementCallback = (flow: string, callbackUrl: string) =>
+  post(mgmt + 'callback', { flow, callbackUrl }, managementProgress)
 export const saveManagement = (flow: string) =>
   post(mgmt + 'confirm', { flow, confirm: true }, management)
 export const refreshQuota = (id: string) => post(mgmt + 'refresh', { id }, management)
@@ -126,8 +188,14 @@ export const unlinkManagement = (id: string) =>
 export function cancelManagement(flow: string) {
   void apiRequest(mgmt + 'cancel', { flow }, undefined, true).catch(() => {})
 }
-export function planOutlet(profile: PlanProfile, lines: Line[]) {
-  if (!profile.lineId) return { label: '本机直连 OpenAI', issue: '', notice: '', summary: '' }
+export function planOutlet(profile: PlanProfile, lines: Line[], remote = false) {
+  if (!profile.lineId)
+    return {
+      label: remote ? '服务器直连 OpenAI' : '本机直连 OpenAI',
+      issue: '',
+      notice: '',
+      summary: '',
+    }
   const { current, active, issue, notice, summary } = describeOutlet(profile, lines)
   const label =
     !profile.backupLineId && current
@@ -136,13 +204,17 @@ export function planOutlet(profile: PlanProfile, lines: Line[]) {
   return { label, issue, notice, summary: profile.backupLineId || issue ? summary : '' }
 }
 
-export const poolModels = (profiles: PlanProfile[], lines: Line[]) =>
-  profiles.some((p) => p.pool?.paused)
+export const poolModels = (
+  profiles: PlanProfile[],
+  lines: Line[],
+  policy: PlanPoolPolicy = 'pool_pause',
+) =>
+  policy === 'pool_pause' && profiles.some((p) => p.pool?.paused)
     ? []
     : [
         ...new Set(
           profiles.flatMap((p) =>
-            p.pool && p.status === 'ready' && !planOutlet(p, lines).issue
+            p.pool && !p.pool.paused && p.status === 'ready' && !planOutlet(p, lines).issue
               ? (p.checks?.filter((c) => c.status === 200).map((c) => c.model) ?? [])
               : [],
           ),

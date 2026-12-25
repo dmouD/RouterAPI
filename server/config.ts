@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { resolve, sep } from 'node:path'
 import { z } from 'zod'
 
@@ -37,7 +38,10 @@ const rates = z.record(
 )
 export interface Config {
   directory: string
+  host: string
   origin?: string
+  allowInsecureHttp: boolean
+  allowRemotePlan: boolean
   trustRealIp: boolean
   upstream: string
   checkUrl: string
@@ -48,13 +52,23 @@ export interface Config {
   rates: z.infer<typeof rates>
 }
 export function settings(env: NodeJS.ProcessEnv = process.env): Config {
+  const host = (env.HOST || '127.0.0.1').trim()
+  requireThat(isIP(host) !== 0, 500, 'HOST 需要为合法的 IPv4 或 IPv6 监听地址')
+  const allowInsecureHttp = env.ROUTER_ALLOW_INSECURE_HTTP === '1'
+  const allowRemotePlan = env.ROUTER_ALLOW_REMOTE_PLAN === '1'
   const origin = env.ROUTER_PUBLIC_ORIGIN
-  if (origin)
+  if (origin) {
+    const parsed = URL.parse(origin)
     requireThat(
-      new URL(origin).origin === origin && origin.startsWith('https://'),
+      parsed &&
+        parsed.origin === origin &&
+        (origin.startsWith('https://') || (allowInsecureHttp && origin.startsWith('http://'))),
       500,
-      '公网访问请指定完整 HTTPS 源，不含路径',
+      allowInsecureHttp
+        ? '公网访问请指定完整 HTTP 或 HTTPS 源，不含路径'
+        : '公网访问请指定完整 HTTPS 源，不含路径；如需明文 HTTP 请显式设置 ROUTER_ALLOW_INSECURE_HTTP=1',
     )
+  }
   const upstream = endpoint(env.ROUTER_UPSTREAM_BASE_URL || 'https://api.openai.com/v1')
   requireThat(!new URL(upstream).search, 500, '上游入口不能带查询参数')
   const directory = resolve(env.ROUTER_DATA_DIR || '.routerapi')
@@ -68,7 +82,10 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return {
     directory,
+    host,
     origin,
+    allowInsecureHttp,
+    allowRemotePlan,
     upstream,
     trustRealIp: env.ROUTER_TRUST_REAL_IP === '1',
     checkUrl: endpoint(env.ROUTER_CHECK_URL || 'https://api.ipify.org?format=json'),

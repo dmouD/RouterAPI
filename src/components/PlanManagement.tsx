@@ -7,20 +7,24 @@ import {
   pollManagement,
   refreshQuota,
   saveManagement,
+  submitManagementCallback,
   unlinkManagement,
   type ManagementFlow,
 } from '../lib/chatgpt'
 import { formatCheckTime } from '../lib/connection'
 import type { Managed } from '../lib/quota'
+import { CopyButton } from './ui'
 import { useWorkspace } from './Workspace'
 import { ManageUsage } from './PlanChat'
 import { QuotaDetails } from './QuotaDetails'
 
-type Action = 'start' | 'confirm' | 'poll' | 'refresh' | 'remove'
-type Props = { id: string; email: string; current?: Managed; close: () => void }
-export function PlanManagement({ id, email, current, close }: Props) {
+type Action = 'start' | 'callback' | 'confirm' | 'poll' | 'refresh' | 'remove'
+type Props = { id: string; email: string; current?: Managed; remote?: boolean; close: () => void }
+export function PlanManagement({ id, email, current, remote = false, close }: Props) {
   const { refresh, notify } = useWorkspace()
   const [state, setState] = useState<ManagementFlow>()
+  const [callbackUrl, setCallbackUrl] = useState('')
+  const [submitted, setSubmitted] = useState(false)
   const [consent, setConsent] = useState(false)
   const [remove, setRemove] = useState(false)
   const [busy, setBusy] = useState<Action>()
@@ -32,6 +36,8 @@ export function PlanManagement({ id, email, current, close }: Props) {
     if (flow.current) cancelManagement(flow.current)
     flow.current = ''
     setState(undefined)
+    setCallbackUrl('')
+    setSubmitted(false)
     setConsent(false)
     setBusy(undefined)
   }
@@ -47,7 +53,7 @@ export function PlanManagement({ id, email, current, close }: Props) {
       discard()
     }
   }, [])
-  async function run(action: Action) {
+  async function run(action: Action, payload?: string) {
     if (operation.current) return
     const active = Symbol()
     operation.current = active
@@ -59,10 +65,26 @@ export function PlanManagement({ id, email, current, close }: Props) {
         if (operation.current !== active) return cancelManagement(result.flow)
         flow.current = result.flow
         setState({ ...result, phase: 'waiting', unopened: true })
+        setCallbackUrl('')
+        setSubmitted(false)
         setConsent(false)
+      } else if (action === 'callback' && payload) {
+        const result = await submitManagementCallback(flow.current, payload)
+        if (operation.current !== active) return
+        setSubmitted(true)
+        setState((prev) => ({
+          ...result,
+          flow: flow.current,
+          url: result.phase === 'waiting' ? prev?.url : undefined,
+        }))
       } else if (action === 'poll') {
         const result = await pollManagement(flow.current)
-        if (operation.current === active) setState({ ...result, flow: flow.current })
+        if (operation.current === active)
+          setState((prev) => ({
+            ...result,
+            flow: flow.current,
+            url: result.phase === 'waiting' ? prev?.url : undefined,
+          }))
       } else if (action === 'confirm' && consent) {
         const result = await saveManagement(flow.current)
         flow.current = ''
@@ -100,11 +122,12 @@ export function PlanManagement({ id, email, current, close }: Props) {
       }
     }
   }
+  const manual = !!state?.manual || remote
   const poll = useEffectEvent(() => {
     if (!document.hidden) void run('poll')
   })
   useEffect(() => {
-    if (state?.phase !== 'waiting') return
+    if (state?.phase !== 'waiting' || (manual && !submitted)) return
     const sync = () => poll()
     const timer = setInterval(sync, 2000)
     window.addEventListener('focus', sync)
@@ -114,7 +137,7 @@ export function PlanManagement({ id, email, current, close }: Props) {
       window.removeEventListener('focus', sync)
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [state?.phase])
+  }, [state?.phase, manual, submitted])
   if (remove)
     return (
       <div className="stack">
@@ -137,28 +160,86 @@ export function PlanManagement({ id, email, current, close }: Props) {
   return (
     <div className="stack plan-quota-dialog">
       {state?.phase === 'waiting' ? (
-        <>
-          <p>
-            请在同一台电脑上打开 Codex
-            授权页，选择与主授权相同的账号和工作区。完成后回到这里，无需粘贴回调。
-          </p>
-          {state.unopened && (
-            <a
-              className="btn primary"
-              rel="noreferrer"
-              target="_blank"
-              href={'/api/chatgpt/management/open?flow=' + encodeURIComponent(state.flow)}
+        manual ? (
+          <>
+            <p>
+              打开下方 Codex
+              授权页，选择与主授权相同的账号和工作区。授权完成后浏览器会跳转到无法打开的{' '}
+              <code>http://localhost</code> 或 <code>http://127.0.0.1</code>{' '}
+              页面，请复制地址栏完整链接粘贴到下方提交。
+            </p>
+            {state.url && (
+              <div className="connection-links">
+                <CopyButton value={state.url}>复制授权链接</CopyButton>
+                <a className="btn primary" rel="noreferrer" target="_blank" href={state.url}>
+                  打开 Codex 授权页 <ArrowUpRight />
+                </a>
+              </div>
+            )}
+            <form
+              className="stack-sm connection-callback"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const value = callbackUrl.trim()
+                if (!value || !!busy) return
+                setCallbackUrl('')
+                void run('callback', value)
+              }}
             >
-              打开 Codex 授权页 <ArrowUpRight />
-            </a>
-          )}
-          <div className="row between wrap">
-            <small role="status">等待授权 · 有效至 {formatCheckTime(state.until)}</small>
-            <button className="text-link" onClick={() => void run('poll')}>
-              <RefreshCw /> 刷新进度
-            </button>
-          </div>
-        </>
+              <label className="field">
+                粘贴 Codex 浏览器回调链接
+                <input
+                  type="url"
+                  required
+                  disabled={!!busy}
+                  value={callbackUrl}
+                  onChange={(e) => setCallbackUrl(e.target.value)}
+                  placeholder="http://localhost:1455/auth/callback?code=...&state=..."
+                  autoComplete="off"
+                />
+              </label>
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={!!busy || !callbackUrl.trim()}
+              >
+                {busy === 'callback' ? '正在提交回调并核验…' : '提交回调链接'}
+              </button>
+            </form>
+            <div className="row between wrap">
+              <small role="status">
+                {submitted ? '已提交回调，正在核对账号与额度…' : '等待授权'} · 有效至{' '}
+                {formatCheckTime(state.until)}
+              </small>
+              <button className="text-link" disabled={!!busy} onClick={() => void run('poll')}>
+                <RefreshCw /> 刷新进度
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>
+              请在同一台电脑上打开 Codex
+              授权页，选择与主授权相同的账号和工作区。完成后回到这里，无需粘贴回调。
+            </p>
+            {state.unopened && (
+              <a
+                className="btn primary"
+                rel="noreferrer"
+                target="_blank"
+                href={'/api/chatgpt/management/open?flow=' + encodeURIComponent(state.flow)}
+              >
+                打开 Codex 授权页 <ArrowUpRight />
+              </a>
+            )}
+            <div className="row between wrap">
+              <small role="status">等待授权 · 有效至 {formatCheckTime(state.until)}</small>
+              <button className="text-link" onClick={() => void run('poll')}>
+                <RefreshCw /> 刷新进度
+              </button>
+            </div>
+          </>
+        )
       ) : state?.phase === 'verified' && state.management ? (
         <>
           <strong className="row accent">
@@ -190,9 +271,9 @@ export function PlanManagement({ id, email, current, close }: Props) {
         <>
           {current && <QuotaDetails value={current} />}
           <p>
-            通过本机 Codex CLI 单独登录 <strong>{email || '主授权账号'}</strong>。登录凭据由 Codex
-            保存在独立的本机目录。额度管理不继承账号绑定的 ISP。RouterAPI 每 5
-            分钟查询一次额度，不发起模型调用。
+            通过{remote ? '服务器上的' : '本机'} Codex CLI 单独登录{' '}
+            <strong>{email || '主授权账号'}</strong>。登录凭据由 Codex 保存在独立的受保护目录。
+            额度管理不继承账号绑定的 ISP。RouterAPI 每 5 分钟查询一次额度，不发起模型调用。
           </p>
           {!email && <p className="warning">主授权未返回邮箱，无法核对两次登录身份。</p>}
           {current && !!current.nextAt && (

@@ -4,8 +4,11 @@ import { Link } from 'react-router'
 import { QRCodeSVG } from 'qrcode.react'
 import { Check, Key, LockKeyhole, Settings as SettingsIcon, ShieldCheck } from 'lucide-react'
 import { CopyButton, Modal, PageTitle } from '../components/ui'
+import { usePlans } from '../components/usePlans'
 import { useWorkspace } from '../components/Workspace'
 import { message, post, secretValue, submit } from '../lib/api'
+import { planPoolPolicyMeta, updatePlanPoolPolicy } from '../lib/chatgpt'
+import { planPoolPolicies, type PlanPoolPolicy } from '../lib/workspace'
 import '../styles/extra.css'
 
 const enrollment = z.object({ uri: z.string(), secret: z.string() })
@@ -114,10 +117,29 @@ export function Settings() {
     refresh,
     notify,
   } = useWorkspace()
+  const { personal } = usePlans()
   const [totp, setTotp] = useState(false)
   const [cdk, setCdk] = useState('')
   const [busy, setBusy] = useState(false)
+  const [savingPolicy, setSavingPolicy] = useState(false)
+  const [pendingPolicy, setPendingPolicy] = useState<PlanPoolPolicy>()
   const [error, setError] = useState('')
+  const activePolicy = pendingPolicy ?? user.planPolicy
+  async function changePlanPolicy(next: PlanPoolPolicy) {
+    if (savingPolicy || next === activePolicy) return
+    setPendingPolicy(next)
+    setSavingPolicy(true)
+    try {
+      await updatePlanPoolPolicy(next)
+      await refresh(true)
+      notify('已更新套餐号池异常策略：' + planPoolPolicyMeta[next].label)
+    } catch (e) {
+      notify(message(e), true)
+    } finally {
+      setPendingPolicy(undefined)
+      setSavingPolicy(false)
+    }
+  }
   async function password(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (busy) return
@@ -223,8 +245,45 @@ export function Settings() {
               </button>
             </section>
             <section className="panel settings-card stack">
-              <h3>ChatGPT 套餐</h3>
-              <p>连接个人 ChatGPT 账号，管理本机授权与套餐用量。</p>
+              <div className="row between wrap">
+                <h3>ChatGPT 套餐</h3>
+                {personal?.local && (
+                  <span className="badge green">
+                    {personal.remote ? '远程模式已启用' : '本机模式'}
+                  </span>
+                )}
+              </div>
+              <p>连接个人 ChatGPT 账号，管理授权、额度与套餐号池异常调度策略。</p>
+              <fieldset
+                className="plan-policy-group"
+                disabled={savingPolicy || personal?.local === false}
+              >
+                <legend>套餐号池异常策略（遇 401 / 403 / 429）</legend>
+                {planPoolPolicies.map((value) => {
+                  const meta = planPoolPolicyMeta[value]
+                  const active = activePolicy === value
+                  return (
+                    <label key={value} className={'plan-policy-option' + (active ? ' active' : '')}>
+                      <input
+                        type="radio"
+                        name="planPolicy"
+                        value={value}
+                        checked={active}
+                        onChange={() => void changePlanPolicy(value)}
+                      />
+                      <div>
+                        <strong>{meta.label}</strong>
+                        <small>{meta.detail}</small>
+                      </div>
+                    </label>
+                  )
+                })}
+              </fieldset>
+              {personal?.local === false && (
+                <small className="muted">
+                  当前远程部署未开启 <code>ROUTER_ALLOW_REMOTE_PLAN=1</code>，暂不可修改套餐策略。
+                </small>
+              )}
               <Link className="btn" to="/chatgpt">
                 管理 ChatGPT 连接
               </Link>

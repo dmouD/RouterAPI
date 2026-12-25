@@ -1,3 +1,4 @@
+import { setTimeout as pause } from 'node:timers/promises'
 import { z } from 'zod'
 import { quota, type Managed } from '../../src/lib/quota.ts'
 import { Problem, requireThat } from '../config.ts'
@@ -15,14 +16,20 @@ const login = z.object({
 })
 const stale = '本次管理授权已结束，请重新发起'
 const retry = '未能读取 Codex 额度，将自动重试'
-type Session = { owner: string; sid: string }
-type Pending = Session & {
+type Session = { owner: string; sid: string; manual?: boolean }
+type Pending = {
+  owner: string
+  sid: string
+  manual: boolean
   profileId: string
   slot: string
   flow: string
   until: number
   stop: AbortController
   launch?: string
+  callbackUri?: string
+  submitting?: boolean
+  watched?: Promise<void>
   data?: Managed
   error?: string
 }
@@ -51,6 +58,7 @@ function authorizationUrl(raw: unknown) {
     'Codex 未提供可用的 OpenAI 授权链接',
   )
   const callbacks = url.searchParams.getAll('redirect_uri')
+  let callbackUri: string | undefined
   if (callbacks.length) {
     const callback = URL.parse(callbacks[0])
     requireThat(
@@ -63,8 +71,9 @@ function authorizationUrl(raw: unknown) {
       502,
       'Codex 必须使用本机回环接收管理授权',
     )
+    callbackUri = callback.origin + callback.pathname
   }
-  return { loginId: parsed.data.loginId, launch: url.href }
+  return { loginId: parsed.data.loginId, launch: url.href, callbackUri }
 }
 const context = (row: Pick<Row, 'owner' | 'profileId' | 'slot'>) =>
   ['quota', row.owner, row.profileId, row.slot].join(':')
@@ -210,7 +219,9 @@ export class Management {
       '本机已有管理授权在进行，请先完成或关闭原窗口',
     )
     const item: Pending = {
-      ...binding,
+      owner: binding.owner,
+      sid: binding.sid,
+      manual: !!binding.manual,
       profileId,
       slot: id(),
       flow: id(),
@@ -223,13 +234,17 @@ export class Management {
     try {
       client = await this.provider.open(item.slot, true)
       requireThat(this.alive(item), 409, stale)
-      const { loginId, launch } = authorizationUrl(
+      const { loginId, launch, callbackUri } = authorizationUrl(
         await client.call('account/login/start', { type: 'chatgpt' }),
       )
       requireThat(this.alive(item), 409, stale)
+      if (item.manual) requireThat(callbackUri, 502, 'Codex 未提供可用的本机回调地址')
       item.launch = launch
-      this.track(this.watch(item, client, loginId))
-      return { flow: item.flow, until: item.until }
+      item.callbackUri = callbackUri
+      item.watched = this.track(this.watch(item, client, loginId))
+      return item.manual
+        ? { flow: item.flow, until: item.until, manual: true as const, url: launch }
+        : { flow: item.flow, until: item.until }
     } catch (e) {
       this.cancel(binding.sid, item.flow)
       await client?.close()
@@ -281,11 +296,54 @@ export class Management {
       else await this.clear(item.slot)
     }
   }
+  async submitCallback(binding: Session, flow: string, callbackUrl: string) {
+    const item = this.find(binding, flow)
+    requireThat(item.manual && item.callbackUri, 409, '当前管理授权不需要手动提交回调')
+    requireThat(!item.data && !item.error, 409, '管理授权已有结果，请刷新进度')
+    requireThat(!item.submitting, 409, '正在提交回调，请稍候')
+    const parsed = URL.parse(callbackUrl.trim())
+    const expected = new URL(item.callbackUri)
+    requireThat(
+      parsed &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.hash &&
+        parsed.protocol === expected.protocol &&
+        parsed.hostname === expected.hostname &&
+        parsed.port === expected.port &&
+        parsed.pathname === expected.pathname &&
+        parsed.search.length > 1,
+      400,
+      '回调地址与本次 Codex 授权不匹配，请完整复制浏览器地址栏中的回调链接',
+    )
+    item.submitting = true
+    try {
+      const response = await fetch(parsed.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.any([item.stop.signal, AbortSignal.timeout(10000)]),
+      }).catch(() => {
+        throw new Problem(502, '无法连接服务器上的 Codex 回调端口，请重新发起管理授权')
+      })
+      await response.body?.cancel().catch(() => {})
+      requireThat(
+        response.status < 500,
+        502,
+        'Codex 回环服务未接受该回调，请核对链接或重新发起管理授权',
+      )
+      item.launch = undefined
+      if (item.watched) await Promise.race([item.watched, pause(1500)])
+    } finally {
+      item.submitting = false
+    }
+    return this.progress(binding, flow)
+  }
   progress(binding: Session, flow: string) {
     const item = this.find(binding, flow)
     return {
       phase: item.data ? 'verified' : item.error ? 'failed' : 'waiting',
       unopened: !!item.launch && !item.error,
+      ...(item.manual ? { manual: true } : {}),
       until: item.until,
       error: item.error,
       management: item.data,

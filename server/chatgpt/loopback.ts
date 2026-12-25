@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type ServerResponse } from 'node:http'
 import { Problem, requireThat } from '../config.ts'
@@ -62,6 +63,44 @@ type Options = {
 }
 export type CallbackResult = ReturnType<typeof readCallback> | 'invalid'
 export type Loopback = Awaited<ReturnType<typeof listen>>
+export type ManualOptions = {
+  hostId: string
+  saved?: Credentials
+  retryId?: string
+  consent: boolean
+  stripSavedTokens?: boolean
+}
+export function prepareManual(options: ManualOptions) {
+  const port = 49152 + randomInt(16384)
+  const redirectUri = 'http://127.0.0.1:' + port + '/auth/callback'
+  const saved =
+    options.stripSavedTokens && options.saved ? { ...options.saved, tokens: null } : options.saved
+  const attempt = prepare(options.hostId, redirectUri, saved, options.retryId)
+  if (options.consent) attempt.url.searchParams.set('prompt', 'consent')
+  let handled = false
+  return {
+    url: attempt.url.href,
+    attempt,
+    parse(rawUrl: string): CallbackResult {
+      requireThat(!handled, 409, '该授权链接已处理，请重新生成')
+      const parsed = URL.parse(rawUrl.trim())
+      requireThat(
+        parsed &&
+          !parsed.username &&
+          !parsed.password &&
+          !parsed.hash &&
+          parsed.origin + parsed.pathname === attempt.redirectUri &&
+          parsed.search.length > 1,
+        400,
+        '回调地址格式不匹配，请完整复制浏览器跳转后的 http://127.0.0.1 回调链接',
+      )
+      const result = readCallback(parsed.searchParams, attempt)
+      handled = true
+      return result
+    },
+  }
+}
+export type ManualFlow = ReturnType<typeof prepareManual>
 
 export async function listen(options: Options) {
   const { active, onResult, origin, saved } = options

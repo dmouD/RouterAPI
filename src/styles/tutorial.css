@@ -36,9 +36,9 @@
   width: 76px;
   height: 76px;
   border-radius: 50%;
-  background: #10b981e8;
-  border: 2px solid #9cf8d3;
-  box-shadow: 0 8px 30px #10b98177;
+  background: var(--primary);
+  border: 2px solid #bbd0ff;
+  box-shadow: 0 8px 30px #2445d460;
 }
 .play-overlay span svg {
   width: 30px;
@@ -94,7 +94,7 @@
 }
 .quick-start svg,
 .quick-start a:hover {
-  color: var(--accent);
+  color: var(--blue);
 }
 .quick-start a p {
   margin-top: 6px;

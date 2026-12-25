@@ -91,7 +91,7 @@ export function clientIp(config: Config, req: IncomingMessage) {
   return direct
 }
 
-// validateHost 已验证 Host 和直连 IP。配置了公网源或被代理转发时不开放个人套餐。
+// validateHost 已验证 Host 和直连 IP。未配置公网源且无反代头时属于纯本机直连。
 export function personalAccess(config: Config, req: IncomingMessage) {
   return (
     !config.origin &&
@@ -99,6 +99,19 @@ export function personalAccess(config: Config, req: IncomingMessage) {
       (h) => h in req.headers,
     )
   )
+}
+
+// 显式开启 ROUTER_ALLOW_REMOTE_PLAN=1 后允许远程/反代访问 ChatGPT 个人套餐。
+export function planAccess(config: Config, req: IncomingMessage) {
+  return personalAccess(config, req) || config.allowRemotePlan
+}
+
+export function secureCookie(config: Config, external: boolean) {
+  return external && !!config.origin?.startsWith('https://')
+}
+
+export function requestOrigin(config: Config, req: IncomingMessage, external: boolean) {
+  return external && config.origin ? config.origin : 'http://' + req.headers.host
 }
 
 export function validateHost(config: Config, req: IncomingMessage, control: boolean) {

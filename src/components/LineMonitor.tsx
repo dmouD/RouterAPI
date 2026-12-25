@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, CircleAlert, Trash2 } from 'lucide-react'
+import { Activity, ArrowDown, ArrowRight, CircleAlert, Clock3, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { checkIntervals, type Line } from '../lib/workspace'
@@ -30,7 +30,7 @@ function LineStats({ line }: { line: Line }) {
         </div>
         <div>
           <dt>连续失败</dt>
-          <dd>{line.failures ?? 0} 次</dd>
+          <dd className={line.failures ? 'isp-failed' : undefined}>{line.failures ?? 0} 次</dd>
         </div>
       </dl>
       <dl aria-label="模型请求统计">
@@ -40,11 +40,15 @@ function LineStats({ line }: { line: Line }) {
         </div>
         <div>
           <dt>成功率</dt>
-          <dd>{metrics && count ? percent.format(metrics.successes / count) : '—'}</dd>
+          <dd className={metrics && count && metrics.successes === count ? 'accent' : undefined}>
+            {metrics && count ? percent.format(metrics.successes / count) : '—'}
+          </dd>
         </div>
         <div>
           <dt>错误率</dt>
-          <dd>{metrics && count ? percent.format(metrics.failures / count) : '—'}</dd>
+          <dd className={metrics?.failures ? 'isp-failed' : undefined}>
+            {metrics && count ? percent.format(metrics.failures / count) : '—'}
+          </dd>
         </div>
         <div>
           <dt>平均耗时</dt>
@@ -77,7 +81,10 @@ function LineRow({ line, isDefault }: { line: Line; isDefault: boolean }) {
       <div className="row wrap between">
         <div className="stack-sm">
           <div className="row wrap">
-            <h3>{name}</h3>
+            <h3 className="isp-title">
+              <i className={healthy ? 'healthy' : undefined} />
+              {name}
+            </h3>
             <span className={healthy ? 'badge green' : 'badge isp-failed'}>
               {healthy ? '可用' : '线路不可用'}
             </span>
@@ -140,7 +147,10 @@ function LineRow({ line, isDefault }: { line: Line; isDefault: boolean }) {
       </div>
       <LineStats line={line} />
       <div className="row wrap muted isp-checks">
-        <span>上次检测 {timestamp(line.checkedAt)}</span>
+        <span className="row">
+          <Clock3 />
+          上次检测 {timestamp(line.checkedAt)}
+        </span>
         <span>
           {intervalMinutes ? '预计下次 ' + timestamp(line.nextCheckAt) : '定时检测已关闭'}
         </span>
@@ -177,7 +187,8 @@ export function LineMonitor() {
     <section className="panel isp-monitor">
       <div className="panel-head">
         <h2>
-          专属 ISP 出口{' '}
+          <Activity />
+          专属 ISP 出口
           <span className="badge">
             {lines.filter((l) => l.healthy).length} / {lines.length} 可用
           </span>
@@ -202,7 +213,7 @@ export function LineMonitor() {
       ))}
       <div className="panel-foot">
         <p>
-          自升级起，按线路累计 API Key 和 ChatGPT
+          按线路统计升级后 API Key 和 ChatGPT
           实际发出的推理、质检及定时模型测试请求。发送后取消的请求计入错误。授权、读取模型目录和出口检测不计入统计。
         </p>
       </div>

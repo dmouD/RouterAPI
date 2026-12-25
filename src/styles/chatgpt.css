@@ -77,7 +77,7 @@
 .plan-profile svg.lucide {
   width: 20px;
   height: 20px;
-  color: var(--accent);
+  color: var(--blue);
 }
 .btn.plan-sign-in {
   width: 100%;
@@ -127,7 +127,7 @@
   border-top: 1px solid var(--divider);
 }
 .plan-links button:hover {
-  color: var(--accent);
+  color: var(--blue);
 }
 .plan-links button:last-child:hover {
   color: var(--danger);
@@ -178,8 +178,8 @@
 }
 .plan-bubble.user {
   align-self: flex-end;
-  background: var(--soft);
-  border-radius: 16px 16px 4px 16px;
+  background: var(--blue-bg);
+  border-radius: 14px 14px 4px 14px;
   padding: 10px 16px;
   max-width: 85%;
 }
@@ -196,7 +196,7 @@
   overflow: hidden;
 }
 .plan-compose:focus-within {
-  border-color: var(--green);
+  border-color: var(--blue);
 }
 .plan-compose textarea {
   display: block;

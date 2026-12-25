@@ -24,7 +24,6 @@
     transition: transform var(--enter);
   }
   .crumbs b,
-  .login-pitch,
   .login-card {
     animation: arrive var(--enter);
   }
@@ -34,7 +33,7 @@
 
   /* 只给刚出现的内容和列表前几行加动效，长列表不逐项排队。 */
   .guide-detail,
-  .guide-top > .padded,
+  .guide-connection,
   .prompt,
   .benchmark-results figure:nth-child(-n + 6),
   .resource-row:nth-child(-n + 6),
@@ -67,7 +66,7 @@
     position: absolute;
     inset: auto 0 -2px;
     height: 2px;
-    background: var(--green);
+    background: var(--blue);
     scale: 0 1;
     transition: scale var(--reveal);
   }
@@ -111,7 +110,7 @@
   .icon-button,
   .step,
   .stats a,
-  .guide-steps a {
+  .guide-checks a {
     transition:
       color 160ms,
       background-color 160ms,
@@ -124,15 +123,13 @@
     scale: 0.97;
   }
   @media (hover: hover) {
-    :is(.step, .stats a, .guide-steps a, .btn.primary, .btn.green):hover:not(:disabled) {
+    :is(.step, .stats a, .guide-checks a, .btn.primary):hover:not(:disabled) {
       translate: 0 -2px;
     }
-    .text-link svg,
-    .shortcut > svg {
+    .text-link svg {
       transition: translate var(--reveal);
     }
-    .text-link:hover .lucide-arrow-right,
-    .shortcut:hover > svg {
+    .text-link:hover .lucide-arrow-right {
       translate: 3px 0;
     }
   }

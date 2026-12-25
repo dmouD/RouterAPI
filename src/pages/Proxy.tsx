@@ -7,7 +7,8 @@ import {
   Eye,
   EyeOff,
   Globe,
-  Info,
+  ClipboardPaste,
+  Plus,
   LockKeyhole,
   Network,
   ShieldCheck,
@@ -108,133 +109,136 @@ function LineForm() {
       }}
       autoComplete="off"
     >
-      <div>
-        <h2>{w.lines.length ? '添加专属 ISP' : '配置你的第一个专属 ISP'}</h2>
+      <div className="panel-head">
+        <h2>
+          <Plus />
+          {w.lines.length ? '添加专属 ISP' : '配置你的第一个专属 ISP'}
+        </h2>
+        <span className="badge">SOCKS5H · 远端 DNS</span>
+      </div>
+      <div className="stack padded">
+        <div className="grid-2">
+          <div className="stack-sm">
+            <label className="field" data-tour="line">
+              ISP 名称
+              <input
+                id="isp-name"
+                value={name}
+                maxLength={64}
+                onChange={(e) => setName(e.target.value)}
+                required
+              />
+            </label>
+            <div className="row wrap name-presets">
+              <small>快捷后缀</small>
+              {['Plus主力', 'Pro专线'].map((s) => (
+                <button
+                  type="button"
+                  key={s}
+                  className="chip"
+                  onClick={() => setName((name.split(' · ')[0] + ' · ' + s).slice(0, 64))}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="field">
+            备注（可选）
+            <input
+              placeholder="地区、运营商或用途，请勿填写密码"
+              maxLength={120}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="quick-parse stack-sm">
+          <label htmlFor="quick" className="row">
+            <ClipboardPaste />
+            快速解析导入
+          </label>
+          <div className="row">
+            <input
+              type={reveal ? 'text' : 'password'}
+              autoComplete="new-password"
+              value={quick}
+              id="quick"
+              placeholder="socks5://isp.example.com:1080 或 host:port"
+              onChange={(e) => {
+                setQuick(e.target.value)
+                invalidate()
+              }}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={!quick.trim()}
+              onClick={() => parse(quick)}
+            >
+              解析填入
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={reveal ? '隐藏认证信息' : '显示认证信息'}
+              onClick={() => setReveal(!reveal)}
+            >
+              {reveal ? <EyeOff /> : <Eye />}
+            </button>
+          </div>
+          <small>支持 SOCKS5 / SOCKS5H 地址或 HOST:PORT:USERNAME:PASSWORD。</small>
+        </div>
+        <div className="grid-2 line-address">
+          <label className="field">
+            代理公网地址
+            <input
+              value={address.host}
+              maxLength={253}
+              onChange={(e) => {
+                const raw = e.target.value
+                const parsed = raw.includes(':') && parseLine(raw)
+                patch(parsed || { host: raw })
+              }}
+              placeholder="粘贴主机或 host:port 自动拆分"
+            />
+          </label>
+          <label className="field">
+            端口
+            <input
+              value={address.port}
+              inputMode="numeric"
+              onChange={(e) => patch({ port: e.target.value })}
+            />
+          </label>
+        </div>
+        <div className="grid-2">
+          <label className="field">
+            认证用户名（可选）
+            <input
+              autoComplete="off"
+              placeholder="无认证可留空"
+              value={address.username}
+              onChange={(e) => patch({ username: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            认证密码（可选）
+            <input
+              type={reveal ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder="无认证可留空"
+              value={address.password}
+              onChange={(e) => patch({ password: e.target.value })}
+            />
+          </label>
+        </div>
+      </div>
+      <div className="panel-foot stack" data-tour="check">
         <p>
-          检测通过后可保存，首条线路自动设为默认。保存后每 5
-          分钟自动检测一次出口，可随时调整间隔或关闭。检测不调用模型。
+          检测通过后即可保存，首条线路自动设为默认。后续每 5
+          分钟检测一次，可调整或关闭。检测不会调用模型。
         </p>
-      </div>
-      <label className="field" data-tour="line">
-        ISP 名称
-        <input
-          id="isp-name"
-          value={name}
-          maxLength={64}
-          onChange={(e) => setName(e.target.value)}
-          required
-        />
-      </label>
-      <div className="row wrap">
-        {['Plus主力', 'Pro专线'].map((s) => (
-          <button
-            type="button"
-            key={s}
-            className="chip"
-            onClick={() => setName((name.split(' · ')[0] + ' · ' + s).slice(0, 64))}
-          >
-            · {s}
-          </button>
-        ))}
-      </div>
-      <label className="field">
-        备注（可选）
-        <input
-          placeholder="地区、运营商或用途，请勿填写密码"
-          maxLength={120}
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-        />
-      </label>
-      <div className="quick-parse stack-sm">
-        <div className="row between wrap">
-          <label htmlFor="quick">快速解析导入</label>
-        </div>
-        <div className="row">
-          <input
-            type={reveal ? 'text' : 'password'}
-            autoComplete="new-password"
-            value={quick}
-            id="quick"
-            placeholder="socks5://isp.example.com:1080 或 host:port"
-            onChange={(e) => {
-              setQuick(e.target.value)
-              invalidate()
-            }}
-          />
-          <button
-            type="button"
-            className="btn"
-            disabled={!quick.trim()}
-            onClick={() => parse(quick)}
-          >
-            解析填入
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={reveal ? '隐藏认证信息' : '显示认证信息'}
-            onClick={() => setReveal(!reveal)}
-          >
-            {reveal ? <EyeOff /> : <Eye />}
-          </button>
-        </div>
-        <small>
-          仅支持 SOCKS5 / SOCKS5H 代理 URL 或 HOST:PORT:USERNAME:PASSWORD。解析后请核对主机和端口。
-        </small>
-      </div>
-      <div className="grid-2">
-        <label className="field">
-          代理协议
-          <select disabled>
-            <option>SOCKS5 (SOCKS5H)</option>
-          </select>
-        </label>
-        <label className="field">
-          端口
-          <input
-            value={address.port}
-            inputMode="numeric"
-            onChange={(e) => patch({ port: e.target.value })}
-          />
-        </label>
-      </div>
-      <span className="protocol">SOCKS5H · 远端 DNS 防泄漏</span>
-      <label className="field">
-        代理公网地址
-        <input
-          value={address.host}
-          maxLength={253}
-          onChange={(e) => {
-            const raw = e.target.value
-            const parsed = raw.includes(':') && parseLine(raw)
-            patch(parsed || { host: raw })
-          }}
-          placeholder="isp.example.com 或公网 IP（粘贴 host:port 将自动拆分端口）"
-        />
-      </label>
-      <div className="grid-2">
-        <label className="field">
-          认证用户名（可选）
-          <input
-            autoComplete="off"
-            placeholder="无认证可留空"
-            value={address.username}
-            onChange={(e) => patch({ username: e.target.value })}
-          />
-        </label>
-        <label className="field">
-          认证密码（可选）
-          <input
-            type={reveal ? 'text' : 'password'}
-            autoComplete="new-password"
-            placeholder="无认证可留空"
-            value={address.password}
-            onChange={(e) => patch({ password: e.target.value })}
-          />
-        </label>
-      </div>
-      <div className="stack" data-tour="check">
         {error && (
           <div role="alert" className="warning">
             {error}
@@ -246,24 +250,26 @@ function LineForm() {
             {checked.country && ' ' + checked.country} · {checked.latency} ms · 请在 5 分钟内保存
           </span>
         )}
-        <button
-          type="button"
-          className="btn"
-          disabled={!!busy || !address.host.trim() || !!quick.trim()}
-          aria-busy={busy === 'check'}
-          onClick={check}
-        >
-          <Network />
-          {busy === 'check' ? '正在检测…' : '检测连接与出口'}
-        </button>
-        <button
-          className="btn primary"
-          aria-busy={busy === 'save'}
-          disabled={!!busy || !checked || !name.trim()}
-        >
-          {busy === 'save' ? '正在保存…' : '保存专属 ISP 配置'}
-          <ArrowRight />
-        </button>
+        <div className="grid-2">
+          <button
+            type="button"
+            className={checked ? 'btn' : 'btn primary'}
+            disabled={!!busy || !address.host.trim() || !!quick.trim()}
+            aria-busy={busy === 'check'}
+            onClick={check}
+          >
+            <Network />
+            {busy === 'check' ? '正在检测…' : '检测连接与出口'}
+          </button>
+          <button
+            className={checked ? 'btn primary' : 'btn'}
+            aria-busy={busy === 'save'}
+            disabled={!!busy || !checked || !name.trim()}
+          >
+            {busy === 'save' ? '正在保存…' : '保存专属 ISP 配置'}
+            <ArrowRight />
+          </button>
+        </div>
       </div>
     </form>
   )
@@ -277,7 +283,7 @@ export function ProxyPage() {
         icon={Network}
         eyebrow="DEDICATED EGRESS"
         title="我的 ISP"
-        description={`已配置 ${w.lines.length} / 10 条专属出口。默认线路只用于新增账号时的预选，不改变已有绑定。`}
+        description={`已配置 ${w.lines.length} / 10 条专属出口。默认线路仅在新增账号时预选，已有绑定保持不变。`}
       >
         <span className="badge">
           <LockKeyhole />
@@ -285,49 +291,17 @@ export function ProxyPage() {
         </span>
       </PageTitle>
       <LineMonitor />
-      <div className="two-col">
+      <div className="two-col line-setup">
         <LineForm key={w.lines.length} />
         <div className="stack">
-          <section className="panel line-rules stack-sm">
-            <div className="row">
-              <div className="symbol">
-                <ShieldCheck />
-              </div>
-              <div>
-                <h3>严格的专属网络边界</h3>
-                <small>按用户隔离 · 不跨用户回退</small>
-              </div>
-            </div>
-            <p>
-              仅在你为账号启用自动切换后，主线路不可用时新请求才会使用备用线路。代理故障不会触发直连、借用他人线路或重发已送出的请求。
-            </p>
-            <p>
-              <Check />
-              支持公网 IPv4 或管理员许可的指定地址
-            </p>
-            <p>
-              <Check />
-              代理凭据加密保存，浏览器不保留副本
-            </p>
-            <p>
-              <Check />
-              固定使用 SOCKS5H 协议，由代理端解析 DNS
-            </p>
-          </section>
-          <div className="warning">
-            <strong>请使用可信代理</strong>
-            API Key 和已绑定 ISP 的 ChatGPT 账号通过对应线路调用模型。ChatGPT
-            的授权码兑换、令牌续期和撤销也使用绑定线路。未绑定的个人连接从本机直连 OpenAI。
-            浏览器代理需手动设置，Codex 额度管理使用独立连接。
-          </div>
           <section className="panel line-demo stack">
             <div className="row">
               <div className="symbol">
                 <Globe />
               </div>
-              <h2>专属 ISP 配置示例</h2>
+              <h2>线路配置示例</h2>
             </div>
-            <p>请使用你有权使用的 SOCKS5 线路。下方为格式示例，需替换成实际地址。</p>
+            <p>填写你有权使用的 SOCKS5 线路，导入后请核对主机和端口。</p>
             <div className="grid-2">
               {[
                 ['示例主机', 'isp.example.com'],
@@ -341,16 +315,35 @@ export function ProxyPage() {
                 </div>
               ))}
             </div>
-            <div className="note">
-              <Info />
-              在快速解析区域填入代理
-              URL，点击「解析填入」，通过检测后保存。之后前往「我的号池」继续。
-            </div>
-            <Link className="btn primary" to={w.lines.length ? '/accounts' : '/guide'}>
+            <Link className="text-link" to={w.lines.length ? '/accounts' : '/guide'}>
               {w.lines.length ? '前往我的号池' : '查看接入指南'}
               <ArrowRight />
             </Link>
           </section>
+          <section className="panel line-rules stack">
+            <h3 className="row">
+              <ShieldCheck />
+              线路规则
+            </h3>
+            <p>
+              <Check />
+              支持公网 IPv4 或管理员许可的指定地址。
+            </p>
+            <p>
+              <Check />
+              代理端解析 DNS。凭据加密保存，浏览器不保留副本。
+            </p>
+            <p>
+              <Check />
+              只有开启自动切换后，主线路故障时新请求才走备用线路。不会直连、借用他人线路或重发已送出的请求。
+            </p>
+          </section>
+          <div className="warning">
+            <strong>请使用可信代理</strong>
+            API Key 和已绑定 ISP 的 ChatGPT 账号通过对应线路调用模型。ChatGPT
+            的授权码兑换、续期和撤销也使用绑定线路。未绑定的个人连接从本机直连 OpenAI。
+            浏览器代理需手动设置，Codex 额度管理使用独立连接。
+          </div>
         </div>
       </div>
     </>

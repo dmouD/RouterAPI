@@ -4,21 +4,60 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
-  Globe,
-  Info,
   Key,
   LockKeyhole,
   Mail,
   Moon,
+  Server,
   ShieldCheck,
+  Shuffle,
   Sun,
-  Zap,
 } from 'lucide-react'
-import { Particles } from '../components/Particles'
 import { message, submit } from '../lib/api'
 import { useSession } from '../components/Workspace'
-import mark from '../mark.svg'
+import { Wordmark } from '../components/ui'
+import router from '../router.svg'
 import '../styles/login.css'
+
+const scenes = [
+  ['自托管模型网关', '用一个 API 地址接入多个模型账号。'],
+  ['主备线路切换', '自动模式下，主线路不可用时改走备用出口。'],
+  ['多账号调度', '按模型分配请求，分别查看各账号的用量。'],
+] as const
+
+function GatewayIllustration() {
+  const [scene, setScene] = useState(0)
+  const [title, detail] = scenes[scene]
+  return (
+    <aside className="login-intro">
+      <div className="brand login-brand">
+        <Wordmark />
+      </div>
+      <div className="login-art" aria-hidden="true" data-scene={scene}>
+        {Array.from({ length: scene + 1 }, (_, index) => (
+          <img key={index} src={router} width="500" height="260" alt="" />
+        ))}
+      </div>
+      <div className="login-caption">
+        <div aria-live="polite">
+          <strong>{title}</strong>
+          <p>{detail}</p>
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="随机重构"
+          title="随机切换路由示意图"
+          onClick={() =>
+            setScene((scene + 1 + Math.floor(Math.random() * (scenes.length - 1))) % scenes.length)
+          }
+        >
+          <Shuffle />
+        </button>
+      </div>
+    </aside>
+  )
+}
 
 export function Login() {
   const { code } = useParams()
@@ -33,6 +72,14 @@ export function Login() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const invited = Boolean(code) && !first
+  const title = first
+    ? '创建管理员账号'
+    : invited
+      ? '免 CDK 邀请注册'
+      : register
+        ? '注册私人工作空间'
+        : '登录私人工作空间'
+  const themeLabel = dark ? '切换为亮色模式' : '切换为暗色模式'
   async function enter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
@@ -56,85 +103,32 @@ export function Login() {
     }
   }
   useEffect(() => {
-    document.title = '登录 · RouterAPI 自托管工作空间'
-  }, [])
+    document.title = title + ' · RouterAPI'
+  }, [title])
   return (
     <main className="login-page">
-      <Particles />
-      <div className="login-brand">
-        <img src={mark} alt="" width="42" height="42" />
-        <div>
-          RouterAPI<small>SELF-HOSTED · PRIVATE POOL</small>
-        </div>
-      </div>
-      <div className="login-pitch">
-        <span className="badge green">私人工作空间 · 独立网络出口</span>
-        <h1>
-          你的账号，
-          <br />
-          你的专属<em>模型池。</em>
-        </h1>
-        <p>
-          用一个地址接入多个模型账号。
-          <br />
-          按账号绑定网络出口，集中管理密钥、模型与调用记录。
-        </p>
-        <div className="row wrap">
-          <span>
-            <Globe />
-            独立 ISP 出口
-          </span>
-          <span>
-            <ShieldCheck />
-            上游凭据加密
-          </span>
-          <span>
-            <Zap />
-            Codex 接入
-          </span>
-        </div>
-      </div>
-      <small className="login-bottom">自托管工作空间 · RouterAPI</small>
-      <div className="login-panel">
-        <div className="login-card">
+      <div className="login-card">
+        <GatewayIllustration />
+        <section className="login-panel" aria-labelledby="login-title">
           <div className="row between login-head">
-            <span className="badge green">PRIVATE WORKSPACE</span>
-            <button className="chip" onClick={toggleTheme}>
-              {dark ? (
-                <>
-                  <Sun />
-                  亮色
-                </>
-              ) : (
-                <>
-                  <Moon />
-                  暗色
-                </>
-              )}
+            <h1 id="login-title">{title}</h1>
+            <button
+              type="button"
+              className="icon-button login-theme"
+              onClick={toggleTheme}
+              aria-label={themeLabel}
+              title={themeLabel}
+            >
+              {dark ? <Sun /> : <Moon />}
             </button>
           </div>
-          <div className="row login-title">
-            <span className="symbol">
-              <Key />
-            </span>
-            <div>
-              <small>{first ? 'INITIAL SETUP' : register ? 'REGISTRATION' : 'WELCOME BACK'}</small>
-              <h2>
-                {first
-                  ? '创建管理员账号'
-                  : register
-                    ? invited
-                      ? '免 CDK 邀请注册'
-                      : '注册私人工作空间'
-                    : '登录私人工作空间'}
-              </h2>
-            </div>
+          <div className="login-instance">
+            <Server />
+            当前实例
+            <code>{location.host}</code>
           </div>
-          <p>
-            {first
-              ? '首次使用请在服务器本机创建管理员账号。'
-              : '使用此 RouterAPI 实例的账号，密码仅用于当前工作空间。'}
-          </p>
+          {first && <p className="login-help">首次使用，请在服务器本机创建管理员账号。</p>}
+          {invited && <p className="login-help">通过邀请链接注册即可拥有独立工作空间。</p>}
           <form onSubmit={enter}>
             {register && !invited && !first && (
               <label className="field">
@@ -200,7 +194,7 @@ export function Login() {
                     pattern="[0-9]{6}"
                     inputMode="numeric"
                     maxLength={6}
-                    placeholder="仅在已开启两步验证时填写"
+                    placeholder="已开启两步验证时填写"
                   />
                 </span>
               </label>
@@ -215,7 +209,7 @@ export function Login() {
                 <input type="checkbox" name="remember" />
                 记住我 30 天
               </label>
-              <small>仅在私人设备上使用</small>
+              <small>仅用于私人设备</small>
             </div>
             <button className="btn primary full enter" disabled={busy} aria-busy={busy}>
               {busy
@@ -229,40 +223,31 @@ export function Login() {
             </button>
           </form>
           {!first && (
-            <>
-              <div className="login-split">{register ? 'WELCOME BACK' : 'CDK ACTIVATION'}</div>
+            <div className="login-switch">
+              {register ? '已有账号？' : '还没有账号？'}
               {code ? (
-                <Link to="/login" className="btn full">
-                  <Key />
-                  返回登录
-                </Link>
+                <Link to="/login">返回登录</Link>
               ) : (
                 <button
                   type="button"
                   disabled={busy}
-                  className="btn full"
                   onClick={() => {
                     setRegister(!register)
                     setError('')
                     setVisible(false)
                   }}
                 >
-                  <Key />
-                  {register ? '已有账号？返回登录' : '有 CDK？使用 CDK 注册'}
+                  {register ? '返回登录' : '使用 CDK 注册'}
                 </button>
               )}
-            </>
+            </div>
           )}
-          <div className="note">
-            <Info />
-            独立部署的 RouterAPI 服务。请核对当前域名，不要使用第三方站点的密码。
-          </div>
-          <small className="login-foot">
-            <ShieldCheck />
-            {location.host}
-          </small>
-        </div>
+        </section>
       </div>
+      <small className="login-foot">
+        <ShieldCheck />
+        请核对当前域名，避免使用其他站点的密码。
+      </small>
     </main>
   )
 }

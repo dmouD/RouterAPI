@@ -6,7 +6,7 @@ import {
   Info,
   KeyRound,
   MessagesSquare,
-  LayoutGrid,
+  Network,
   Plus,
   Search,
   Trash2,
@@ -24,7 +24,6 @@ import { AccountRoute } from '../components/AccountRoute'
 import { describeOutlet } from '../lib/outlet'
 import { useWorkspace } from '../components/Workspace'
 import {
-  Choices,
   Confirm,
   Empty,
   Modal,
@@ -377,11 +376,11 @@ export function Accounts() {
         icon={Users}
         eyebrow="PRIVATE ACCOUNT POOL"
         title="我的号池"
-        description={`管理个人 ChatGPT 连接与上游账号。API 账号已用 ${w.accounts.length} / ${w.user.limit} 个名额。`}
+        description={`管理 ChatGPT 和 API Key。API 名额已用 ${w.accounts.length}/${w.user.limit}。`}
       >
-        <div className="row wrap" data-tour="add">
+        <div className="row wrap account-create" data-tour="add">
           <button disabled={!ready} className="btn" onClick={() => setAdding({ mode: 'auto' })}>
-            <Zap className="accent" />
+            <Zap />
             一键自动上号
           </button>
           <button disabled={!ready} className="btn" onClick={() => setAdding({ mode: 'manual' })}>
@@ -402,29 +401,63 @@ export function Accounts() {
           账号名额已满，可通过 <Link to="/invite">邀请注册</Link> 获取更多名额。
         </div>
       )}
-      {!healthy && (
+      {!healthy && (total > 0 || issue) && (
         <div className="warning account-warning">
           <strong>尚无可用的专属网络出口</strong>请先前往 <Link to="/proxy">我的 ISP</Link>{' '}
           完成代理检测与保存，再绑定账号。
         </div>
       )}
-      {personal?.local && <PoolSummary profiles={profiles} />}
-      <div className="account-filters" data-tour="filters">
-        <div className="row wrap">
-          <div className="account-search">
-            <Search />
-            <input
-              type="search"
-              aria-label="搜索账号"
-              placeholder="搜索账号名称或邮箱…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+      {personal?.local && (
+        <PoolSummary
+          profiles={profiles}
+          remote={personal.remote}
+          policy={personal.poolPolicy ?? w.user.planPolicy}
+        />
+      )}
+      <div className="panel account-table">
+        <div className="account-filters" data-tour="filters">
+          <div className="account-controls">
+            <div className="account-search">
+              <Search />
+              <input
+                type="search"
+                aria-label="搜索账号"
+                placeholder="搜索账号名称或邮箱"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <select
+              aria-label="账号套餐"
+              value={tier}
+              onChange={(e) => setTier(tiers[e.currentTarget.selectedIndex])}
+            >
+              {tiers.map((item) => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+            <select value={line} aria-label="筛选 ISP" onChange={(e) => setLine(e.target.value)}>
+              <option value="">全部 ISP</option>
+              {w.lines.map((l) => (
+                <option value={l.id} key={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+            <div className="row muted account-count">
+              {loading ? (
+                <span className="loading-label">正在读取…</span>
+              ) : (
+                <span>
+                  {list.length + personalList.length} / {total} 个账号
+                </span>
+              )}
+              <Refresh />
+            </div>
           </div>
-          <div className="choices statuses" role="group" aria-label="账号状态">
+          <div className="statuses" role="group" aria-label="账号状态">
             {statuses.map((item, i) => (
               <button key={item} aria-pressed={status === item} onClick={() => setStatus(item)}>
-                {i === 0 ? <LayoutGrid /> : <i />}
                 {item}
                 <b>
                   {loading
@@ -437,283 +470,300 @@ export function Accounts() {
               </button>
             ))}
           </div>
-          <div className="row muted account-count">
-            {loading ? (
-              <span className="loading-label">正在读取…</span>
-            ) : (
-              <span>
-                {list.length + personalList.length} / {total} 个账号
-              </span>
-            )}
-            <Refresh />
-          </div>
         </div>
-        <div className="row wrap">
-          <Choices label="账号套餐" items={tiers} value={tier} change={setTier} />
-          <select value={line} aria-label="筛选 ISP" onChange={(e) => setLine(e.target.value)}>
-            <option value="">全部 ISP</option>
-            {w.lines.map((l) => (
-              <option value={l.id} key={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <section className="panel account-list" data-tour="list">
-        {loading && !list.length ? (
-          <LoadingBlock label="正在读取个人连接…" />
-        ) : issue && !total ? (
-          <LoadError issue={'未能读取个人连接。' + issue} retry={retry} />
-        ) : !total ? (
-          <Empty
-            title="你的私人池，等待第一个账号"
-            icon={Users}
-            action={
-              <button className="btn primary" onClick={() => setConnecting({})}>
-                连接 ChatGPT 账号 <ArrowRight />
-              </button>
-            }
-          >
-            确认 ISP 出口并完成 ChatGPT 主授权后，可在本机对话。
-            <br />
-            通过模型质检后，可加入本机套餐号池并创建专用密钥。
-          </Empty>
-        ) : !list.length && !personalList.length ? (
-          <Empty
-            title="没有符合条件的账号"
-            icon={Search}
-            action={
-              <button className="btn" onClick={reset}>
-                清空筛选
-              </button>
-            }
-          />
-        ) : (
-          <>
-            {personalList.map((p) => {
-              const outlet = planOutlet(p, w.lines)
-              const check = p.checks?.[0]
-              return (
-                <div className="resource-row plan-account" key={p.id}>
-                  <div className="plan-account-info">
-                    <div className="row wrap">
-                      <b>{p.email || p.label}</b>
-                      <span className="badge">ChatGPT</span>
-                      <span className={'badge' + (p.status === 'ready' ? ' green' : '')}>
-                        {p.status === 'ready'
-                          ? '主授权已连接'
-                          : p.status === 'signed_out'
-                            ? '主授权已退出'
-                            : '仅身份'}
-                      </span>
-                      <span className={'badge' + (p.management?.nextAt ? ' green' : '')}>
-                        OS OAuth{' '}
-                        {p.management ? (p.management.nextAt ? '已连接' : '需重连') : '待授权'}
-                      </span>
-                      {p.pool && (
-                        <span className={'badge' + (p.pool.paused || outlet.issue ? '' : ' green')}>
-                          {p.pool.paused ? '调度暂停' : '已加入套餐号池'}
+        <section className="account-list" aria-label="账号列表" data-tour="list">
+          {loading && !list.length ? (
+            <LoadingBlock label="正在读取个人连接…" />
+          ) : issue && !total ? (
+            <LoadError issue={'未能读取个人连接。' + issue} retry={retry} />
+          ) : !total ? (
+            <div className="resource-start">
+              <Empty
+                title="你的私人池，等待第一个账号"
+                icon={Users}
+                action={
+                  <div className="row wrap">
+                    {!healthy && (
+                      <Link to="/proxy" className="btn primary">
+                        <Network /> 前往我的 ISP
+                      </Link>
+                    )}
+                    <button
+                      className={healthy ? 'btn primary' : 'btn'}
+                      onClick={() => setConnecting({})}
+                    >
+                      连接 ChatGPT 账号 <ArrowRight />
+                    </button>
+                  </div>
+                }
+              >
+                {healthy
+                  ? '连接本机 ChatGPT 账号，或添加上游 API Key 并完成模型质检。'
+                  : '请先在「我的 ISP」检测并保存一条可用线路，再连接账号。'}
+              </Empty>
+            </div>
+          ) : !list.length && !personalList.length ? (
+            <Empty
+              title="没有符合条件的账号"
+              icon={Search}
+              action={
+                <button className="btn" onClick={reset}>
+                  清空筛选
+                </button>
+              }
+            />
+          ) : (
+            <>
+              {personalList.map((p) => {
+                const outlet = planOutlet(p, w.lines, !!personal?.remote)
+                const check = p.checks?.[0]
+                return (
+                  <div className="resource-row plan-account" key={p.id}>
+                    <div className="plan-account-info account-summary">
+                      <div className="row wrap account-identity">
+                        <span className="symbol">
+                          <MessagesSquare />
                         </span>
+                        <b>{p.email || p.label}</b>
+                        <span className="badge">ChatGPT</span>
+                        <span className={'badge' + (p.status === 'ready' ? ' green' : '')}>
+                          {p.status === 'ready'
+                            ? '主授权已连接'
+                            : p.status === 'signed_out'
+                              ? '主授权已退出'
+                              : '仅身份'}
+                        </span>
+                        <span className={'badge' + (p.management?.nextAt ? ' green' : '')}>
+                          OS OAuth{' '}
+                          {p.management ? (p.management.nextAt ? '已连接' : '需重连') : '待授权'}
+                        </span>
+                        {p.pool && (
+                          <span
+                            className={'badge' + (p.pool.paused || outlet.issue ? '' : ' green')}
+                          >
+                            {p.pool.paused ? '调度暂停' : '已加入套餐号池'}
+                          </span>
+                        )}
+                      </div>
+                      <small>
+                        {p.label} · {p.backupLineId ? '当前出口 · ' : ''}
+                        {outlet.label} ·{' '}
+                        {p.pool
+                          ? '套餐 API · ' +
+                            (p.checks?.filter((c) => c.status === 200).length ?? 0) +
+                            ' 个模型'
+                          : '未加入套餐号池'}
+                      </small>
+                      {outlet.summary && <small>{outlet.summary}</small>}
+                      {p.management && <QuotaSummary value={p.management} />}
+                      {p.status === 'ready' && (
+                        <small>
+                          {check ? (
+                            <>
+                              {check.model} · {checkLabel(check)} ·{' '}
+                              {formatCheckTime(check.checkedAt)} · {check.duration} ms
+                              {p.checks &&
+                                p.checks.length > 1 &&
+                                ' · 共 ' + p.checks.length + ' 个模型'}
+                            </>
+                          ) : (
+                            '尚未质检 · 确认后才会消耗套餐额度'
+                          )}
+                        </small>
+                      )}
+                      {(outlet.issue || outlet.notice) && (
+                        <small className="warning">{outlet.issue || outlet.notice}</small>
                       )}
                     </div>
-                    <small>
-                      {p.label} · {p.backupLineId ? '当前出口 · ' : ''}
-                      {outlet.label} ·{' '}
-                      {p.pool
-                        ? '套餐 API · ' +
-                          (p.checks?.filter((c) => c.status === 200).length ?? 0) +
-                          ' 个模型'
-                        : '未加入套餐号池'}
-                    </small>
-                    {outlet.summary && <small>{outlet.summary}</small>}
-                    {p.management && <QuotaSummary value={p.management} />}
-                    {p.status === 'ready' && (
-                      <small>
-                        {check ? (
-                          <>
-                            {check.model} · {checkLabel(check)} · {formatCheckTime(check.checkedAt)}{' '}
-                            · {check.duration} ms
-                            {p.checks &&
-                              p.checks.length > 1 &&
-                              ' · 共 ' + p.checks.length + ' 个模型'}
-                          </>
-                        ) : (
-                          '尚未质检 · 确认后才会消耗套餐额度'
-                        )}
-                      </small>
-                    )}
-                    {(outlet.issue || outlet.notice) && (
-                      <small className="warning">{outlet.issue || outlet.notice}</small>
-                    )}
-                  </div>
-                  <div className="row wrap plan-account-actions">
-                    <button className="btn small" disabled={switching} onClick={() => void chat(p)}>
-                      {p.status === 'ready' ? '打开对话' : '管理连接'} <ArrowRight />
-                    </button>
-                    {p.status === 'ready' && (
-                      <button
-                        className="btn small"
-                        disabled={switching || !!outlet.issue}
-                        onClick={() => setQualityId(p.id)}
-                      >
-                        模型质检
-                      </button>
-                    )}
-                    {p.status !== 'signed_out' && (
-                      <button className="btn small" onClick={() => setManagementId(p.id)}>
-                        {p.management ? '管理额度' : '管理授权'}
-                      </button>
-                    )}
-                    {p.status === 'ready' && (!p.pool || !!p.pool.paused) && (
-                      <button
-                        className="btn small primary"
-                        disabled={!!outlet.issue || !p.checks?.some((c) => c.status === 200)}
-                        onClick={() => setChangePool({ id: p.id, join: true })}
-                      >
-                        {p.pool ? '恢复调度' : '加入套餐号池'}
-                      </button>
-                    )}
-                    {p.pool && (
-                      <button
-                        className="btn small"
-                        onClick={() => setChangePool({ id: p.id, join: false })}
-                      >
-                        移出套餐号池
-                      </button>
-                    )}
-                    {p.lineId && (
-                      <button className="btn small" onClick={() => setRouteId(p.id)}>
-                        线路管理
-                      </button>
-                    )}
-                    <button className="btn small" onClick={() => setConnecting({ profile: p })}>
-                      重新授权
-                    </button>
-                  </div>
-                </div>
-              )
-            })}
-            {list.map((a) => {
-              const outlet = describeOutlet(a, w.lines)
-              return (
-                <div className="resource-row" key={a.id}>
-                  <div>
-                    <div className="row wrap">
-                      <b>{a.name}</b>
-                      <span className="badge">{a.plan}</span>
-                      <span className={'badge ' + (a.status === '正常' ? 'green' : '')}>
-                        {a.status}
-                      </span>
-                    </div>
-                    <small>
-                      当前出口 · {outlet.active} · {a.models.length} 个模型 · {a.probeModel} 质检于{' '}
-                      {new Date(a.checkedAt).toLocaleString('zh-CN')}
-                    </small>
-                    {(a.backupLineId || outlet.issue) && <small>{outlet.summary}</small>}
-                    <Expiry date={a.expires} />
-                    {a.reason && <small>{a.reason}</small>}
-                    {(outlet.issue || outlet.notice) && (
-                      <small className="warning">{outlet.issue || outlet.notice}</small>
-                    )}
-                    {a.cooldown > Date.now() && (
-                      <small>暂时冷却至 {new Date(a.cooldown).toLocaleTimeString('zh-CN')}</small>
-                    )}
-                  </div>
-                  <div className="row wrap">
-                    <Link className="btn small" to="/keys">
-                      API 密钥
-                      <ArrowRight />
-                    </Link>
-                    <button className="btn small" onClick={() => setDetail(a.id)}>
-                      详情与限额
-                    </button>
-                    <button
-                      className="btn small"
-                      disabled={!!testing}
-                      onClick={() => setRouteId(a.id)}
-                    >
-                      线路管理
-                    </button>
-                    <button
-                      className="btn small"
-                      disabled={!!testing || a.cooldown > Date.now() || !!outlet.issue}
-                      onClick={() =>
-                        setPending({
-                          title: '重新质检',
-                          description: `将通过「${a.name}」调用一次 ${a.probeModel}，可能计费。成功后将恢复调度，失败时暂时退出调度。`,
-                          confirm: '确认质检',
-                          action: () => void verify(a),
-                        })
-                      }
-                    >
-                      {testing === a.id ? '质检中…' : '重新质检'}
-                    </button>
-                    <button
-                      className="btn small"
-                      disabled={!healthy || !!testing}
-                      onClick={() => {
-                        setReplace(a)
-                        setAdding({ mode: 'manual' })
-                      }}
-                    >
-                      重新授权
-                    </button>
-                    {a.status === '正常' || (a.status === '待处理' && a.cooldown > Date.now()) ? (
-                      <button
-                        className="btn small"
-                        onClick={() =>
-                          setPending({
-                            title: '暂停账号',
-                            description: `暂停「${a.name}」后，该账号将暂时退出模型调度。`,
-                            confirm: '暂停',
-                            action: () => change(a, '已暂停'),
-                          })
-                        }
-                      >
-                        暂停
-                      </button>
-                    ) : (
-                      a.status === '已暂停' && (
-                        <button className="btn small" onClick={() => change(a, '正常')}>
-                          恢复
+                    <div className="account-actions plan-account-actions">
+                      <div className="row wrap">
+                        <button
+                          className="btn small resource-open"
+                          disabled={switching}
+                          onClick={() => void chat(p)}
+                        >
+                          {p.status === 'ready' ? '打开对话' : '管理连接'} <ArrowRight />
                         </button>
-                      )
-                    )}
-                    <button
-                      className="icon-button"
-                      aria-label={'移除账号 ' + a.name}
-                      onClick={() =>
-                        setPending({
-                          title: '移除账号',
-                          description: `「${a.name}」将从号池永久移除，其绑定的 ISP 会保留。`,
-                          confirm: '移除',
-                          action: () => void perform('accounts/delete', { id: a.id }, '已移除账号'),
-                        })
-                      }
-                    >
-                      <Trash2 />
-                    </button>
+                        {p.status === 'ready' && (
+                          <button
+                            className="btn small"
+                            disabled={switching || !!outlet.issue}
+                            onClick={() => setQualityId(p.id)}
+                          >
+                            模型质检
+                          </button>
+                        )}
+                        {p.status !== 'signed_out' && (
+                          <button className="btn small" onClick={() => setManagementId(p.id)}>
+                            {p.management ? '管理额度' : '管理授权'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="row wrap account-more">
+                        {p.status === 'ready' && (!p.pool || !!p.pool.paused) && (
+                          <button
+                            className="btn small primary"
+                            disabled={!!outlet.issue || !p.checks?.some((c) => c.status === 200)}
+                            onClick={() => setChangePool({ id: p.id, join: true })}
+                          >
+                            {p.pool ? '恢复调度' : '加入套餐号池'}
+                          </button>
+                        )}
+                        {p.pool && (
+                          <button
+                            className="btn small"
+                            onClick={() => setChangePool({ id: p.id, join: false })}
+                          >
+                            移出套餐号池
+                          </button>
+                        )}
+                        {p.lineId && (
+                          <button className="btn small" onClick={() => setRouteId(p.id)}>
+                            线路管理
+                          </button>
+                        )}
+                        <button className="btn small" onClick={() => setConnecting({ profile: p })}>
+                          重新授权
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )
-            })}
-          </>
-        )}
-      </section>
+                )
+              })}
+              {list.map((a) => {
+                const outlet = describeOutlet(a, w.lines)
+                return (
+                  <div className="resource-row" key={a.id}>
+                    <div className="account-summary">
+                      <div className="row wrap account-identity">
+                        <span className="symbol">
+                          <KeyRound />
+                        </span>
+                        <b>{a.name}</b>
+                        <span className="badge">{a.plan}</span>
+                        <span className={'badge ' + (a.status === '正常' ? 'green' : '')}>
+                          {a.status}
+                        </span>
+                      </div>
+                      <small>当前出口 · {outlet.active}</small>
+                      <small>
+                        {a.models.length} 个模型 · {a.probeModel} 质检于{' '}
+                        {new Date(a.checkedAt).toLocaleString('zh-CN')}
+                      </small>
+                      {(a.backupLineId || outlet.issue) && <small>{outlet.summary}</small>}
+                      <Expiry date={a.expires} />
+                      {a.reason && <small>{a.reason}</small>}
+                      {(outlet.issue || outlet.notice) && (
+                        <small className="warning">{outlet.issue || outlet.notice}</small>
+                      )}
+                      {a.cooldown > Date.now() && (
+                        <small>暂时冷却至 {new Date(a.cooldown).toLocaleTimeString('zh-CN')}</small>
+                      )}
+                    </div>
+                    <div className="account-actions">
+                      <div className="row wrap">
+                        <Link className="btn small resource-open" to="/keys">
+                          API 密钥
+                          <ArrowRight />
+                        </Link>
+                        <button className="btn small" onClick={() => setDetail(a.id)}>
+                          详情与限额
+                        </button>
+                        <button
+                          className="btn small"
+                          disabled={!!testing}
+                          onClick={() => setRouteId(a.id)}
+                        >
+                          线路管理
+                        </button>
+                      </div>
+                      <div className="row wrap account-more">
+                        <button
+                          className="btn small"
+                          disabled={!!testing || a.cooldown > Date.now() || !!outlet.issue}
+                          onClick={() =>
+                            setPending({
+                              title: '重新质检',
+                              description: `将通过「${a.name}」调用一次 ${a.probeModel}，可能计费。成功后将恢复调度，失败时暂时退出调度。`,
+                              confirm: '确认质检',
+                              action: () => void verify(a),
+                            })
+                          }
+                        >
+                          {testing === a.id ? '质检中…' : '重新质检'}
+                        </button>
+                        <button
+                          className="btn small"
+                          disabled={!healthy || !!testing}
+                          onClick={() => {
+                            setReplace(a)
+                            setAdding({ mode: 'manual' })
+                          }}
+                        >
+                          重新授权
+                        </button>
+                        {a.status === '正常' ||
+                        (a.status === '待处理' && a.cooldown > Date.now()) ? (
+                          <button
+                            className="btn small"
+                            onClick={() =>
+                              setPending({
+                                title: '暂停账号',
+                                description: `暂停「${a.name}」后，该账号将暂时退出模型调度。`,
+                                confirm: '暂停',
+                                action: () => change(a, '已暂停'),
+                              })
+                            }
+                          >
+                            暂停
+                          </button>
+                        ) : (
+                          a.status === '已暂停' && (
+                            <button className="btn small" onClick={() => change(a, '正常')}>
+                              恢复
+                            </button>
+                          )
+                        )}
+                        <button
+                          className="icon-button"
+                          aria-label={'移除账号 ' + a.name}
+                          onClick={() =>
+                            setPending({
+                              title: '移除账号',
+                              description: `「${a.name}」将从号池永久移除，其绑定的 ISP 会保留。`,
+                              confirm: '移除',
+                              action: () =>
+                                void perform('accounts/delete', { id: a.id }, '已移除账号'),
+                            })
+                          }
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </>
+          )}
+        </section>
+      </div>
       <div className="row between wrap pool-info">
         <p className="muted row">
           <Info />
-          套餐号池仅限本机专用密钥调用，与 API Key 账号独立调度。
+          {personal?.remote
+            ? '套餐号池使用专用套餐密钥调用（远程模式已开启），与 API Key 账号独立调度。'
+            : '套餐号池仅限本机专用密钥调用，与 API Key 账号独立调度。'}
         </p>
         <Link className="text-link" to="/chatgpt">
           <MessagesSquare />
-          本机对话 <ArrowRight />
+          {personal?.remote ? '网页对话' : '本机对话'} <ArrowRight />
         </Link>
       </div>
       {connecting && (
         <ConnectChatGPT
           local={personal?.local}
+          remote={personal?.remote}
           profile={connecting.profile}
           addApiKey={
             ready && !connecting.profile
@@ -737,6 +787,7 @@ export function Accounts() {
             id={management.id}
             email={management.email}
             current={management.management}
+            remote={personal?.remote}
             close={() => setManagementId('')}
           />
         </Modal>
@@ -745,6 +796,7 @@ export function Accounts() {
         <PoolChange
           profile={poolProfile}
           join={changePool.join}
+          remote={personal?.remote}
           close={() => setChangePool(undefined)}
         />
       )}

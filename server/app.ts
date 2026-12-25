@@ -8,7 +8,7 @@ import { getSid, Auth } from './auth.ts'
 import { due, testAction } from './benchmark.ts'
 import { type Config, Problem, requireThat, hour } from './config.ts'
 import { Gateway } from './gateway.ts'
-import { json, readJson, validateHost, personalAccess } from './http.ts'
+import { json, readJson, validateHost, planAccess, secureCookie } from './http.ts'
 import { publicState } from './repository.ts'
 import { Resources } from './resources.ts'
 import { setRoute } from './routes.ts'
@@ -46,7 +46,7 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
     return Promise.all([
       jobs,
       health,
-      config.origin
+      config.origin && !config.allowRemotePlan
         ? undefined
         : chatgpt.management
             .tick()
@@ -82,14 +82,15 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
     res.setHeader('X-Content-Type-Options', 'nosniff')
     try {
       const api = path.startsWith('/api/')
-      const secure = validateHost(config, req, api)
+      const external = validateHost(config, req, api)
+      const secure = secureCookie(config, external)
       if (!api) {
         await gateway.handle(req, res, path)
         return
       }
       const user = auth.current(req)
       if (path.startsWith('/api/chatgpt/')) {
-        return await chatgpt.handle(user?.id, path, req, res, secure)
+        return await chatgpt.handle(user?.id, path, req, res, external)
       }
       if (req.method === 'GET' && path === '/api/session') {
         const params = new URL(req.url ?? path, 'http://localhost').searchParams
@@ -112,7 +113,7 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
       requireThat(req.method === 'POST', 405, '请使用 POST')
       const input = await readJson(req)
       if (['/api/login', '/api/register'].includes(path)) {
-        return json(res, await auth.signIn(path, input, req, res, secure))
+        return json(res, await auth.signIn(path, input, req, res, external, secure))
       }
       requireThat(user, 401, '登录已过期，请重新登录')
       const owner = user.id
@@ -143,7 +144,7 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
       if (path.startsWith('/api/accounts/'))
         return json(res, await resources.account(owner, path, input))
       if (path.startsWith('/api/keys/'))
-        return json(res, resources.keys(owner, path, input, personalAccess(config, req)))
+        return json(res, resources.keys(owner, path, input, planAccess(config, req)))
       if (path.startsWith('/api/tests/')) {
         if (path !== '/api/tests/stop') auth.limiter.allow('tests:' + owner, 12)
         return json(res, await testAction(gateway, owner, path, input))

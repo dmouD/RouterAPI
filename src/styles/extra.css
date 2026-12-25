@@ -1,7 +1,7 @@
 .invitation {
-  padding: 28px;
-  border-color: var(--edge);
-  background: linear-gradient(120deg, var(--tint), var(--panel));
+  padding: var(--gap);
+  border-color: var(--blue-edge);
+  background: linear-gradient(120deg, var(--panel), var(--blue-bg));
 }
 .invite-content {
   display: flex;
@@ -33,7 +33,7 @@
   margin-top: 12px;
 }
 .user-summary {
-  padding: 24px 28px;
+  padding: var(--gap);
   gap: 18px;
 }
 .user-summary .symbol {
@@ -50,7 +50,7 @@
   margin-left: auto;
 }
 .settings-card {
-  padding: 26px;
+  padding: var(--gap);
 }
 .settings-card.stack {
   gap: 20px;
@@ -61,15 +61,53 @@
 .settings-card.stack-sm h2 {
   margin-top: 8px;
 }
-.changelog h1 {
-  font-size: 30px;
+.plan-policy-group {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 10px;
 }
-.changelog > p {
-  font-size: 16px;
+.plan-policy-group legend {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 10px;
+}
+.plan-policy-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+  cursor: pointer;
+}
+.plan-policy-option.active {
+  border-color: var(--green);
+  background: var(--tint);
+}
+.plan-policy-option input[type='radio'] {
+  flex: none;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+.plan-policy-option strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.plan-policy-option small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
   color: var(--muted);
 }
 .release-search {
-  width: min(380px, 100%);
+  width: min(326px, 100%);
   position: relative;
 }
 .release-search svg {
@@ -84,31 +122,17 @@
   min-height: 44px;
 }
 .changelog > .choices {
-  border-radius: 0;
-  background: none;
-  display: flex;
-  gap: 8px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  padding: 16px 0;
-  margin-bottom: 22px;
-}
-.changelog > .choices button {
-  font-size: 14px;
-  border: 1px solid transparent;
-  line-height: 1.35;
-}
-.changelog > .choices button[aria-pressed='true'] {
-  border-color: var(--line);
+  margin-bottom: var(--gap);
 }
 .release {
-  border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
   background: var(--panel);
 }
 .release-main {
-  padding: 24px 28px;
+  padding: var(--gap);
 }
 .release-main .between {
   align-items: start;
@@ -117,16 +141,15 @@
   flex: none;
 }
 .release h2 {
-  font-size: 26px;
+  font-size: 19px;
   line-height: 1.4;
 }
 .release .badge {
   margin-top: 10px;
 }
 .release-meta {
-  margin-block: 12px 20px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--line);
+  margin-block: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 .release-meta img {
@@ -135,16 +158,16 @@
 .release-main p,
 .release-main ul {
   line-height: 1.8;
-  font-size: 16px;
-  color: var(--fg);
+  font-size: 14px;
+  color: var(--body);
 }
 .release-main ul {
   margin-top: 16px;
 }
 .release .panel-foot {
-  background: var(--bg);
-  padding: 12px 28px;
-  justify-content: start;
+  background: color-mix(in srgb, var(--soft) 50%, var(--panel));
+  padding: 10px var(--gap);
+  justify-content: space-between;
   gap: 20px;
   color: var(--fg);
 }
@@ -152,8 +175,9 @@
   margin: 0;
 }
 .release .chip {
-  font-size: 16px;
-  padding: 4px 10px;
+  font-size: 14px;
+  padding: 4px 8px;
+  min-height: 30px;
 }
 @media (max-width: 760px) {
   .invite-content {
@@ -166,7 +190,7 @@
     padding: 18px;
   }
   .release h2 {
-    font-size: 20px;
+    font-size: 17px;
   }
   .release-main .between {
     flex-wrap: wrap;

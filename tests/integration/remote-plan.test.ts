@@ -1,0 +1,436 @@
+import { once } from 'node:events'
+import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { client } from './client'
+import { fixture } from './fixture'
+import { simulatedCallback } from './plan-fixture'
+
+let app: Awaited<ReturnType<typeof fixture>>
+const model = 'test-model'
+
+function rawRequest(
+  base: string,
+  path: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
+) {
+  const target = new URL(path, base)
+  return new Promise<{ status: number; headers: IncomingHttpHeaders; text: string }>(
+    (resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname + target.search,
+          method: options.method ?? 'GET',
+          headers: options.headers,
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              text: Buffer.concat(chunks).toString('utf8'),
+            }),
+          )
+        },
+      )
+      req.on('error', reject)
+      if (options.body) req.write(options.body)
+      req.end()
+    },
+  )
+}
+
+function remoteClient(base: string, origin: string, extraHeaders: Record<string, string> = {}) {
+  const host = new URL(origin).host
+  let cookie = ''
+  let lastSetCookie = ''
+  async function call(path: string, body?: unknown, status = 200) {
+    const res = await rawRequest(base, path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Host: host,
+        Origin: origin,
+        Cookie: cookie,
+        'X-RouterApi': '1',
+        'Content-Type': 'application/json',
+        ...extraHeaders,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const set = res.headers['set-cookie']?.[0]
+    if (set) {
+      lastSetCookie = set
+      cookie = set.split(';')[0]
+    }
+    const result = JSON.parse(res.text)
+    expect(res.status, path + ' ' + result.error?.message).toBe(status)
+    return result
+  }
+  return {
+    call,
+    cookie: () => cookie,
+    lastSetCookie: () => lastSetCookie,
+    state: async () => (await call('/api/session')).workspace!,
+  }
+}
+
+async function addLine(who: ReturnType<typeof remoteClient>, name = 'isp-remote') {
+  const checked = await who.call('/api/lines/check', {
+    host: '127.0.0.1',
+    port: app.proxyPort,
+    username: 'test-user',
+    password: 'test-proxy',
+  })
+  const { id } = await who.call('/api/lines/create', { ticket: checked.ticket, name, note: '' })
+  return { id, exitIp: checked.exitIp as string }
+}
+
+beforeEach(async () => {
+  app = await fixture()
+})
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await app.close()
+})
+
+it('支持无域名 HTTP 接入并自动适配 Cookie Secure，首次管理员初始化仍禁止外部抢注', async () => {
+  const httpOrigin = 'http://198.51.100.10:5173'
+  app.config.origin = httpOrigin
+  app.config.allowInsecureHttp = true
+  const external = remoteClient(app.base, httpOrigin)
+  await external.call(
+    '/api/register',
+    { email: 'hijack@example.org', password: 'external-password' },
+    403,
+  )
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'admin@example.org', password: 'admin-password' })
+  await external.call('/api/login', { email: 'admin@example.org', password: 'admin-password' })
+  expect(external.lastSetCookie()).toContain('HttpOnly')
+  expect(external.lastSetCookie()).not.toContain('Secure')
+  expect((await external.state()).user.email).toBe('admin@example.org')
+
+  app.config.origin = 'https://workspace.test'
+  const httpsExternal = remoteClient(app.base, 'https://workspace.test')
+  await httpsExternal.call('/api/login', { email: 'admin@example.org', password: 'admin-password' })
+  expect(httpsExternal.lastSetCookie()).toContain('; Secure')
+})
+
+it('远程三步弹窗支持粘贴 127.0.0.1 回调完成 ISP 绑定主授权，校验来源与一次性消费且终端仍限本机', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const invite = (await local.state()).invite
+
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.9' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+  const other = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.10' })
+  await other.call('/api/register', {
+    email: 'guest@example.org',
+    password: 'guest-password',
+    invite,
+  })
+
+  expect(await owner.call('/api/chatgpt/status', {})).toMatchObject({
+    local: true,
+    remote: true,
+    poolPolicy: 'pool_pause',
+    terminalUntil: null,
+  })
+  await owner.call('/api/chatgpt/pair', { id: 'a'.repeat(32), code: '12345678' }, 403)
+  await owner.call('/api/chatgpt/unpair', {}, 403)
+  expect(
+    (
+      await rawRequest(app.base, '/api/chatgpt/terminal/open', {
+        method: 'POST',
+        headers: { Host: 'workspace.test', 'X-RouterApi': '1', 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+    ).status,
+  ).toBe(403)
+
+  const line = await addLine(owner)
+  const locked = await owner.call('/api/chatgpt/connect/lock', {
+    lineId: line.id,
+    exitIp: line.exitIp,
+    confirm: true,
+  })
+  expect(locked.manual).toBe(true)
+  const generated = await owner.call('/api/chatgpt/connect/generate', {
+    flow: locked.flow,
+    confirm: true,
+  })
+  expect(generated.manual).toBe(true)
+  expect(generated.url).toMatch(/^https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?/)
+  const authUrl = new URL(generated.url)
+  const callback = simulatedCallback(authUrl, 'success').href
+
+  // 错误域名、错误端口或错误 state 均返回 400 且保留等待状态
+  await owner.call(
+    '/api/chatgpt/connect/callback',
+    { flow: locked.flow, callbackUrl: 'https://evil.test/auth/callback?code=1&state=2' },
+    400,
+  )
+  await owner.call(
+    '/api/chatgpt/connect/callback',
+    { flow: locked.flow, callbackUrl: callback.replace('state=', 'state=wrong-') },
+    400,
+  )
+  // 跨用户提交拒绝
+  await other.call(
+    '/api/chatgpt/connect/callback',
+    { flow: locked.flow, callbackUrl: callback },
+    410,
+  )
+
+  const verified = await owner.call('/api/chatgpt/connect/callback', {
+    flow: locked.flow,
+    callbackUrl: callback,
+  })
+  expect(verified.phase).toBe('verified')
+  expect(verified.email).toBe('person@example.org')
+  // 同一流程回调不可重复提交
+  await owner.call(
+    '/api/chatgpt/connect/callback',
+    { flow: locked.flow, callbackUrl: callback },
+    409,
+  )
+
+  const saved = await owner.call('/api/chatgpt/connect/complete', {
+    flow: locked.flow,
+    confirm: true,
+  })
+  expect(saved.id).toMatch(/^[a-f0-9]{32}$/)
+  expect(app.planRoutes.length).toBeGreaterThan(0)
+  await app.restart()
+  expect((await owner.call('/api/chatgpt/status', {})).profiles[0]).toMatchObject({
+    id: saved.id,
+    lineId: line.id,
+    exitIp: line.exitIp,
+    status: 'ready',
+  })
+})
+
+it('远程 /chatgpt 快速直连与 Codex OS OAuth 管理授权支持粘贴回调与严格回环校验，并开启定时刷新', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.11' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+
+  const started = await owner.call('/api/chatgpt/start', {})
+  expect(started.manual).toBe(true)
+  expect(started.url).toMatch(/^https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?/)
+  const cancelFlow = await owner.call('/api/chatgpt/start', {})
+  await owner.call('/api/chatgpt/cancel', { flow: cancelFlow.flow })
+  await owner.call(
+    '/api/chatgpt/callback',
+    {
+      flow: cancelFlow.flow,
+      callbackUrl: simulatedCallback(new URL(cancelFlow.url), 'success').href,
+    },
+    410,
+  )
+
+  const fresh = await owner.call('/api/chatgpt/start', {})
+  const cb = simulatedCallback(new URL(fresh.url), 'success').href
+  await owner.call(
+    '/api/chatgpt/callback',
+    { flow: fresh.flow, callbackUrl: 'http://127.0.0.1:1/bad' },
+    400,
+  )
+  expect(await owner.call('/api/chatgpt/callback', { flow: fresh.flow, callbackUrl: cb })).toEqual({
+    notice: 'connected',
+  })
+  const profileId = (await owner.call('/api/chatgpt/status', {})).profiles[0].id as string
+
+  // 模拟本机 codex app-server 的回环回调监听
+  let receivedPath = ''
+  const codexServer = createServer((req, res) => {
+    receivedPath = req.url ?? ''
+    app.codex.finish(true)
+    res.writeHead(200).end('ok')
+  })
+  codexServer.listen(0, '127.0.0.1')
+  await once(codexServer, 'listening')
+  const codexAddr = codexServer.address()
+  if (!codexAddr || typeof codexAddr === 'string') throw Error('failed to bind codex mock')
+  const expectedCallback = `http://127.0.0.1:${codexAddr.port}/auth/callback`
+  app.codex.url =
+    'https://auth.openai.com/authorize?state=codex-ok&redirect_uri=' +
+    encodeURIComponent(expectedCallback)
+
+  try {
+    const mgmt = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    expect(mgmt.manual).toBe(true)
+    expect(mgmt.url).toBe(app.codex.url)
+
+    // 拒绝任何非精确匹配回环回调地址的输入（防 SSRF）
+    for (const bad of [
+      'https://evil.test/auth/callback?code=1&state=codex-ok',
+      `http://127.0.0.1:${codexAddr.port}/other?code=1&state=codex-ok`,
+      `http://127.0.0.1:${codexAddr.port === 1 ? 2 : 1}/auth/callback?code=1&state=codex-ok`,
+      expectedCallback,
+    ]) {
+      await owner.call(
+        '/api/chatgpt/management/callback',
+        { flow: mgmt.flow, callbackUrl: bad },
+        400,
+      )
+    }
+    expect(receivedPath).toBe('')
+
+    const progress = await owner.call('/api/chatgpt/management/callback', {
+      flow: mgmt.flow,
+      callbackUrl: expectedCallback + '?code=codex-code&state=codex-ok',
+    })
+    expect(receivedPath).toBe('/auth/callback?code=codex-code&state=codex-ok')
+    expect(progress.phase).toBe('verified')
+    await owner.call('/api/chatgpt/management/confirm', { flow: mgmt.flow, confirm: true })
+    expect(app.codex.reads).toBe(1)
+
+    // 远程开启时后台定时额度刷新也正常运行
+    app.codex.used = 64
+    const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+    try {
+      db.exec('UPDATE chatgpt_management SET nextAt=1')
+    } finally {
+      db.close()
+    }
+    await app.tick()
+    expect(app.codex.reads).toBe(2)
+    expect(
+      (await owner.call('/api/chatgpt/status', {})).profiles[0].management.snapshot.buckets[0]
+        .windows[0].remaining,
+    ).toBe(36)
+  } finally {
+    codexServer.close()
+  }
+})
+
+it('支持套餐号池异常策略三档切换（整池熔断、单账号隔离暂停、当次无感自动切换）并持久化', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.12' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+
+  async function joinDirect(mode: string) {
+    const started = await owner.call('/api/chatgpt/start', {})
+    const cb = simulatedCallback(new URL(started.url), mode).href
+    await owner.call('/api/chatgpt/callback', { flow: started.flow, callbackUrl: cb })
+    const status = await owner.call('/api/chatgpt/status', {})
+    const id = String(status.profiles.find((p: { active: boolean }) => p.active).id)
+    await owner.call('/api/chatgpt/check', { id, model, confirm: true })
+    await owner.call('/api/chatgpt/pool', { id, join: true, confirm: true })
+    return id
+  }
+
+  const a = await joinDirect('success')
+  const b = await joinDirect('second')
+  const key = await owner.call('/api/keys/create', {
+    name: 'remote-plan-key',
+    scope: 'chatgpt',
+    confirm: true,
+  })
+  const callPool = (input?: string, headers: Record<string, string> = {}, extra: object = {}) =>
+    rawRequest(app.base, '/v1/' + (input === undefined ? 'models' : 'responses'), {
+      method: input === undefined ? 'GET' : 'POST',
+      headers: {
+        Host: 'workspace.test',
+        'X-Forwarded-For': '203.0.113.12',
+        Authorization: 'Bearer ' + key.value,
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: input === undefined ? undefined : JSON.stringify({ model, input, ...extra }),
+    })
+
+  // 1. 默认整池熔断（pool_pause）
+  expect((await owner.state()).user.planPolicy).toBe('pool_pause')
+  expect(JSON.parse((await callPool()).text).data).toHaveLength(1)
+  expect((await callPool('limited')).status).toBe(429)
+  expect((await callPool('next-while-paused')).status).toBe(429)
+  await owner.call('/api/chatgpt/pool', { id: a, join: true, confirm: true })
+
+  // 2. 单账号隔离暂停（account_pause）：当次照实报错，后续新请求自动分给其余正常账号，且重启持久化
+  await owner.call('/api/chatgpt/pool/policy', { policy: 'account_pause' })
+  await app.restart()
+  expect((await owner.state()).user.planPolicy).toBe('account_pause')
+  const firstLimited = await callPool('limited')
+  expect(firstLimited.status).toBe(429)
+  const pausedProfile = String(firstLimited.headers['x-routerapi-profile'])
+  const healthyProfile = pausedProfile === a ? b : a
+  const nextOk = await callPool('after-single-pause')
+  expect(nextOk.status).toBe(200)
+  expect(nextOk.headers['x-routerapi-profile']).toBe(healthyProfile)
+  // 指定已暂停账号仍被拒绝
+  expect((await callPool('pin-paused', { 'x-routerapi-profile': pausedProfile })).status).toBe(429)
+  // 第二个账号也限流后，全部暂停
+  expect((await callPool('limited')).status).toBe(429)
+  expect((await callPool('all-paused')).status).toBe(429)
+  // 手动恢复两个账号
+  await owner.call('/api/chatgpt/pool', { id: a, join: true, confirm: true })
+  await owner.call('/api/chatgpt/pool', { id: b, join: true, confirm: true })
+
+  // 3. 当次无感自动切换（failover）：首个账号 429 且未输出内容时，同一次请求切到第二个账号完成
+  await owner.call('/api/chatgpt/pool/policy', { policy: 'failover' })
+  // 显式指定单账号（pin）遇 429 绝不切号
+  const pinnedLimited = await callPool('limited', { 'x-routerapi-profile': a })
+  expect(pinnedLimited.status).toBe(429)
+  expect(pinnedLimited.headers['x-routerapi-profile']).toBe(a)
+  // B 仍正常
+  const stillB = await callPool('only-b')
+  expect(stillB.status).toBe(200)
+  expect(stillB.headers['x-routerapi-profile']).toBe(b)
+
+  // 恢复 A，模拟本次请求首个命中的账号遇到 429，在未写出响应前自动无感切到另一账号完成 200
+  await owner.call('/api/chatgpt/pool', { id: a, join: true, confirm: true })
+  const beforeFailover = app.plan.inputs.length
+  app.plan.limitCount = 1
+  const switched = await callPool('failover-hello')
+  expect(switched.status).toBe(200)
+  const winner = String(switched.headers['x-routerapi-profile'])
+  const loser = winner === a ? b : a
+  expect(app.plan.inputs).toHaveLength(beforeFailover + 2)
+  const profilesAfter = (await owner.call('/api/chatgpt/status', {})).profiles as {
+    id: string
+    pool?: { paused: number }
+  }[]
+  expect(profilesAfter.find((p) => p.id === loser)?.pool?.paused).toBe(429)
+  expect(profilesAfter.find((p) => p.id === winner)?.pool?.paused).toBe(0)
+  const history = (await owner.state()).history
+  expect(history[0].status).toBe(200)
+  expect(history[1].status).toBe(429)
+
+  // 流式已输出首段后中途断流（cut）绝不重放切号
+  await owner.call('/api/chatgpt/pool', { id: loser, join: true, confirm: true })
+  const beforeCut = app.plan.inputs.length
+  const cut = await callPool('cut', {}, { stream: true })
+  expect(cut.text).toContain('未收到完成事件')
+  expect(app.plan.inputs).toHaveLength(beforeCut + 1)
+
+  // 验证旧库升级兼容：缺少 planPolicy 列时重启迁移自动回填默认 pool_pause
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.exec('ALTER TABLE users DROP COLUMN planPolicy')
+  } finally {
+    db.close()
+  }
+  await app.restart()
+  expect((await owner.state()).user.planPolicy).toBe('pool_pause')
+})

@@ -2,6 +2,32 @@
   margin-bottom: var(--gap);
   container-type: inline-size;
 }
+.isp-monitor .panel-head h2 > svg {
+  color: var(--blue);
+}
+.isp-monitor .panel-foot p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.isp-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+}
+.isp-title i {
+  flex: none;
+  margin-left: 4px;
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  color: var(--danger);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
+}
+.isp-title .healthy {
+  color: var(--green);
+}
 .isp-line {
   display: grid;
   gap: 14px;
@@ -32,7 +58,7 @@
 .isp-stats {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  background: var(--bg);
+  background: var(--soft);
   border-radius: 10px;
   padding: 14px;
   gap: 14px;
@@ -55,9 +81,18 @@
 .isp-stats dd {
   margin: 3px 0 0;
   font-weight: 650;
+  font-size: 15px;
 }
 .isp-checks {
   gap: 4px 22px;
+}
+.isp-checks span {
+  gap: 6px;
+}
+.isp-checks svg {
+  width: 14px;
+  height: 14px;
+  color: inherit;
 }
 .isp-change {
   color: var(--warn);

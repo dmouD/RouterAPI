@@ -1,19 +1,24 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Activity,
+  ArrowUpRight,
   Bell,
   ChartColumn,
   ChevronRight,
   Compass,
   Key,
+  Layers,
   LayoutGrid,
-  LockKeyhole,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
+  Search,
   Settings,
   ShieldCheck,
   SquareTerminal,
@@ -25,23 +30,31 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useWorkspace } from './Workspace'
-import { Modal } from './ui'
+import { readLocal, saveLocal } from '../lib/browser'
+import { Modal, Wordmark } from './ui'
 import { Tour } from './Tour'
-import mark from '../mark.svg'
 
-const primary: [string, string, LucideIcon][] = [
-  ['/', '工作台', LayoutGrid],
-  ['/proxy', '我的 ISP', Network],
-  ['/accounts', '我的号池', Users],
-  ['/keys', 'API 密钥', Key],
-  ['/usage', '使用记录', ChartColumn],
-  ['/iq-test', '智商测试', Activity],
-  ['/guide', '接入指南', SquareTerminal],
+type Destination = [path: string, title: string, icon: LucideIcon, keywords: string]
+
+const primary: Destination[] = [
+  ['/', '工作台', LayoutGrid, '首页 概览 dashboard'],
+  ['/proxy', '我的 ISP', Network, '网络 代理 出口 线路 proxy'],
+  ['/accounts', '我的号池', Users, '账号 授权 质检 accounts'],
+  ['/keys', 'API 密钥', Key, '秘钥 key'],
+  ['/usage', '使用记录', ChartColumn, '用量 统计 费用 usage'],
+  ['/iq-test', '智商测试', Activity, '模型 评测 benchmark'],
+  ['/guide', '接入指南', SquareTerminal, '配置 文档 guide codex'],
 ]
-const secondary: [string, string, LucideIcon, string, string?][] = [
-  ['/invite', '邀请注册', UserPlus, '分享专属链接 · 好友免码入驻', '免 CDK'],
-  ['/changelog', 'Changelog', Tag, '版本发布与更新日志'],
-  ['/tutorial', '教程视频', Play, '4 步上手与账号接入', 'HD'],
+const secondary: Destination[] = [
+  ['/invite', '邀请注册', UserPlus, '好友 invite CDK'],
+  ['/tutorial', '教程视频', Play, '入门 tutorial'],
+  ['/changelog', '更新日志', Tag, '版本 发布 Changelog'],
+]
+const destinations: Destination[] = [
+  ...primary,
+  ...secondary,
+  ['/chatgpt', 'ChatGPT 套餐', MessageSquare, '本机 对话'],
+  ['/settings', '个人设置', Settings, '账户 密码 安全 settings'],
 ]
 
 function usePagePath() {
@@ -58,13 +71,9 @@ function Sidebar({ close }: { close?: () => void }) {
   } = useWorkspace()
   return (
     <aside className="sidebar">
-      <div className="row between">
+      <div className="brand-row">
         <Link to="/" className="brand" onClick={close}>
-          <img src={mark} width="40" height="40" alt="" />
-          <span>
-            <b>RouterAPI</b>
-            <small>我的专属 AI 工作空间</small>
-          </span>
+          <Wordmark />
         </Link>
         {close && (
           <button className="icon-button" aria-label="收起导航" onClick={close}>
@@ -72,17 +81,8 @@ function Sidebar({ close }: { close?: () => void }) {
           </button>
         )}
       </div>
-      <div className="identity">
-        <span className="symbol">
-          <ShieldCheck />
-        </span>
-        <div>
-          <b>私人工作空间</b>
-          <small>专属账号 · 独立出口</small>
-        </div>
-      </div>
       <nav aria-label="工作空间导航">
-        <div className="nav-heading">工作空间导航</div>
+        <div className="nav-heading">工作空间</div>
         <div className="nav-links">
           {active >= 0 && (
             <span
@@ -94,7 +94,7 @@ function Sidebar({ close }: { close?: () => void }) {
           {primary.map(([path, title, Icon], i) => (
             <Link
               className={'nav-item' + (active === i ? ' active' : '')}
-              aria-current={active === i ? 'page' : undefined}
+              aria-current={pathname === path ? 'page' : undefined}
               key={path}
               to={path}
               onClick={close}
@@ -104,37 +104,30 @@ function Sidebar({ close }: { close?: () => void }) {
             </Link>
           ))}
         </div>
-      </nav>
-      <div className="sidebar-bottom">
-        {secondary.map(([path, title, Icon, subtitle, badge]) => (
-          <NavLink className="shortcut" to={path} key={path} onClick={close}>
-            <span className="symbol">
-              <Icon />
-            </span>
-            <span>
-              <b>
-                {title}
-                {badge && <span className="micro-badge">{badge}</span>}
-              </b>
-              <small>{subtitle}</small>
-            </span>
-            <ChevronRight />
+        <div className="nav-heading">更多资源</div>
+        {secondary.map(([path, title, Icon]) => (
+          <NavLink className="nav-item" to={path} key={path} onClick={close}>
+            <Icon />
+            {title}
           </NavLink>
         ))}
+      </nav>
+      <div className="sidebar-bottom">
         <div className="isolation">
-          <b>
-            <LockKeyhole />
-            只属于你的账号池
-          </b>
-          <p>每个工作空间独立管理账号、密钥和出口。调度仅使用你的可用账号。</p>
+          <ShieldCheck />
+          <span>
+            私人工作空间<small>账号与出口独立管理</small>
+          </span>
         </div>
         <NavLink className="profile" title="个人设置" to="/settings" onClick={close}>
-          <span className="symbol">{user.email[0].toUpperCase()}</span>
+          <span className="symbol" aria-hidden="true">
+            {user.email[0].toUpperCase()}
+          </span>
           <span>
             <b>{user.admin ? '管理员' : '个人账户'}</b>
             <small>{user.email}</small>
           </span>
-          <Settings />
+          <Settings aria-label="个人设置" role="img" />
         </NavLink>
       </div>
     </aside>
@@ -163,28 +156,113 @@ function Drawer({ close }: { close: () => void }) {
   )
 }
 
+function PageSearch({ close }: { close: () => void }) {
+  const navigate = useNavigate()
+  const [query, setQuery] = useState('')
+  const [index, setIndex] = useState(0)
+  const list = useRef<HTMLDivElement>(null)
+  const matches = destinations.filter(([path, name, , keywords]) =>
+    [name, keywords, path].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  useLayoutEffect(() => {
+    list.current?.children[index]?.scrollIntoView({ block: 'nearest' })
+  }, [index, query])
+  return (
+    <Modal title="快速跳转" className="page-search" onClose={close}>
+      <div className="search-field">
+        <Search />
+        <input
+          data-focus
+          aria-label="搜索页面"
+          placeholder="输入页面名或关键词"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="page-options"
+          aria-autocomplete="list"
+          aria-activedescendant={matches.length ? 'page-option-' + index : undefined}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setIndex(0)
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || !matches.length) return
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              navigate(matches[index][0])
+              close()
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              const step = event.key === 'ArrowDown' ? 1 : -1
+              setIndex((i) => (i + step + matches.length) % matches.length)
+            }
+          }}
+        />
+      </div>
+      <div id="page-options" role="listbox" aria-label="页面" ref={list}>
+        {matches.map(([path, name, Icon], i) => (
+          <Link
+            id={'page-option-' + i}
+            role="option"
+            aria-selected={index === i}
+            tabIndex={-1}
+            key={path}
+            to={path}
+            onClick={close}
+          >
+            <Icon />
+            {name}
+            <ArrowUpRight />
+          </Link>
+        ))}
+      </div>
+      {!matches.length && <p role="status">没有找到匹配的页面</p>}
+      <small>↑ ↓ 选择页面　Enter 打开　Esc 关闭</small>
+    </Modal>
+  )
+}
+
 export function Shell() {
   const pathname = usePagePath()
   const [drawer, setDrawer] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => readLocal('navigation') === 'collapsed')
+  const [search, setSearch] = useState(false)
   const [news, setNews] = useState(false)
   const [tour, setTour] = useState(false)
   const { dark, toggleTheme, perform, routePending } = useWorkspace()
   const themeLabel = dark ? '切换为亮色模式' : '切换为暗色模式'
-  const current =
-    [...primary, ...secondary].find(([path]) => path === pathname)?.[1] ??
-    (pathname === '/settings'
-      ? '个人设置'
-      : pathname === '/chatgpt'
-        ? 'ChatGPT 套餐'
-        : '页面不存在')
+  const current = destinations.find(([path]) => path === pathname)?.[1] ?? '页面不存在'
+
+  useEffect(() => {
+    function openSearch(event: KeyboardEvent) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k' &&
+        !event.isComposing &&
+        !document.querySelector('dialog[open]') &&
+        !(
+          event.target instanceof HTMLElement &&
+          (event.target.isContentEditable || event.target.matches('input, textarea, select'))
+        )
+      ) {
+        event.preventDefault()
+        setSearch(true)
+      }
+    }
+    window.addEventListener('keydown', openSearch)
+    return () => window.removeEventListener('keydown', openSearch)
+  }, [])
   useLayoutEffect(() => {
     window.scrollTo(0, 0)
     setDrawer(false)
+    setSearch(false)
     setNews(false)
     document.title = current + ' · RouterAPI'
   }, [pathname, current])
   return (
-    <div className="workspace">
+    <div className={collapsed ? 'workspace collapsed' : 'workspace'}>
       <a href="#content" className="skip">
         跳转到主要内容
       </a>
@@ -200,11 +278,33 @@ export function Shell() {
             >
               <Menu />
             </button>
+            <button
+              className="icon-button collapse-button"
+              aria-label={collapsed ? '显示侧栏' : '隐藏侧栏'}
+              aria-expanded={!collapsed}
+              title={collapsed ? '显示侧栏' : '隐藏侧栏'}
+              onClick={() => {
+                saveLocal('navigation', collapsed ? 'expanded' : 'collapsed')
+                setCollapsed(!collapsed)
+              }}
+            >
+              {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+            </button>
             <Link to="/">工作空间</Link>
             <ChevronRight />
             <b key={current}>{current}</b>
           </div>
           <div className="top-actions">
+            <button
+              className="jump-button"
+              aria-label="快速跳转"
+              aria-keyshortcuts="Control+k Meta+k"
+              onClick={() => setSearch(true)}
+            >
+              <Search />
+              <span>快速跳转</span>
+              <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+            </button>
             <button
               className="tour-button"
               aria-label="打开配置引导"
@@ -214,10 +314,7 @@ export function Shell() {
               <Compass />
               <span>操作引导</span>
             </button>
-            <span className="pool-badge">
-              <ShieldCheck />
-              独立账号池
-            </span>
+            <span className="action-divider" />
             <button
               className="icon-button"
               aria-label="系统公告"
@@ -249,10 +346,14 @@ export function Shell() {
           <Outlet />
         </main>
         <footer className="workspace-footer">
-          <strong>PRIVATE POOL</strong>
-          <span>RouterAPI · 自托管工作空间</span>
+          <span className="row">
+            <Layers />
+            RouterAPI
+          </span>
+          <span>自托管工作空间</span>
         </footer>
       </div>
+      {search && <PageSearch close={() => setSearch(false)} />}
       {news && (
         <Modal title="系统公告" onClose={() => setNews(false)}>
           <div className="stack">

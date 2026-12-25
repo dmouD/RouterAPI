@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  Activity,
   ChartColumn,
   CircleDollarSign,
   Clock3,
@@ -7,6 +8,9 @@ import {
   Box,
   Inbox,
   LayoutGrid,
+  Download,
+  ListFilter,
+  RotateCcw,
 } from 'lucide-react'
 import { ManageUsage } from '../components/PlanChat'
 import { useWorkspace } from '../components/Workspace'
@@ -27,46 +31,132 @@ import { isPlanTask, type Usage as Record } from '../lib/workspace'
 import { download } from '../lib/browser'
 import '../styles/usage.css'
 
+function Trend({ history }: { history: Record[] }) {
+  const [granularity, setGranularity] = useState('按小时')
+  const buckets = new Map<
+    number,
+    { input: number; output: number; cached: number; count: number }
+  >()
+  for (const h of history) {
+    const date = new Date(h.time)
+    const key = granularity === '按小时' ? date.setMinutes(0, 0, 0) : date.setHours(0, 0, 0, 0)
+    const bucket = buckets.get(key) ?? { input: 0, output: 0, cached: 0, count: 0 }
+    bucket.input += h.input
+    bucket.output += h.output
+    bucket.cached += h.cached
+    bucket.count++
+    buckets.set(key, bucket)
+  }
+  const slots = Array.from(buckets).sort(([a], [b]) => b - a)
+  const max = slots.reduce((peak, [, item]) => Math.max(peak, item.input + item.output), 1)
+  const formatter = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: granularity === '按小时' ? '2-digit' : undefined,
+    minute: granularity === '按小时' ? '2-digit' : undefined,
+    hour12: false,
+  })
+  return (
+    <section className="panel plot usage-trend">
+      <div className="row between wrap">
+        <div className="row wrap">
+          <h2 className="row">
+            <Activity />
+            Token 使用趋势
+          </h2>
+          <small>仅显示有请求的时段，最新在前</small>
+        </div>
+        <label className="row">
+          粒度
+          <select value={granularity} onChange={(e) => setGranularity(e.target.value)}>
+            <option>按小时</option>
+            <option>按天</option>
+          </select>
+        </label>
+      </div>
+      {!slots.length ? (
+        <p>暂无数据</p>
+      ) : (
+        <div className="bars" role="region" tabIndex={0} aria-label="各时段的 Token 用量">
+          {slots.map(([time, item]) => {
+            const total = item.input + item.output
+            return (
+              <div className="usage-period" key={time}>
+                <div className="usage-date">
+                  <b>{formatter.format(time)}</b>
+                  <small>{item.count.toLocaleString()} 次请求</small>
+                </div>
+                <div className="usage-split">
+                  <div className="row wrap">
+                    <span>输入 {item.input.toLocaleString()}</span>
+                    <span>输出 {item.output.toLocaleString()}</span>
+                    <small>含缓存输入 {item.cached.toLocaleString()}</small>
+                  </div>
+                  <div className="track" aria-hidden="true">
+                    <div style={{ transform: 'scaleX(' + total / max + ')' }}>
+                      <i style={{ width: (item.input / (total || 1)) * 100 + '%' }} />
+                    </div>
+                  </div>
+                </div>
+                <b>
+                  {total.toLocaleString()} <small>Token</small>
+                </b>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function share(value: number, total: number) {
+  if (!total) return '—'
+  const ratio = value / total
+  if (ratio > 0 && ratio < 0.001) return '<0.1%'
+  if (ratio < 1 && ratio > 0.999) return '>99.9%'
+  return ratio.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+}
+
 function Distribution({
   title,
   history,
   group,
-  trend = false,
 }: {
   title: string
   history: Record[]
   group: (h: Record) => string
-  trend?: boolean
 }) {
   const [metric, setMetric] = useState<'按 Token' | '按估算费用'>('按 Token')
   const unpriced = metric === '按估算费用' && history.some((h) => h.cost === null)
   const items = unpriced ? [] : distribution(history, group, metric === '按 Token' ? tokens : cost)
-  const max = Math.max(...items.map(([, value]) => value), 0)
+  items.sort((a, b) => b[1] - a[1])
+  const total = items.reduce((sum, [, value]) => sum + value, 0)
   return (
     <section className="panel plot">
       <div className="row between wrap">
         <h3>{title}</h3>
-        {!trend && (
-          <Choices
-            items={['按 Token', '按估算费用']}
-            value={metric}
-            change={setMetric}
-            label={title + '单位'}
-          />
-        )}
+        <Choices
+          items={['按 Token', '按估算费用']}
+          value={metric}
+          change={setMetric}
+          label={title + '单位'}
+        />
       </div>
       {!items.length ? (
         <p>{unpriced ? '部分请求没有计价信息，暂时无法汇总' : '暂无数据'}</p>
       ) : (
-        <div className="bars">
+        <div className="bars" role="region" tabIndex={0} aria-label={title}>
           {items.map(([name, n]) => (
             <div key={name}>
               <div className="row between">
                 <span>{name}</span>
                 <b>{metric === '按 Token' ? n.toLocaleString() : '$' + n.toFixed(6)}</b>
+                <small>{share(n, total)}</small>
               </div>
               <div className="track">
-                <div style={{ transform: 'scaleX(' + n / (max || 1) + ')' }} />
+                <div style={{ transform: 'scaleX(' + n / (total || 1) + ')' }} />
               </div>
             </div>
           ))}
@@ -123,61 +213,69 @@ function LogTable({ history }: { history: Record[] }) {
   const rows = filtered.slice((activePage - 1) * limit, activePage * limit)
   return (
     <>
-      <div className="panel log-filters">
-        <div className="filter-fields">
-          {options.map(([label, empty, items], i) => (
-            <label className="field" key={label}>
-              {label}
-              <select
-                value={filters[i] || ''}
-                onChange={(e) => {
-                  const next = filters.slice()
-                  next[i] = e.target.value
-                  setFilters(next)
+      <section className="panel logs">
+        <div className="log-filters">
+          <div className="row between wrap">
+            <h2 className="row">
+              <ListFilter />
+              请求明细
+            </h2>
+            <div className="row wrap refresh-small">
+              <Refresh>刷新</Refresh>
+              <button
+                className="btn small"
+                onClick={() => {
+                  setFilters([])
                   setPage(1)
                 }}
               >
-                <option value="">{empty}</option>
-                {items.map((item) =>
-                  typeof item === 'string' ? (
-                    <option key={item}>{item}</option>
-                  ) : (
-                    <option key={item[0]} value={item[0]}>
-                      {item[1]}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-          ))}
+                <RotateCcw />
+                重置
+              </button>
+              <button className="btn small" onClick={() => setShowColumns(true)}>
+                <LayoutGrid />
+                列设置
+              </button>
+              <button
+                className="btn primary small"
+                onClick={() =>
+                  download('usage.csv', exportUsage(filtered, fields), 'text/csv;charset=utf-8')
+                }
+              >
+                <Download />
+                导出 CSV
+              </button>
+            </div>
+          </div>
+          <div className="filter-fields">
+            {options.map(([label, empty, items], i) => (
+              <label className="field" key={label}>
+                {label}
+                <select
+                  value={filters[i] || ''}
+                  onChange={(e) => {
+                    const next = filters.slice()
+                    next[i] = e.target.value
+                    setFilters(next)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">{empty}</option>
+                  {items.map((item) =>
+                    typeof item === 'string' ? (
+                      <option key={item}>{item}</option>
+                    ) : (
+                      <option key={item[0]} value={item[0]}>
+                        {item[1]}
+                      </option>
+                    ),
+                  )}
+                </select>
+              </label>
+            ))}
+          </div>
         </div>
-        <div className="row wrap refresh-small">
-          <Refresh>刷新</Refresh>
-          <button
-            className="btn small"
-            onClick={() => {
-              setFilters([])
-              setPage(1)
-            }}
-          >
-            重置
-          </button>
-          <button className="btn small" onClick={() => setShowColumns(true)}>
-            <LayoutGrid />
-            列设置
-          </button>
-          <button
-            className="btn green small"
-            onClick={() =>
-              download('usage.csv', exportUsage(filtered, fields), 'text/csv;charset=utf-8')
-            }
-          >
-            导出 CSV
-          </button>
-        </div>
-      </div>
-      <div className="panel logs">
-        <div className="table-scroll">
+        <div className="table-scroll" role="region" aria-label="请求明细表" tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -204,7 +302,20 @@ function LogTable({ history }: { history: Record[] }) {
               {rows.map((row) => (
                 <tr key={row.id}>
                   {fields.map((f) => (
-                    <td key={f}>{columns[f](row)}</td>
+                    <td key={f}>
+                      {f === '状态' ? (
+                        <span
+                          className={
+                            'usage-status' +
+                            (row.status >= 200 && row.status < 300 ? ' success' : '')
+                          }
+                        >
+                          {columns[f](row)}
+                        </span>
+                      ) : (
+                        <span className="usage-cell">{columns[f](row)}</span>
+                      )}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -256,7 +367,7 @@ function LogTable({ history }: { history: Record[] }) {
             </button>
           </div>
         </div>
-      </div>
+      </section>
       {showColumns && (
         <Modal title="列设置" onClose={() => setShowColumns(false)}>
           <div className="stack">
@@ -292,27 +403,26 @@ function LogTable({ history }: { history: Record[] }) {
   )
 }
 
-function UsageContent() {
+type Interval = (typeof intervals)[number]
+function UsageContent({ interval }: { interval: Interval }) {
   const { workspace } = useWorkspace()
-  const [interval, setIntervalName] = useState<(typeof intervals)[number]>('近 24 小时')
-  const [granularity, setGranularity] = useState('按小时')
   const history = within(workspace.history, interval, Date.now())
   const info = summary(history)
   const stats = [
-    ['总请求数', info.requests, '所选范围内', FileText],
+    ['总请求数', info.requests.toLocaleString(), interval, FileText],
     [
       '总 Token',
-      info.tokens,
-      `输入: ${info.input} / 输出: ${info.output} / 缓存: ${info.cached}`,
+      info.tokens.toLocaleString(),
+      `输入 ${info.input.toLocaleString()} · 输出 ${info.output.toLocaleString()} · 缓存 ${info.cached.toLocaleString()}`,
       Box,
     ],
     [
       '估算费用',
       info.cost === null ? '—' : '$' + info.cost.toFixed(6),
-      info.cost === null ? '缺少单价或用量' : '以上游账单为准',
+      info.cost === null ? (!history.length ? '暂无记录' : '部分请求未计价') : '以上游账单为准',
       CircleDollarSign,
     ],
-    ['平均耗时', info.duration + 'ms', '含代理与上游耗时', Clock3],
+    ['平均耗时', history.length ? info.duration + ' ms' : '—', '含网络与上游耗时', Clock3],
   ] as const
   return (
     <div className="usage">
@@ -330,42 +440,11 @@ function UsageContent() {
           </section>
         ))}
       </div>
-      <div className="panel range row between wrap">
-        <label className="row">
-          时间范围
-          <select
-            value={interval}
-            onChange={(e) => setIntervalName(intervals[e.target.selectedIndex])}
-          >
-            {intervals.map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-        </label>
-        <label className="row">
-          粒度
-          <select value={granularity} onChange={(e) => setGranularity(e.target.value)}>
-            <option>按小时</option>
-            <option>按天</option>
-          </select>
-        </label>
-      </div>
-      <div className="grid-2">
+      <Trend history={history} />
+      <div className="usage-distribution">
         <Distribution title="模型分布" history={history} group={(h) => h.model} />
         <Distribution title="分组使用分布" history={history} group={columns.分组} />
         <Distribution title="端点分布" history={history} group={columns.端点} />
-        <Distribution
-          title="Token 使用趋势"
-          history={history.slice().reverse()}
-          trend
-          group={(h) => {
-            const date = new Date(h.time)
-            return (
-              date.toLocaleDateString('zh-CN') +
-              (granularity === '按小时' ? ` ${date.getHours()}:00` : '')
-            )
-          }}
-        />
       </div>
       <LogTable history={history} />
     </div>
@@ -376,11 +455,12 @@ function UsageLoading() {
   return (
     <div className="usage usage-loading" role="status">
       <Skeleton layout="summary" />
-      <div className="panel range row">
+      <div className="panel plot usage-trend">
         <span className="loading-label">正在加载使用记录…</span>
+        <Skeleton />
       </div>
-      <div className="grid-2" aria-hidden="true">
-        {[0, 1, 2, 3].map((i) => (
+      <div className="usage-distribution" aria-hidden="true">
+        {[0, 1, 2].map((i) => (
           <div className="panel plot" key={i}>
             <Skeleton />
           </div>
@@ -392,6 +472,7 @@ function UsageLoading() {
 
 export function Usage() {
   const { workspace, routePending } = useWorkspace()
+  const [interval, setIntervalName] = useState<Interval>('近 24 小时')
   return (
     <>
       <PageTitle
@@ -406,8 +487,19 @@ export function Usage() {
             <ManageUsage />
           </div>
         )}
+        <label className="row range usage-range">
+          时间范围
+          <select
+            value={interval}
+            onChange={(e) => setIntervalName(intervals[e.target.selectedIndex])}
+          >
+            {intervals.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </label>
       </PageTitle>
-      {routePending ? <UsageLoading /> : <UsageContent />}
+      {routePending ? <UsageLoading /> : <UsageContent interval={interval} />}
     </>
   )
 }
