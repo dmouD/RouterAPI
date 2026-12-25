@@ -5,7 +5,7 @@ import { Problem, requireThat } from '../config.ts'
 import { id, type Store } from '../store.ts'
 import type { CodexClient, CodexProvider } from './codex.ts'
 import type { Profiles } from './profiles.ts'
-import { verifyAccount, readQuota } from './quota.ts'
+import { matchAccount, readAccount, verifyAccount, readQuota } from './quota.ts'
 
 const lifetime = 10 * 60000
 const interval = 5 * 60000
@@ -263,7 +263,8 @@ export class Management {
     item.launch = undefined
     return url
   }
-  private async watch(item: Pending, client: CodexClient, loginId: string) {
+  private async watch(item: Pending, initial: CodexClient, loginId: string) {
+    let client: CodexClient | undefined = initial
     let signedIn = false
     let verified: Managed | undefined
     try {
@@ -271,7 +272,24 @@ export class Management {
       requireThat(signedIn, 409, 'Codex 管理授权已取消或未完成')
       requireThat(this.alive(item), 409, stale)
       item.launch = undefined
-      const plan = await verifyAccount(client, this.email(item.owner, item.profileId))
+      const expected = this.email(item.owner, item.profileId)
+      let current = await readAccount(client)
+      // Codex app-server 可能先发出 account/login/completed 再重载内存登录态；短暂重试后若仍为空，重开同一隔离槽位读取。
+      for (const delay of [80, 160, 320]) {
+        if (current || !this.alive(item)) break
+        await pause(delay, undefined, { signal: item.stop.signal }).catch(() => {})
+        if (!this.alive(item)) break
+        current = await readAccount(client)
+      }
+      if (!current && this.alive(item)) {
+        await client.close()
+        client = undefined
+        client = await this.provider.open(item.slot, false)
+        requireThat(this.alive(item), 409, stale)
+        current = await readAccount(client)
+      }
+      requireThat(this.alive(item), 409, stale)
+      const plan = matchAccount(current, expected)
       requireThat(this.alive(item), 409, stale)
       try {
         const snapshot = await readQuota(client, plan)
@@ -287,11 +305,11 @@ export class Management {
     } catch (e) {
       if (this.alive(item)) item.error = e instanceof Problem ? e.message : 'Codex 管理授权未完成'
     } finally {
-      if (!verified || !this.alive(item)) {
+      if (client && (!verified || !this.alive(item))) {
         if (signedIn) await client.call('account/logout').catch(() => {})
         else await client.call('account/login/cancel', { loginId }).catch(() => {})
       }
-      await client.close()
+      await client?.close()
       if (verified && this.alive(item)) item.data = verified
       else await this.clear(item.slot)
     }

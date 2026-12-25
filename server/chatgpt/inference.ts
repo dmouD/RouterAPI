@@ -1,6 +1,6 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { z } from 'zod'
-import { modelField, Problem, requireThat } from '../config.ts'
+import { limits, modelField, Problem, requireThat } from '../config.ts'
 import { textContent } from '../meter.ts'
 import { resource, type PlanFetch } from './oauth.ts'
 
@@ -30,14 +30,14 @@ export const chatInput = z.strictObject({
   confirm: z.literal(true),
 })
 export type ChatInput = z.infer<typeof chatInput>
+const responseObject = z
+  .object({ status: z.string().optional(), error: z.unknown().optional() })
+  .passthrough()
 const event = z
   .object({
     type: z.string().regex(/^[a-z0-9_.-]{1,128}$/i),
     delta: z.unknown().optional(),
-    response: z
-      .object({ status: z.string().optional(), error: z.unknown().optional() })
-      .passthrough()
-      .optional(),
+    response: responseObject.optional(),
   })
   .passthrough()
 export type PlanEvent = z.infer<typeof event>
@@ -142,7 +142,114 @@ export async function listModels(network: PlanFetch, token: string, signal: Abor
   return { models }
 }
 
-// 两个入口共用同一套校验，只有拿到 completed 事件才计为成功。
+function safeMediaType(header: string | null) {
+  const raw = header?.split(';')[0].trim().toLowerCase() ?? ''
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(raw) ? raw : ''
+}
+function safeRequestId(response: Response) {
+  const raw = response.headers.get('x-request-id') ?? ''
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? raw : undefined
+}
+function nonStreamError(response: Response, media: string, note?: string) {
+  const detail = [
+    'HTTP ' + response.status,
+    media || '无 Content-Type',
+    note,
+    safeRequestId(response),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return new Problem(502, 'OpenAI 没有返回流式响应（' + detail + '）')
+}
+function firstNonSpaceByte(chunk: Uint8Array) {
+  for (const byte of chunk) {
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) return byte
+  }
+  return -1
+}
+async function readPrefix(
+  reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>,
+  signal: AbortSignal,
+) {
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  while (true) {
+    const { value, done } = await reader.read()
+    signal.throwIfAborted()
+    if (done) return { chunks, byte: -1 }
+    if (!value.byteLength) continue
+    chunks.push(value)
+    size += value.byteLength
+    const byte = firstNonSpaceByte(value)
+    if (byte !== -1 || size >= 1024) return { chunks, byte }
+  }
+}
+function prependChunks(
+  prefix: Uint8Array<ArrayBuffer>[],
+  reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let index = 0
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      if (index < prefix.length) {
+        controller.enqueue(prefix[index++])
+        return
+      }
+      const { value, done } = await reader.read()
+      if (done) controller.close()
+      else controller.enqueue(value)
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+}
+async function readJsonFromReader(
+  reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>,
+  signal: AbortSignal,
+  initial: Uint8Array<ArrayBuffer>[] = [],
+) {
+  const chunks = [...initial]
+  let size = initial.reduce((sum, item) => sum + item.byteLength, 0)
+  try {
+    requireThat(size <= limits.server, 502, 'OpenAI 响应超过大小限制')
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      signal.throwIfAborted()
+      size += value.byteLength
+      requireThat(size <= limits.server, 502, 'OpenAI 响应超过大小限制')
+      chunks.push(value)
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+  } catch (e) {
+    if (e instanceof Problem) throw e
+    if (signal.aborted) throw new Problem(504, '请求已中止或超时')
+    return null
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+async function handleJson(
+  response: Response,
+  data: unknown,
+  media: string,
+  write: (event: PlanEvent) => Promise<void>,
+) {
+  const parsed = responseObject.safeParse(data)
+  if (parsed.success) {
+    if (parsed.data.error || parsed.data.status === 'failed')
+      throw upstreamError(response, parsed.data)
+    if (parsed.data.status === 'incomplete') throw new Problem(502, '回答未完成，已停止接收。')
+    if (parsed.data.status === 'completed') {
+      await write({ type: 'response.completed', response: parsed.data })
+      return parsed.data
+    }
+  }
+  throw nonStreamError(response, media)
+}
+
+// 两个入口共用同一套校验，只有拿到 completed 事件（或完整 JSON completed 响应）才计为成功。
 export async function responses(
   network: PlanFetch,
   token: string,
@@ -151,21 +258,53 @@ export async function responses(
   write: (event: PlanEvent) => Promise<void>,
 ) {
   const response = await send(network, token, signal, payload)
-  if (
-    !response.body ||
-    !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')
-  ) {
-    await response.body?.cancel()
-    throw new Problem(502, 'OpenAI 没有返回流式响应')
+  const media = safeMediaType(response.headers.get('content-type'))
+  if (media === 'application/json') {
+    if (!response.body) throw nonStreamError(response, media, '空响应体')
+    const data = await readJsonFromReader(response.body.getReader(), signal)
+    return await handleJson(response, data, media, write)
   }
-  const stream = response.body
+  let body: ReadableStream<Uint8Array<ArrayBuffer>>
+  if (media === '') {
+    if (!response.body) throw nonStreamError(response, media, '空响应体')
+    const reader = response.body.getReader()
+    let prefix: { chunks: Uint8Array<ArrayBuffer>[]; byte: number }
+    try {
+      prefix = await readPrefix(reader, signal)
+    } catch (e) {
+      await reader.cancel().catch(() => {})
+      if (e instanceof Problem) throw e
+      throw new Problem(
+        signal.aborted ? 504 : 502,
+        signal.aborted ? '请求已中止或超时' : '回答传输中断，请重新发送。',
+      )
+    }
+    if (!prefix.chunks.length) {
+      await reader.cancel().catch(() => {})
+      throw nonStreamError(response, media, '空响应体')
+    }
+    if (prefix.byte === 0x7b) {
+      const data = await readJsonFromReader(reader, signal, prefix.chunks)
+      return await handleJson(response, data, media, write)
+    }
+    body = prependChunks(prefix.chunks, reader)
+  } else {
+    if (!response.body || media !== 'text/event-stream') {
+      await response.body?.cancel()
+      throw nonStreamError(response, media)
+    }
+    body = response.body
+  }
+  const stream = body
     .pipeThrough(new TextDecoderStream())
     .pipeThrough(new EventSourceParserStream({ maxBufferSize: 16 * 1024 * 1024 }))
     .getReader()
+  let events = 0
   try {
     while (true) {
       const { value, done } = await stream.read()
       if (done || value.data === '[DONE]') break
+      events++
       const data: unknown = JSON.parse(value.data)
       signal.throwIfAborted()
       const frame = event.parse(data)
@@ -184,6 +323,7 @@ export async function responses(
       if (type === 'response.incomplete') throw new Problem(502, '回答未完成，已停止接收。')
       if (type.startsWith('response.')) await write(frame)
     }
+    if (!events && media === '') throw nonStreamError(response, media, '非 SSE 正文')
     throw new Problem(502, '连接中断，未收到完成事件。')
   } catch (e) {
     if (e instanceof Problem) throw e

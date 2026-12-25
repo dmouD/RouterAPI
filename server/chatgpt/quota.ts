@@ -36,6 +36,8 @@ const rateLimits = z.object({
     .nullish()
     .catch(null),
 })
+const missingIdentity = '未读到 Codex 的 ChatGPT 登录身份，请重新进行管理授权'
+const emptyAccount = z.object({ account: z.null().optional() })
 const account = z.object({
   account: z.object({
     type: z.literal('chatgpt'),
@@ -59,16 +61,28 @@ const account = z.object({
   }),
 })
 
-export async function verifyAccount(client: CodexClient, email: string) {
-  const read = account.safeParse(await client.call('account/read', { refreshToken: false }))
-  requireThat(read.success, 409, '未读到 Codex 的 ChatGPT 登录身份，请重新进行管理授权')
-  const current = read.data.account
+export type CodexAccount = z.infer<typeof account>['account']
+
+export async function readAccount(client: CodexClient): Promise<CodexAccount | null> {
+  const raw = await client.call('account/read', { refreshToken: false })
+  const read = account.safeParse(raw)
+  if (read.success) return read.data.account
+  if (emptyAccount.safeParse(raw).success) return null
+  throw new Problem(409, missingIdentity)
+}
+
+export function matchAccount(current: CodexAccount | null, email: string) {
+  requireThat(current, 409, missingIdentity)
   requireThat(
     email && current.email.toLowerCase() === email.trim().toLowerCase(),
     409,
     '管理授权与主授权邮箱不一致，已停止查询。请使用同一账号和工作区重新授权',
   )
   return current.planType
+}
+
+export async function verifyAccount(client: CodexClient, email: string) {
+  return matchAccount(await readAccount(client), email)
 }
 
 // 仅按 Codex 公开的窗口和百分比显示。缺失值不会变成 0% 或满额。

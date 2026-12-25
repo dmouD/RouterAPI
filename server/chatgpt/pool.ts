@@ -22,21 +22,33 @@ const input = z.strictObject({
     .object({ effort: z.string().max(32).nullish() })
     .passthrough()
     .nullish(),
-  text: record.optional(),
+  text: record.nullish(),
   include: z.array(z.string()).optional(),
   tools: z
     .array(
       z
         .object({
-          type: z.enum(['function', 'custom', 'namespace', 'web_search', 'web_search_preview']),
+          type: z.enum([
+            'function',
+            'custom',
+            'namespace',
+            'web_search',
+            'web_search_preview',
+            'tool_search',
+            'local_shell',
+            'apply_patch',
+          ]),
         })
         .passthrough(),
     )
     .optional(),
   tool_choice: z.union([z.string(), record]).optional(),
   parallel_tool_calls: z.boolean().optional(),
-  prompt_cache_key: z.string().max(512).optional(),
-  service_tier: z.string().max(64).optional(),
+  prompt_cache_key: z.string().max(512).nullish(),
+  prompt_cache_retention: z.enum(['in_memory', '24h']).nullish(),
+  service_tier: z.string().max(64).nullish(),
+  // Codex CLI / IDE 插件会附带 client_metadata（如 x-codex-installation-id）；接收后剥离，不转发给 OpenAI 公开 /v1/responses。
+  client_metadata: record.nullish(),
 })
 function parseRequest(body: unknown) {
   const raw = record.parse(body)
@@ -47,7 +59,7 @@ function parseRequest(body: unknown) {
     const key = extra.find((k) => /^[a-z_]{1,40}$/.test(k))
     throw new Problem(400, '套餐请求不支持该字段' + (key ? '（' + key + '）' : ''))
   }
-  const value = input.parse(raw)
+  const { client_metadata: _ignored, ...value } = input.parse(raw)
   const turns =
     typeof value.input === 'string'
       ? [{ role: 'user', content: value.input }]

@@ -118,6 +118,16 @@ test('仅为显式配置且来自回环反代的站点使用 X-Real-IP', () => {
   request.headers.host = 'localhost:5173'
   expect(clientIp(config, request)).toBe('127.0.0.1')
   expect(() => validateHost(config, request, true)).toThrow()
+  const localConfig = settings({})
+  request.headers = {
+    host: '127.0.0.1:5173',
+    origin: 'null',
+    'x-routerapi': '1',
+    'sec-fetch-site': 'same-origin',
+  }
+  expect(() => validateHost(localConfig, request, true)).toThrow('来源不匹配')
+  request.headers.origin = 'http://127.0.0.1:5173'
+  expect(validateHost(localConfig, request, true)).toBe(false)
 })
 
 test('上游限额只读取白名单数值与有效时间字段', () => {

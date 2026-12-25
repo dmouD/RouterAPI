@@ -136,6 +136,22 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
     store: false,
     stream: true,
   })
+  const codexReply = await api(
+    key.value,
+    'codex-client',
+    {},
+    {
+      client_metadata: { 'x-codex-installation-id': 'test-install-id' },
+      prompt_cache_retention: '24h',
+      tools: [{ type: 'tool_search' }, { type: 'apply_patch' }],
+    },
+  )
+  expect(codexReply.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).not.toHaveProperty('client_metadata')
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    prompt_cache_retention: '24h',
+    tools: [{ type: 'tool_search' }, { type: 'apply_patch' }],
+  })
   const tools = [
     {
       type: 'function' as const,
@@ -521,4 +537,26 @@ it('初次未读到额度仍能确认身份，后续成功自动补齐。拒绝�
   expect(expired.snapshot.buckets).toEqual([])
   expect(expired.checkedAt).toBe(0)
   expect(expired.nextAt).toBe(0)
+})
+
+it('登录完成后 Codex 尚未重载内存身份时自动重试，仍为空则重开同一槽位核验，确实无身份则失败并清理', async () => {
+  const id = await connect()
+  app.codex.nullReads = 2
+  const retried = await manageAccount(id)
+  expect(retried.snapshot.plan).toBe('plus')
+  expect(retried.snapshot.buckets[0].windows[0].remaining).toBe(73)
+  await owner.call(manage + 'disconnect', { id, confirm: true })
+
+  app.codex.staleLoginCache = true
+  const reopened = await manageAccount(id)
+  expect(reopened.snapshot.plan).toBe('plus')
+  expect(reopened.snapshot.buckets[0].windows[0].remaining).toBe(73)
+  app.codex.staleLoginCache = false
+  await owner.call(manage + 'disconnect', { id, confirm: true })
+
+  app.codex.expired = true
+  const failed = await managementLogin(id)
+  expect(failed.progress.phase).toBe('failed')
+  expect(failed.progress.error).toContain('未读到 Codex 的 ChatGPT 登录身份')
+  await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
 })
