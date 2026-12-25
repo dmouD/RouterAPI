@@ -434,3 +434,158 @@ it('支持套餐号池异常策略三档切换（整池熔断、单账号隔离�
   await app.restart()
   expect((await owner.state()).user.planPolicy).toBe('pool_pause')
 })
+
+it('已绑定 ISP 的账号在 Codex 管理授权、刷新和注销时严格经账号主备 ISP，拒绝绕过代理且断线绝不回退直连', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.15' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+
+  // 创建主备两条 ISP 线路（分别用不同 SOCKS5 账号区分）
+  const primary = await addLine(owner, 'isp-primary')
+  const backupChecked = await owner.call('/api/lines/check', {
+    host: '127.0.0.1',
+    port: app.proxyPort,
+    username: 'test-second',
+    password: 'test-proxy',
+  })
+  const backup = {
+    id: (
+      await owner.call('/api/lines/create', {
+        ticket: backupChecked.ticket,
+        name: 'isp-backup',
+        note: '',
+      })
+    ).id as string,
+    exitIp: backupChecked.exitIp as string,
+  }
+
+  // 绑定主 ISP 完成 ChatGPT 主授权
+  const locked = await owner.call('/api/chatgpt/connect/lock', {
+    lineId: primary.id,
+    exitIp: primary.exitIp,
+    confirm: true,
+  })
+  const generated = await owner.call('/api/chatgpt/connect/generate', {
+    flow: locked.flow,
+    confirm: true,
+  })
+  await owner.call('/api/chatgpt/connect/callback', {
+    flow: locked.flow,
+    callbackUrl: simulatedCallback(new URL(generated.url), 'success').href,
+  })
+  const { id: profileId } = await owner.call('/api/chatgpt/connect/complete', {
+    flow: locked.flow,
+    confirm: true,
+  })
+
+  // 启动模拟本机 Codex 回调服务
+  const codexServer = createServer((_req, res) => {
+    app.codex.finish(true)
+    res.writeHead(200).end('ok')
+  })
+  codexServer.listen(0, '127.0.0.1')
+  await once(codexServer, 'listening')
+  const codexAddr = codexServer.address()
+  if (!codexAddr || typeof codexAddr === 'string') throw Error('failed to bind codex mock')
+  const expectedCallback = `http://127.0.0.1:${codexAddr.port}/auth/callback`
+  app.codex.url =
+    'https://auth.openai.com/authorize?state=codex-isp&redirect_uri=' +
+    encodeURIComponent(expectedCallback)
+
+  try {
+    // 1. 若检测到 Codex 绕过代理直连（proxyHits === 0），拒绝保存并清理临时槽位
+    app.codex.bypassProxy = true
+    const bypassStart = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    expect(app.codex.proxies.at(-1)?.username).toBe('test-user')
+    const bypassProgress = await owner.call('/api/chatgpt/management/callback', {
+      flow: bypassStart.flow,
+      callbackUrl: expectedCallback + '?code=c1&state=codex-isp',
+    })
+    expect(bypassProgress.phase).toBe('failed')
+    expect(bypassProgress.error).toContain('未经已绑定的 ISP 代理')
+    await owner.call(
+      '/api/chatgpt/management/confirm',
+      { flow: bypassStart.flow, confirm: true },
+      409,
+    )
+    await vi.waitFor(() => expect(app.codex.sessions.size).toBe(0))
+    app.codex.bypassProxy = false
+
+    // 2. 正常经主 ISP 代理完成 OS OAuth 管理授权并保存
+    const okStart = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    expect(app.codex.proxies.at(-1)?.username).toBe('test-user')
+    const okProgress = await owner.call('/api/chatgpt/management/callback', {
+      flow: okStart.flow,
+      callbackUrl: expectedCallback + '?code=c2&state=codex-isp',
+    })
+    expect(okProgress.phase).toBe('verified')
+    await owner.call('/api/chatgpt/management/confirm', { flow: okStart.flow, confirm: true })
+    const readsAfterConfirm = app.codex.reads
+    expect(readsAfterConfirm).toBe(2)
+
+    // 3. 主 ISP 出口 IP 变化后，刷新与定时同步不启动 Codex、不回退直连，且保留原快照进入退避（非永久失效）
+    app.exit.ip = '198.51.100.200'
+    await owner.call('/api/lines/recheck', { id: primary.id })
+    const proxyOpensBefore = app.codex.proxies.length
+    const refreshed = await owner.call('/api/chatgpt/management/refresh', { id: profileId })
+    expect(refreshed.error).toContain('未回退直连')
+    expect(refreshed.nextAt).toBeGreaterThan(Date.now())
+    expect(refreshed.snapshot.buckets[0].windows[0].remaining).toBe(73)
+    expect(app.codex.proxies.length).toBe(proxyOpensBefore)
+    expect(app.codex.reads).toBe(readsAfterConfirm)
+
+    // 4. 线路不可用时断开管理授权：绝不回退直连调 account/logout，但仍清理本机目录
+    const logoutBefore = app.codex.logout
+    const disconnected = await owner.call('/api/chatgpt/management/disconnect', {
+      id: profileId,
+      confirm: true,
+    })
+    expect(disconnected).toEqual({ revoked: false, removed: true })
+    expect(app.codex.logout).toBe(logoutBefore)
+    expect(app.codex.sessions.size).toBe(0)
+
+    // 5. 线路不可用且无备用时，禁止发起新的管理授权（直接 409 不启动 Codex）
+    await owner.call('/api/chatgpt/management/start', { id: profileId, confirm: true }, 409)
+    expect(app.codex.proxies.length).toBe(proxyOpensBefore)
+
+    // 6. 配置备用 ISP 为 auto 策略后（备用出口仍与确认时一致），管理授权与刷新自动走备用 ISP
+    app.exit.ip = primary.exitIp
+    await owner.call('/api/lines/recheck', { id: backup.id })
+    await owner.call('/api/chatgpt/route', {
+      id: profileId,
+      lineId: primary.id,
+      backupLineId: backup.id,
+      backupExitIp: backup.exitIp,
+      policy: 'auto',
+      confirm: true,
+    })
+    const backupStart = await owner.call('/api/chatgpt/management/start', {
+      id: profileId,
+      confirm: true,
+    })
+    expect(app.codex.proxies.at(-1)?.username).toBe('test-second')
+    const backupProgress = await owner.call('/api/chatgpt/management/callback', {
+      flow: backupStart.flow,
+      callbackUrl: expectedCallback + '?code=c3&state=codex-isp',
+    })
+    expect(backupProgress.phase).toBe('verified')
+    await owner.call('/api/chatgpt/management/confirm', { flow: backupStart.flow, confirm: true })
+    app.codex.used = 50
+    const backupRefresh = await owner.call('/api/chatgpt/management/refresh', { id: profileId })
+    expect(backupRefresh.error).toBe('')
+    expect(backupRefresh.snapshot.buckets[0].windows[0].remaining).toBe(50)
+    expect(app.codex.proxies.at(-1)?.username).toBe('test-second')
+  } finally {
+    codexServer.close()
+  }
+})

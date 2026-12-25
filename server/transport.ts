@@ -18,11 +18,19 @@ export const lineInput = z.object({
 })
 export type Connection = z.infer<typeof lineInput> & { address: string }
 
-function allowed(config: Config, address: string, port: number) {
+export function isAllowedProxy(
+  config: Pick<Config, 'trustedProxies'>,
+  address: string,
+  port: number,
+) {
   return (
     config.trustedProxies.includes(address + ':' + port) ||
     ipaddr.process(address).range() === 'unicast'
   )
+}
+
+function allowed(config: Config, address: string, port: number) {
+  return isAllowedProxy(config, address, port)
 }
 
 export async function resolveProxy(config: Config, raw: unknown): Promise<Connection> {

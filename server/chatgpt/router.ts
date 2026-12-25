@@ -53,7 +53,7 @@ export class ChatGPT {
     auth: Auth,
     resources: Resources,
     direct: PlanFetch = directFetch,
-    codex: CodexProvider = localCodex(config.directory),
+    codex: CodexProvider = localCodex(config),
   ) {
     this.db = db
     this.config = config

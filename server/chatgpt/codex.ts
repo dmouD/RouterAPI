@@ -3,7 +3,9 @@ import { mkdir, rm, lstat } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { z } from 'zod'
-import { idField, Problem, requireThat } from '../config.ts'
+import { idField, Problem, requireThat, type Config } from '../config.ts'
+import type { Connection } from '../transport.ts'
+import { startSocksBridge, type SocksBridge } from './bridge.ts'
 
 type Method =
   | 'account/login/start'
@@ -14,10 +16,13 @@ type Method =
 export interface CodexClient {
   call(method: Method, params?: object): Promise<unknown>
   completed(loginId: string, signal: AbortSignal): Promise<boolean>
+  readonly proxied?: boolean
+  readonly proxyHits?: number
+  readonly blockedHosts?: readonly string[]
   close(): Promise<void>
 }
 export interface CodexProvider {
-  open(slot: string, create: boolean): Promise<CodexClient>
+  open(slot: string, create: boolean, proxy?: Connection): Promise<CodexClient>
   clear(slot: string): Promise<void>
 }
 
@@ -41,6 +46,7 @@ type Pending = {
 // 固定使用 stdio 和账号管理 RPC。既不打开网络 RPC 端口，也不向浏览器开放通用 RPC 转发。
 class CodexProcess implements CodexClient {
   private child: ChildProcessByStdio<Writable, Readable, null>
+  private bridge?: SocksBridge
   private pending = new Map<number, Pending>()
   private sequence = 0
   private buffer = ''
@@ -48,8 +54,21 @@ class CodexProcess implements CodexClient {
   private ended: Promise<void>
   private notice?: { loginId: string; success: boolean }
   private notify?: () => void
-  constructor(home: string) {
+  constructor(home: string, bridge?: SocksBridge) {
+    this.bridge = bridge
     const path = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
+    const proxyEnv = bridge
+      ? {
+          HTTP_PROXY: bridge.url,
+          http_proxy: bridge.url,
+          HTTPS_PROXY: bridge.url,
+          https_proxy: bridge.url,
+          ALL_PROXY: bridge.url,
+          all_proxy: bridge.url,
+          NO_PROXY: '127.0.0.1,localhost,::1',
+          no_proxy: '127.0.0.1,localhost,::1',
+        }
+      : {}
     this.child = spawn(
       'codex',
       [
@@ -76,6 +95,7 @@ class CodexProcess implements CodexClient {
           XDG_DATA_HOME: home,
           LANG: 'C.UTF-8',
           ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+          ...proxyEnv,
         },
       },
     )
@@ -171,16 +191,33 @@ class CodexProcess implements CodexClient {
     this.pending.clear()
     this.child.stdin.end()
   }
+  get proxied() {
+    return !!this.bridge
+  }
+  get proxyHits() {
+    return this.bridge?.hits ?? 0
+  }
+  get blockedHosts() {
+    return this.bridge?.blocked ?? []
+  }
   async close() {
     this.stop()
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 1800)
-    await this.ended
-    clearTimeout(timer)
+    try {
+      await this.ended
+    } finally {
+      clearTimeout(timer)
+      await this.bridge?.close().catch(() => {})
+    }
   }
 }
 
 // 目录名仅由服务端生成。Codex 独立保存并刷新自己的登录，RouterAPI 不读取其凭据文件。
-export function localCodex(directory: string): CodexProvider {
+export function localCodex(
+  target: Pick<Config, 'directory' | 'trustedProxies'> | string,
+): CodexProvider {
+  const directory = typeof target === 'string' ? target : target.directory
+  const proxyConfig = typeof target === 'string' ? { trustedProxies: [] } : target
   const root = join(directory, 'codex-sessions')
   const path = (slot: string) => join(root, idField.parse(slot))
   async function guard(dir: string) {
@@ -192,7 +229,7 @@ export function localCodex(directory: string): CodexProvider {
     )
   }
   return {
-    async open(slot, create) {
+    async open(slot, create, proxy) {
       const home = path(slot)
       try {
         if (create) await mkdir(root, { recursive: true, mode: 0o700 })
@@ -206,7 +243,14 @@ export function localCodex(directory: string): CodexProvider {
           create ? '无法创建独立的 Codex 登录目录' : '管理登录已丢失，请重新授权',
         )
       }
-      const client = new CodexProcess(home)
+      const bridge = proxy ? await startSocksBridge(proxyConfig, proxy) : undefined
+      let client: CodexProcess
+      try {
+        client = new CodexProcess(home, bridge)
+      } catch (error) {
+        await bridge?.close().catch(() => {})
+        throw error instanceof Problem ? error : unavailable()
+      }
       try {
         await client.initialize()
         return client

@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { CodexProvider } from '../../server/chatgpt/codex.ts'
+import type { Connection } from '../../server/transport.ts'
 
 export function codexFixture() {
   const sessions = new Set<string>()
   let reply: ((ok: boolean) => void) | undefined
   const stats = {
     sessions,
+    proxies: [] as (Connection | undefined)[],
+    bypassProxy: false,
+    blockedHost: '',
     email: 'person@example.org',
     plan: 'plus',
     url: 'https://auth.openai.com/authorize?test=private-authorization',
@@ -23,12 +27,22 @@ export function codexFixture() {
     finish: (ok = true) => reply?.(ok),
   }
   const provider: CodexProvider = {
-    async open(slot, create) {
+    async open(slot, create, proxy) {
+      stats.proxies.push(proxy)
       if (stats.unavailable) throw new Error('private-codex-error')
       const loginId = randomUUID()
       if (create) sessions.add(slot)
       else if (!sessions.has(slot)) throw new Error('没有测试会话')
       return {
+        get proxied() {
+          return !!proxy
+        },
+        get proxyHits() {
+          return proxy && !stats.bypassProxy ? 1 : 0
+        },
+        get blockedHosts() {
+          return stats.blockedHost ? [stats.blockedHost] : []
+        },
         async call(method, params) {
           if (method === 'account/login/start') {
             if (!create || JSON.stringify(params) !== '{"type":"chatgpt"}') throw Error()

@@ -361,8 +361,9 @@ function Management({
           <span>STEP 02</span>OS OAuth 管理授权 <b className="badge">待授权</b>
         </h3>
         <p>
-          保存主授权后，可通过本机 Codex CLI 登录同一账号和工作区，自动查询 Codex
-          剩余额度和重置时间。Codex 额度管理使用独立连接，不继承这里的 ISP 设置。
+          保存主授权后，可通过 Codex CLI 登录同一账号和工作区，自动查询 Codex
+          剩余额度和重置时间。服务端启动的 Codex 管理进程会经此账号绑定的 ISP 出口访问
+          OpenAI（线路异常时不会回退直连），浏览器代理仍需自行设置。
         </p>
         <div className="row between wrap">
           <span className="row muted">

@@ -119,6 +119,13 @@ export class Profiles {
     return proxyFetch(this.config, connection(this.db, row))
   }
 
+  managementProxy(owner: string, profileId: string) {
+    const profile = this.load(owner, profileId)
+    if (profile.lineId == null && profile.exitIp == null) return undefined
+    requireThat(profile.lineId && profile.exitIp, 409, 'ISP 绑定不完整，请重新授权')
+    return connection(this.db, routedLine(this.db, owner, profile))
+  }
+
   private networkFor({ owner, id, lineId, exitIp }: Profile, attempt?: LineAttempt): PlanFetch {
     if (lineId == null && exitIp == null) return this.direct
     // 质检等操作包含多个 HTTPS 请求。读取目录后线路可能已失效，发送前再次核对。

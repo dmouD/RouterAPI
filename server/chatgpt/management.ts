@@ -16,6 +16,21 @@ const login = z.object({
 })
 const stale = '本次管理授权已结束，请重新发起'
 const retry = '未能读取 Codex 额度，将自动重试'
+const proxyUnavailable = '绑定的 ISP 不可用或出口 IP 已变化，已暂停本次额度操作（未回退直连）'
+const proxyBypassed = '检测到当前 Codex 未经已绑定的 ISP 代理发起请求，已阻止操作以防暴露本机出口'
+
+class ProxyRouteError extends Problem {
+  constructor() {
+    super(409, proxyUnavailable)
+  }
+}
+
+function verifyProxyTraffic(proxied: boolean, hits: number, blocked: readonly string[]) {
+  if (!proxied || hits > 0) return
+  if (blocked.length)
+    throw new Problem(502, `Codex 访问了白名单之外的目标地址（${blocked[0]}），已被代理桥接拦截`)
+  throw new Problem(502, proxyBypassed)
+}
 type Session = { owner: string; sid: string; manual?: boolean }
 type Pending = {
   owner: string
@@ -148,12 +163,20 @@ export class Management {
     )
     return item
   }
+  private resolveProxy(owner: string, profileId: string) {
+    try {
+      return this.profiles.managementProxy(owner, profileId)
+    } catch (error) {
+      if (error instanceof Problem && error.status === 409) throw new ProxyRouteError()
+      throw error
+    }
+  }
   cancel(sid: string, flow?: string) {
     const item = this.pending.get(sid)
     if (!item || (flow && flow !== item.flow)) return
     this.pending.delete(sid)
     item.stop.abort()
-    if (item.data) this.retire(item.slot)
+    if (item.data) this.retire(item.slot, item.owner, item.profileId)
   }
   private enqueue(slot: string, removeAt = Date.now() + interval) {
     this.db.run('INSERT OR REPLACE INTO chatgpt_cleanup VALUES(?,?)', slot, removeAt)
@@ -173,18 +196,30 @@ export class Management {
       this.cleaning.delete(slot)
     }
   }
-  private retire(slot: string) {
+  private retire(slot: string, owner?: string, profileId?: string) {
     this.enqueue(slot)
-    return this.track(this.signOut(slot))
+    return this.track(this.signOut(slot, owner, profileId))
   }
-  private async signOut(slot: string) {
+  private async signOut(slot: string, owner?: string, profileId?: string) {
     await this.reads.get(slot)?.catch(() => {})
     let client: CodexClient | undefined
     let revoked = false
     try {
-      client = await this.provider.open(slot, false)
-      await client.call('account/logout')
-      revoked = true
+      let skipRemote = false
+      let proxy: ReturnType<Profiles['managementProxy']>
+      if (owner && profileId) {
+        try {
+          proxy = this.resolveProxy(owner, profileId)
+        } catch {
+          // 绑定 ISP 不可用或账号已移除时，绝不回退直连调用远端注销，仅清理本机隔离目录。
+          skipRemote = true
+        }
+      }
+      if (!skipRemote) {
+        client = await this.provider.open(slot, false, proxy)
+        await client.call('account/logout')
+        revoked = true
+      }
     } catch {
       /* 本机登录目录仍须清理 */
     } finally {
@@ -202,7 +237,7 @@ export class Management {
       this.enqueue(current.slot)
       this.db.run('DELETE FROM chatgpt_management WHERE slot=?', current.slot)
     })
-    return this.track(this.signOut(current.slot))
+    return this.track(this.signOut(current.slot, owner, profileId))
   }
   start(binding: Session, profileId: string) {
     return this.track(this.begin(binding, profileId))
@@ -211,6 +246,7 @@ export class Management {
     this.clean()
     if (this.pending.get(binding.sid)?.error) this.cancel(binding.sid)
     this.email(binding.owner, profileId, true)
+    const proxy = this.resolveProxy(binding.owner, profileId)
     requireThat(
       !this.closed &&
         !this.pending.has(binding.sid) &&
@@ -232,7 +268,7 @@ export class Management {
     this.enqueue(item.slot, item.until + 60000)
     let client: CodexClient | undefined
     try {
-      client = await this.provider.open(item.slot, true)
+      client = await this.provider.open(item.slot, true, proxy)
       requireThat(this.alive(item), 409, stale)
       const { loginId, launch, callbackUri } = authorizationUrl(
         await client.call('account/login/start', { type: 'chatgpt' }),
@@ -267,6 +303,9 @@ export class Management {
     let client: CodexClient | undefined = initial
     let signedIn = false
     let verified: Managed | undefined
+    const proxied = !!initial.proxied
+    let hits = 0
+    const blocked: string[] = []
     try {
       signedIn = await client.completed(loginId, item.stop.signal)
       requireThat(signedIn, 409, 'Codex 管理授权已取消或未完成')
@@ -282,26 +321,34 @@ export class Management {
         current = await readAccount(client)
       }
       if (!current && this.alive(item)) {
+        hits += client.proxyHits ?? 0
+        blocked.push(...(client.blockedHosts ?? []))
         await client.close()
         client = undefined
-        client = await this.provider.open(item.slot, false)
+        const proxy = this.resolveProxy(item.owner, item.profileId)
+        client = await this.provider.open(item.slot, false, proxy)
         requireThat(this.alive(item), 409, stale)
         current = await readAccount(client)
       }
       requireThat(this.alive(item), 409, stale)
       const plan = matchAccount(current, expected)
       requireThat(this.alive(item), 409, stale)
+      let quotaResult: Managed
       try {
         const snapshot = await readQuota(client, plan)
-        verified = { snapshot, checkedAt: Date.now(), nextAt: Date.now() + interval, error: '' }
+        quotaResult = { snapshot, checkedAt: Date.now(), nextAt: Date.now() + interval, error: '' }
       } catch {
-        verified = {
+        quotaResult = {
           snapshot: { plan, buckets: [], resetCredits: null },
           checkedAt: 0,
           nextAt: Date.now() + interval,
           error: retry,
         }
       }
+      hits += client.proxyHits ?? 0
+      blocked.push(...(client.blockedHosts ?? []))
+      verifyProxyTraffic(proxied || !!client.proxied, hits, blocked)
+      verified = quotaResult
     } catch (e) {
       if (this.alive(item)) item.error = e instanceof Problem ? e.message : 'Codex 管理授权未完成'
     } finally {
@@ -389,7 +436,7 @@ export class Management {
       this.db.run('DELETE FROM chatgpt_cleanup WHERE slot=?', slot)
     })
     this.pending.delete(item.sid)
-    if (prior) this.track(this.signOut(prior.slot))
+    if (prior) this.track(this.signOut(prior.slot, owner, profileId))
     return data
   }
 
@@ -398,11 +445,13 @@ export class Management {
     let client: CodexClient | undefined
     try {
       const email = this.email(owner, profileId)
-      client = await this.provider.open(slot, false)
+      const proxy = this.resolveProxy(owner, profileId)
+      client = await this.provider.open(slot, false, proxy)
       const plan = await verifyAccount(client, email)
       if (this.closed || this.row(owner, profileId)?.slot !== slot) return
       const snapshot = await readQuota(client, plan)
       if (this.closed) return
+      verifyProxyTraffic(!!client.proxied, client.proxyHits ?? 0, client.blockedHosts ?? [])
       const now = Date.now()
       this.db.run(
         `UPDATE chatgpt_management SET snapshot=?,checkedAt=?,nextAt=?,failures=0,error='' WHERE slot=?`,
@@ -413,12 +462,18 @@ export class Management {
       )
     } catch (e) {
       if (this.closed) return
-      const identity = e instanceof Problem && e.status === 409
+      const proxyRoute = e instanceof ProxyRouteError
+      const identity = !proxyRoute && e instanceof Problem && e.status === 409
+      const explicit =
+        identity ||
+        proxyRoute ||
+        (e instanceof Problem &&
+          (e.message === proxyBypassed || e.message.includes('白名单之外的目标地址')))
       const next = identity ? 0 : Date.now() + interval * Math.min(12, 2 ** row.failures)
       this.db.run(
         'UPDATE chatgpt_management SET nextAt=?,failures=failures+1,error=? WHERE slot=?',
         next,
-        identity ? e.message : retry,
+        explicit ? e.message : retry,
         slot,
       )
     } finally {

@@ -273,7 +273,9 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
           <p>
             通过{remote ? '服务器上的' : '本机'} Codex CLI 单独登录{' '}
             <strong>{email || '主授权账号'}</strong>。登录凭据由 Codex 保存在独立的受保护目录。
-            额度管理不继承账号绑定的 ISP。RouterAPI 每 5 分钟查询一次额度，不发起模型调用。
+            若账号已绑定 ISP，服务端会经该账号当前生效的 ISP 线路桥接 Codex
+            网络请求，线路不可用时不会回退直连；浏览器代理仍需自行配置。RouterAPI 每 5
+            分钟查询一次额度，不发起模型调用。
           </p>
           {!email && <p className="warning">主授权未返回邮箱，无法核对两次登录身份。</p>}
           {current && !!current.nextAt && (

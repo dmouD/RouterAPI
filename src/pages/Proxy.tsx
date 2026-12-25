@@ -342,7 +342,8 @@ export function ProxyPage() {
             <strong>请使用可信代理</strong>
             API Key 和已绑定 ISP 的 ChatGPT 账号通过对应线路调用模型。ChatGPT
             的授权码兑换、续期和撤销也使用绑定线路。未绑定的个人连接从本机直连 OpenAI。
-            浏览器代理需手动设置，Codex 额度管理使用独立连接。
+            浏览器代理需手动设置；已绑定 ISP 的账号在服务端执行主授权、推理与 Codex
+            额度同步时均走对应 ISP 出口，不会回退直连。
           </div>
         </div>
       </div>
