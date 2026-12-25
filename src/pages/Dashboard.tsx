@@ -15,7 +15,7 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
-import { poolModels } from '../lib/chatgpt'
+import { planOutlet, poolModels, type PlanProfile } from '../lib/chatgpt'
 import { availableAccounts, readySteps } from '../lib/workspace'
 import { useWorkspace } from '../components/Workspace'
 import { Empty, LoadingBlock, LoadError, PageTitle, Refresh, TextLink } from '../components/ui'
@@ -35,9 +35,18 @@ export function Dashboard() {
   const loadingSteps = loading && !w.accounts.length
   const plan = profiles.length > 0 && !w.accounts.length
   const total = w.accounts.length + profiles.length
-  const usable = poolModels(profiles).length
-    ? profiles.filter((p) => poolModels([p]).length).length
+  const usable = poolModels(profiles, w.lines).length
+    ? profiles.filter((p) => poolModels([p], w.lines).length).length
     : 0
+  function planStatus(p: PlanProfile) {
+    if (p.status === 'signed_out') return '已退出'
+    if (p.status === 'identity') return '仅身份'
+    if (planOutlet(p, w.lines).issue) return '请核对 ISP'
+    if (!p.pool) return '未加入套餐号池'
+    if (p.pool.paused) return '调度暂停'
+    if (!poolModels([p], w.lines).length) return '待质检'
+    return usable ? '已加入套餐号池' : '号池暂停'
+  }
   const available = availableAccounts(w).length + usable
   const names = plan ? ['授权 ChatGPT', '通过模型质检', '加入套餐号池', '创建套餐密钥'] : apiSteps
   const descriptions = plan
@@ -191,20 +200,12 @@ export function Dashboard() {
                   <div className="row between wrap" key={p.id}>
                     <b>{p.label}</b>
                     <span className="badge">ChatGPT</span>
-                    <span className={'badge' + (usable && poolModels([p]).length ? ' green' : '')}>
-                      {p.status === 'signed_out'
-                        ? '已退出'
-                        : p.status === 'identity'
-                          ? '仅身份'
-                          : p.pool
-                            ? p.pool.paused
-                              ? '调度暂停'
-                              : !poolModels([p]).length
-                                ? '待质检'
-                                : usable
-                                  ? '已加入套餐号池'
-                                  : '号池暂停'
-                            : '未加入套餐号池'}
+                    <span
+                      className={
+                        'badge' + (usable && poolModels([p], w.lines).length ? ' green' : '')
+                      }
+                    >
+                      {planStatus(p)}
                     </span>
                   </div>
                 ))}
@@ -241,7 +242,7 @@ export function Dashboard() {
             <div className="panel-head">
               <div>
                 <h2>专属 ISP 出口</h2>
-                <p>API Key 账号使用绑定线路。套餐调用通过本机直连 OpenAI。</p>
+                <p>账号通过绑定的 ISP 调用模型。未绑定的 ChatGPT 账号从本机直连 OpenAI。</p>
               </div>
               <span className="symbol">
                 <Globe />

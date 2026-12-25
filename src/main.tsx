@@ -1,13 +1,13 @@
 import './styles/base.css'
 import './styles/shell.css'
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { WorkspaceProvider, useSession } from './components/Workspace'
 import { Shell } from './components/Shell'
 import { Guide } from './pages/Guide'
 import { Dashboard } from './pages/Dashboard'
-import { ProxyPage } from './pages/Proxy'
+import { LoadingBlock } from './components/ui'
 import { ChatGPTPage } from './pages/ChatGPT'
 import { Accounts } from './pages/Accounts'
 import { Keys } from './pages/Keys'
@@ -19,6 +19,8 @@ import { Changelog } from './pages/Changelog'
 import { Settings } from './pages/Settings'
 import { Tutorial } from './pages/Tutorial'
 import './styles/motion.css'
+
+const ProxyPage = lazy(async () => ({ default: (await import('./pages/Proxy')).ProxyPage }))
 
 function App() {
   const {
@@ -43,7 +45,14 @@ function App() {
       >
         <Route path="/guide" element={<Guide />} />
         <Route index element={<Dashboard />} />
-        <Route path="/proxy" element={<ProxyPage />} />
+        <Route
+          path="/proxy"
+          element={
+            <Suspense fallback={<LoadingBlock label="正在加载 ISP 监控" />}>
+              <ProxyPage />
+            </Suspense>
+          }
+        />
         <Route path="/chatgpt" element={<ChatGPTPage />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/keys" element={<Keys />} />

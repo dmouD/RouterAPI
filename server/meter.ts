@@ -42,7 +42,9 @@ export const textContent = (data: unknown) => {
     .trim()
 }
 
+export type LineAttempt = { id?: string; start?: number }
 export type Trace = {
+  line?: LineAttempt
   key: Identity
   accountName: string
   model: string
@@ -78,8 +80,11 @@ export function measure(
         1e6
       : null
   const { key } = trace
+  const end = Date.now()
   db.run(
-    'INSERT INTO usage VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    `INSERT INTO usage(id,owner,keyId,keyName,accountName,model,stream,task,strength,variant,
+        time,duration,input,output,cached,status,endpoint,ip,cost,lineId,lineDuration)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id(),
     key.owner,
     key.id,
@@ -91,7 +96,7 @@ export function measure(
     trace.strength,
     +trace.variant,
     trace.start,
-    Date.now() - trace.start,
+    Math.max(0, end - trace.start),
     input,
     output,
     cached,
@@ -99,6 +104,8 @@ export function measure(
     trace.endpoint,
     trace.ip,
     cost,
+    trace.line?.id ?? null,
+    trace.line?.id ? Math.max(0, end - (trace.line.start ?? trace.start)) : null,
   )
   if (account && status === 200 && parsed?.id) {
     db.run(

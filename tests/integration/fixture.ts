@@ -8,7 +8,7 @@ import { createServer } from 'node:http'
 import { connect, createServer as proxy, type Server, type Socket } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { codexFixture } from './codex-fixture.ts'
-import { planFixture } from './plan-fixture.ts'
+import { planFixture, planHosts } from './plan-fixture.ts'
 import { router } from '../../server/app.ts'
 import { settings } from '../../server/config.ts'
 import { staticFiles } from '../../server/static.ts'
@@ -35,6 +35,7 @@ async function stop(server: Server) {
 }
 
 export async function fixture(port = 0) {
+  const hosts = ['upstream.test', 'exit.test', ...planHosts]
   const dir = mkdtempSync(join(tmpdir(), 'routerapi-test-'))
   const cert = join(dir, 'test.crt')
   const key = join(dir, 'test.key')
@@ -55,20 +56,27 @@ export async function fixture(port = 0) {
       '-subj',
       '/CN=upstream.test',
       '-addext',
-      'subjectAltName=DNS:upstream.test,DNS:exit.test',
+      'subjectAltName=' + hosts.map((host) => 'DNS:' + host).join(','),
     ],
     { stdio: 'ignore' },
   )
   const tls = { key: readFileSync(key), cert: readFileSync(cert) }
   const calls: { url: string; identity: string }[] = []
   const targets: string[] = []
+  const planRoutes: number[] = []
+  const apiRoutes: number[] = []
   const failures = new Map<string, number>()
   const exit = {
     ip: '203.0.113.37',
     country_code: 'us',
     wait: undefined as Promise<void> | undefined,
   }
+  const plan = planFixture()
   const upstream = createTLS(tls, async (req, res) => {
+    if (planHosts.includes(req.headers.host?.replace(/:443$/, '') ?? '')) {
+      await plan.serve(req, res).catch(() => res.destroy())
+      return
+    }
     const identity = req.headers.authorization?.slice(7) ?? ''
     calls.push({ url: req.url ?? '', identity })
     const reply = (data: unknown, status = 200) => {
@@ -169,7 +177,8 @@ export async function fixture(port = 0) {
       socket.once('data', (auth: Buffer) => {
         const user = auth.subarray(2, 2 + auth[1]).toString()
         const password = auth.subarray(3 + auth[1]).toString()
-        if (user !== 'test-user' || password !== 'test-proxy') {
+        const route = ['test-user', 'test-second'].indexOf(user)
+        if (route < 0 || password !== 'test-proxy') {
           socket.end(Buffer.from([1, 1]))
           return
         }
@@ -178,13 +187,15 @@ export async function fixture(port = 0) {
           const target = request.subarray(5, 5 + request[4]).toString()
           if (
             request[3] !== 3 ||
-            !['upstream.test', 'exit.test'].includes(target) ||
+            !hosts.includes(target) ||
             request.readUInt16BE(5 + request[4]) !== 443
           ) {
             socket.destroy()
             return
           }
           targets.push(target)
+          if (planHosts.includes(target)) planRoutes.push(route + 1)
+          if (target === 'upstream.test') apiRoutes.push(route + 1)
           const dest = connect(upstreamPort, '127.0.0.1', () => {
             socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             socket.pipe(dest).pipe(socket)
@@ -206,9 +217,8 @@ export async function fixture(port = 0) {
     ca: tls.cert.toString(),
     rates: { 'test-model': { input: 2, cached: 1, output: 8 } },
   }
-  const plan = planFixture()
   const codex = codexFixture()
-  let app = router(config, plan.network, codex.provider)
+  let app = router(config, plan.direct, codex.provider)
   const files = port ? staticFiles() : undefined
   const server = createServer((req, res) => {
     // 浏览器测试会在本机拦截跳转，不与真实身份服务通信。
@@ -227,13 +237,15 @@ export async function fixture(port = 0) {
     exit,
     failures,
     targets,
+    planRoutes,
+    apiRoutes,
     proxyPort,
     plan: plan.stats,
     codex: codex.stats,
     tick: () => app.tick(),
     restart: async () => {
       await app.close()
-      app = router(config, plan.network, codex.provider)
+      app = router(config, plan.direct, codex.provider)
     },
     close: async () => {
       await stop(server)

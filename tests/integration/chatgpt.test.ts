@@ -261,6 +261,13 @@ it('套餐模型目录、显式发送、多轮 SSE、用量和异常终止均不
       .map((line) => JSON.parse(line)),
   ).toEqual([{ text: '你好，' }, { text: '这是一条本机测试回答。' }, { done: true }])
   expect(app.plan.inputs).toEqual([{ model: 'test-model', input, stream: true, store: false }])
+  expect(app.plan.direct).toEqual([
+    '/api/accounts/oauth/token',
+    '/.well-known/jwks.json',
+    '/v1/models',
+    '/v1/responses',
+  ])
+  expect(app.plan.proxied).toEqual([])
   const workspace = await owner.state()
   expect(workspace.history).toMatchObject([
     {

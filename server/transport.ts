@@ -53,6 +53,24 @@ export async function through(
     timeout?: number
   } = {},
 ): Promise<IncomingMessage> {
+  const headers: Record<string, string> = { Accept: 'application/json, text/event-stream' }
+  if (options.token) headers.Authorization = 'Bearer ' + options.token
+  if (options.body) headers['Content-Type'] = 'application/json'
+  return proxyRequest(config, line, target, { ...options, headers })
+}
+
+// 网关和本机套餐共用代理握手与 TLS 校验，各自构造上游地址和请求头。
+export async function proxyRequest(
+  config: Config,
+  line: Connection,
+  target: string,
+  options: {
+    headers: Record<string, string>
+    body?: Buffer
+    signal?: AbortSignal
+    timeout?: number
+  },
+): Promise<IncomingMessage> {
   requireThat(allowed(config, line.address, line.port), 403, '代理地址未获许可')
   const auth = line.username
     ? encodeURIComponent(line.username) + ':' + encodeURIComponent(line.password) + '@'
@@ -61,15 +79,8 @@ export async function through(
   const agent = new SocksProxyAgent(`socks5h://${auth}${line.address}:${line.port}`, { timeout })
   const deadline = AbortSignal.timeout(timeout)
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
-  const headers: Record<string, string> = {
-    Accept: 'application/json, text/event-stream',
-    'Accept-Encoding': 'identity',
-  }
-  if (options.token) headers.Authorization = 'Bearer ' + options.token
-  if (options.body) {
-    headers['Content-Type'] = 'application/json'
-    headers['Content-Length'] = String(options.body.byteLength)
-  }
+  const headers: Record<string, string> = { ...options.headers, 'Accept-Encoding': 'identity' }
+  if (options.body) headers['Content-Length'] = String(options.body.byteLength)
   return new Promise((resolve, reject) => {
     const req = request(
       target,
@@ -123,9 +134,9 @@ export async function readUpstream(res: IncomingMessage) {
   }
 }
 
-export async function checkExit(config: Config, line: Connection) {
+export async function checkExit(config: Config, line: Connection, signal?: AbortSignal) {
   const start = Date.now()
-  const res = await through(config, line, config.checkUrl, { timeout: 15000 })
+  const res = await through(config, line, config.checkUrl, { timeout: 15000, signal })
   const { data } = await readUpstream(res)
   const region = z
     .string()

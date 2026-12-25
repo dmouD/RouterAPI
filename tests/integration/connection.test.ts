@@ -11,11 +11,11 @@ let lineId: string
 const user = { email: 'workspace@example.org', password: 'local-fixture' }
 const path = '/api/chatgpt/connect/'
 
-async function addLine(name: string) {
+async function addLine(name: string, username = 'test-user') {
   const { ticket } = await owner.call('/api/lines/check', {
     host: '127.0.0.1',
     port: app.proxyPort,
-    username: 'test-user',
+    username,
     password: 'test-proxy',
   })
   const { id } = await owner.call('/api/lines/create', { name, ticket, note: '' })
@@ -76,6 +76,242 @@ async function returned(auth: URL, mode = 'success', issued?: string) {
   expect(accepted.headers.get('location')).toBe(app.base + '/api/chatgpt/received')
   return callback.searchParams.get('client_id')
 }
+
+async function joinBoundPool(mode = 'success') {
+  const { flow } = await start()
+  await returned(await open(flow), mode)
+  expect((await outcome(flow)).phase).toBe('verified')
+  const { id } = await complete(flow)
+  await app.restart()
+  const model = 'test-model'
+  await owner.call('/api/chatgpt/models', { id })
+  await owner.call('/api/chatgpt/check', { id, model, confirm: true })
+  await owner.call('/api/chatgpt/pool', { id, join: true, confirm: true })
+  const { value } = await owner.call('/api/keys/create', {
+    name: 'tool',
+    scope: 'chatgpt',
+    confirm: true,
+  })
+  const chat = () =>
+    fetch(app.base + '/api/chatgpt/chat', {
+      method: 'POST',
+      headers: { cookie: owner.cookie(), 'X-RouterAPI': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, model, confirm: true, input: [{ role: 'user', content: 'hi' }] }),
+    })
+  const invoke = () =>
+    fetch(app.base + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + value, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, input: 'hello' }),
+    })
+  return { id, chat, invoke }
+}
+
+it('绑定 ISP 后，主授权、续期、目录、质检、网页与终端对话、套餐密钥和撤销均经过 SOCKS5H', async () => {
+  const { id, chat, invoke } = await joinBoundPool('refresh')
+  expect(await (await chat()).text()).toContain('"done":true')
+  expect((await (await invoke()).json()).status).toBe('completed')
+  const terminal = (action: string, token?: string, body: object = {}) =>
+    fetch(app.base + '/api/chatgpt/terminal/' + action, {
+      method: 'POST',
+      headers: {
+        'X-RouterAPI': '1',
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+  const { code, token } = await (await terminal('open')).json()
+  await owner.call('/api/chatgpt/pair', { id, code })
+  expect((await (await terminal('models', token)).json()).models[0].slug).toBe('test-model')
+  const stream = await terminal('chat', token, {
+    model: 'test-model',
+    confirm: true,
+    input: [{ role: 'user', content: 'terminal' }],
+  })
+  expect(await stream.text()).toContain('"done":true')
+  expect(await owner.call('/api/chatgpt/signout', { id })).toEqual({ revoked: true })
+  expect(app.plan.refresh).toBe(1)
+  expect(app.targets).toEqual(expect.arrayContaining(['auth.openai.com', 'api.openai.com']))
+  expect(app.plan.proxied).toEqual([
+    '/api/accounts/oauth/token',
+    '/.well-known/jwks.json',
+    '/api/accounts/oauth/token',
+    '/v1/models',
+    '/v1/models',
+    '/v1/responses',
+    '/v1/responses',
+    '/v1/responses',
+    '/v1/models',
+    '/v1/responses',
+    '/.well-known/openid-configuration',
+    '/api/accounts/oauth/revoke',
+  ])
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('绑定线路不可用或出口 IP 改变后阻止套餐调用，号池排除该账号且不回退直连', async () => {
+  const { id, chat, invoke } = await joinBoundPool()
+  const requests = app.plan.proxied.length
+  const blocked = async () => {
+    await owner.call('/api/chatgpt/models', { id }, 409)
+    await owner.call('/api/chatgpt/check', { id, model: 'test-model', confirm: true }, 409)
+    expect((await chat()).status).toBe(409)
+    expect((await invoke()).status).toBe(503)
+    expect(app.plan.proxied).toHaveLength(requests)
+    expect(app.plan.direct).toEqual([])
+  }
+  // 记录的线路仍然健康，但本次握手无法验证上游证书。
+  const ca = app.config.ca
+  app.config.ca = ''
+  await owner.call('/api/chatgpt/models', { id }, 502)
+  app.config.ca = ca
+  const trusted = app.config.trustedProxies
+  app.config.trustedProxies = []
+  await owner.call('/api/lines/recheck', { id: lineId }, 403)
+  await blocked()
+  app.config.trustedProxies = trusted
+  app.exit.ip = '203.0.113.42'
+  await owner.call('/api/lines/recheck', { id: lineId })
+  await blocked()
+  expect(await owner.call('/api/chatgpt/signout', { id })).toEqual({ revoked: false })
+  expect((await profiles())[0].status).toBe('signed_out')
+  expect(app.plan.proxied).toHaveLength(requests)
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('套餐自动切换在新请求前选路，主线恢复后回切，统计只计实际推理和质检', async () => {
+  const { id, chat, invoke } = await joinBoundPool()
+  const original = app.exit.ip
+  app.exit.ip = '203.0.113.57'
+  const backupLineId = await addLine('ISP-2', 'test-second')
+  const data = {
+    id,
+    lineId,
+    backupLineId,
+    backupExitIp: app.exit.ip,
+    policy: 'auto',
+    confirm: true,
+  }
+  const route = (body: object, status = 200) => owner.call('/api/chatgpt/route', body, status)
+  await route({ ...data, lineId: backupLineId, backupLineId: lineId, backupExitIp: original }, 409)
+  await route({ ...data, confirm: false }, 400)
+  await route({ ...data, backupExitIp: original }, 409)
+  await route(data)
+  await owner.call('/api/lines/delete', { id: backupLineId }, 409)
+  await app.restart()
+  expect(await profiles()).toMatchObject([
+    { id, lineId, backupLineId, backupExitIp: app.exit.ip, policy: 'auto' },
+  ])
+  const stats = async (target: string) => (await owner.state()).lines.find((l) => l.id === target)!
+  expect(await stats(backupLineId)).toMatchObject({
+    backupBindings: 1,
+    metrics: { requests: 0, averageMs: null },
+  })
+  expect((await stats(lineId)).metrics).toMatchObject({ requests: 1, successes: 1, failures: 0 })
+  const before = app.planRoutes.length
+  // 主线探测成功但 IP 已漂移，套餐账号只能使用已确认的备用出口。
+  app.exit.ip = '203.0.113.62'
+  await owner.call('/api/lines/recheck', { id: lineId })
+  await owner.call('/api/chatgpt/models', { id })
+  expect(await (await chat()).text()).toContain('"done":true')
+  expect((await invoke()).status).toBe(200)
+  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2])
+  expect((await stats(backupLineId)).metrics).toMatchObject({
+    requests: 2,
+    successes: 2,
+    failures: 0,
+    averageMs: expect.any(Number),
+  })
+  await owner.call('/api/lines/recheck', { id: backupLineId })
+  expect((await invoke()).status).toBe(503)
+  expect((await chat()).status).toBe(409)
+  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2])
+  expect((await stats(backupLineId)).metrics?.requests).toBe(2)
+  app.exit.ip = original
+  await owner.call('/api/lines/recheck', { id: lineId })
+  expect((await invoke()).status).toBe(200)
+  expect(app.planRoutes.at(-1)).toBe(1)
+  expect((await stats(lineId)).metrics?.requests).toBe(2)
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('仅备策略下令牌续期和撤销走备用，主授权本身仍需在主线路完成，重授权清空备用', async () => {
+  const { flow } = await start()
+  await returned(await open(flow), 'refresh')
+  await outcome(flow)
+  const { id } = await complete(flow)
+  const backupLineId = await addLine('ISP-2', 'test-second')
+  const save = () =>
+    owner.call('/api/chatgpt/route', {
+      id,
+      lineId,
+      backupLineId,
+      backupExitIp: app.exit.ip,
+      policy: 'backup',
+      confirm: true,
+    })
+  await save()
+  await owner.call('/api/chatgpt/models', { id })
+  expect(app.plan.refresh).toBe(1)
+  expect(app.planRoutes.slice(-2)).toEqual([2, 2])
+  const reauth = await start(id)
+  await returned(await open(reauth.flow))
+  await outcome(reauth.flow)
+  await complete(reauth.flow)
+  expect(app.planRoutes.slice(-2)).toEqual([1, 1])
+  expect((await profiles())[0].backupLineId).toBeUndefined()
+  await save()
+  expect(await owner.call('/api/chatgpt/signout', { id })).toEqual({ revoked: true })
+  expect(app.planRoutes.slice(-2)).toEqual([2, 2])
+  expect((await owner.state()).lines.every((l) => l.metrics?.requests === 0)).toBe(true)
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('质检读取模型期间复检发现出口变化，阻止后续推理并保留上次质检结果', async () => {
+  const { id } = await joinBoundPool()
+  const { models, inputs } = app.plan
+  const before = inputs.length
+  let release!: () => void
+  app.plan.modelsWait = new Promise((resolve) => {
+    release = resolve
+  })
+  const pending = owner.call('/api/chatgpt/check', { id, model: 'test-model', confirm: true }, 409)
+  try {
+    await vi.waitFor(() => expect(app.plan.models).toBe(models + 1))
+    app.exit.ip = '203.0.113.42'
+    await owner.call('/api/lines/recheck', { id: lineId })
+  } finally {
+    release()
+  }
+  await pending
+  expect(inputs).toHaveLength(before)
+  expect((await profiles())[0].checks).toMatchObject([{ model: 'test-model', status: 200 }])
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('经 ISP 流式输出首段后客户端取消，停止上游请求且不重放', async () => {
+  const { id } = await joinBoundPool()
+  const before = app.plan.proxied.length
+  const stop = new AbortController()
+  const response = await fetch(app.base + '/api/chatgpt/chat', {
+    method: 'POST',
+    headers: { cookie: owner.cookie(), 'X-RouterAPI': '1', 'Content-Type': 'application/json' },
+    signal: stop.signal,
+    body: JSON.stringify({
+      id,
+      model: 'test-model',
+      confirm: true,
+      input: [{ role: 'user', content: 'stall' }],
+    }),
+  })
+  const part = await response.body!.getReader().read()
+  expect(new TextDecoder().decode(part.value)).toContain('你好')
+  stop.abort()
+  await vi.waitFor(async () => expect((await owner.state()).history[0].status).toBe(499))
+  expect(app.plan.proxied.slice(before)).toEqual(['/v1/responses'])
+  expect(app.plan.direct).toEqual([])
+}, 15000)
 
 it('出口复检、独立浏览器回调和原会话核验。仅在用户确认后持久化，重启后保留绑定', async () => {
   const calls = app.calls.length
@@ -246,13 +482,19 @@ it('已核验的账号可指定另一条健康线路重新授权，确认前原�
   await outcome(initial.flow)
   const { id } = await complete(initial.flow)
   const firstLine = lineId
-  lineId = await addLine('ISP-2')
+  lineId = await addLine('ISP-2', 'test-second')
+  await owner.call('/api/lines/default', { id: lineId })
   const reauth = await start(id)
   await returned(await open(reauth.flow))
   expect((await outcome(reauth.flow)).phase).toBe('verified')
   expect(await profiles()).toMatchObject([{ id, lineId: firstLine }])
+  await owner.call('/api/chatgpt/models', { id })
+  // 两次授权各自经确认的线路兑换及获取 JWKS，提交换绑前原账号仍使用第一条线路。
+  expect(app.planRoutes).toEqual([1, 1, 2, 2, 1])
   expect(await complete(reauth.flow)).toEqual({ id })
   expect(await profiles()).toMatchObject([{ id, lineId }])
+  await owner.call('/api/chatgpt/models', { id })
+  expect(app.planRoutes.at(-1)).toBe(2)
   await owner.call('/api/lines/delete', { id: firstLine })
   await owner.call('/api/chatgpt/signout', { id })
   expect(await profiles()).toMatchObject([{ status: 'signed_out', lineId }])
@@ -444,6 +686,8 @@ it('后台核验期间出口变化会撤销临时授权，不能在新出口保�
     release()
   }
   await vi.waitFor(() => expect(app.plan.revoke).toBe(1), { timeout: 3000 })
+  expect(app.plan.proxied.at(-1)).toBe('/api/accounts/oauth/revoke')
+  expect(app.plan.direct).toEqual([])
   await progress(flow, 410)
   await complete(flow, 410)
   expect(await profiles()).toEqual([])

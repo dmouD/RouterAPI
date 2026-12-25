@@ -7,6 +7,7 @@ import { json, readJson, personalAccess } from '../http.ts'
 import { measure } from '../meter.ts'
 import { id as randomId, type Store } from '../store.ts'
 import type { Resources } from '../resources.ts'
+import { setRoute } from '../routes.ts'
 import { Authorization } from './authorization.ts'
 import { received, redirect } from './loopback.ts'
 import { chatInput, listModels, respond, type ChatInput } from './inference.ts'
@@ -35,7 +36,6 @@ export class ChatGPT {
   private db: Store
   private config: Config
   private auth: Auth
-  private network: PlanFetch
   private profiles: Profiles
   private resources: Resources
   private checking = new Set<string>()
@@ -48,17 +48,15 @@ export class ChatGPT {
     config: Config,
     auth: Auth,
     resources: Resources,
-    network: PlanFetch = directFetch,
+    direct: PlanFetch = directFetch,
     codex: CodexProvider = localCodex(config.directory),
   ) {
     this.db = db
     this.config = config
     this.auth = auth
     this.resources = resources
-    this.network = network
-    const oauth = new PlanOAuth(network)
-    this.profiles = new Profiles(db, oauth)
-    this.pool = new PlanPool(db, this.profiles, config, network)
+    this.profiles = new Profiles(db, config, direct)
+    this.pool = new PlanPool(db, this.profiles, config)
     this.management = new Management(db, this.profiles, codex)
     this.profiles.onReset = (owner, profileId) => {
       this.pool.remove(owner, profileId)
@@ -66,7 +64,7 @@ export class ChatGPT {
     }
     this.terminals = new Terminals(db, this.profiles)
     this.profiles.onChange = (owner) => this.terminals.disconnect(owner)
-    this.authorization = new Authorization(db, this.profiles, oauth)
+    this.authorization = new Authorization(db, this.profiles, new PlanOAuth(direct))
   }
   close() {
     this.pool.close()
@@ -132,6 +130,18 @@ export class ChatGPT {
     const body = await readJson(req, path === '/api/chatgpt/chat' ? 1024 * 1024 : undefined)
     requireThat(this.auth.current(req)?.id === owner, 401, '工作空间登录已过期')
     switch (path) {
+      case '/api/chatgpt/route':
+        return json(
+          res,
+          await setRoute(
+            this.db,
+            owner,
+            'chatgpt',
+            body,
+            (id) => this.resources.recheck(owner, id),
+            () => !res.destroyed && this.auth.current(req)?.id === owner,
+          ),
+        )
       case '/api/chatgpt/management/start': {
         this.auth.limiter.allow('codex-login:' + owner, 6)
         const { id } = picked.extend({ confirm: z.literal(true) }).parse(body)
@@ -241,10 +251,10 @@ export class ChatGPT {
         return json(res, await this.profiles.signOut(owner, id, path.endsWith('/forget')))
       case '/api/chatgpt/models': {
         this.auth.limiter.allow('chatgpt-models:' + owner, 60)
-        const { token, signal } = await this.profiles.access(owner, id)
+        const { network, token, signal } = await this.profiles.access(owner, id)
         requireThat(this.auth.current(req)?.id === owner, 401, '登录已过期')
         const models = await listModels(
-          this.network,
+          network,
           token,
           AbortSignal.any([signal, AbortSignal.timeout(20000)]),
         )
@@ -280,7 +290,7 @@ export class ChatGPT {
       return json(
         res,
         await listModels(
-          this.network,
+          access.network,
           access.token,
           AbortSignal.any([access.signal, signal, AbortSignal.timeout(20000)]),
         ),
@@ -305,7 +315,7 @@ export class ChatGPT {
       requireThat(!signal.aborted, 409, '连接已切换或检查超时，请重新选择账号')
     }
     guard()
-    const { models } = await listModels(this.network, access.token, signal)
+    const { models } = await listModels(access.network, access.token, signal)
     guard()
     requireThat(
       models.some((m) => m.slug === model),
@@ -330,7 +340,7 @@ export class ChatGPT {
     res.once('close', stop)
     try {
       result = await respond(
-        this.network,
+        access.network,
         access.token,
         AbortSignal.any([abort.signal, signal]),
         input,
@@ -361,6 +371,7 @@ export class ChatGPT {
         this.config,
         {
           key: { owner, id: 'chatgpt-check', name: 'ChatGPT 套餐 · 模型质检' },
+          line: access.line,
           accountName: profileLabel(id),
           model,
           endpoint: '/v1/responses',
@@ -394,7 +405,7 @@ export class ChatGPT {
     res: ServerResponse,
     terminal?: AbortSignal,
   ) {
-    const { token, signal: account } = await this.profiles.access(owner, id)
+    const { network, token, signal: account, line } = await this.profiles.access(owner, id)
     requireThat(
       !res.destroyed && (terminal ? !terminal.aborted : this.auth.current(req)?.id === owner),
       401,
@@ -413,7 +424,7 @@ export class ChatGPT {
     let status = 502
     let result: unknown
     try {
-      result = await respond(this.network, token, signal, payload, async (text) => {
+      result = await respond(network, token, signal, payload, async (text) => {
         signal.throwIfAborted()
         if (!res.headersSent)
           res.writeHead(200, {
@@ -452,6 +463,7 @@ export class ChatGPT {
           },
           accountName: profileLabel(id),
           model: payload.model,
+          line,
           endpoint: '/v1/responses',
           stream: true,
           strength: '默认',

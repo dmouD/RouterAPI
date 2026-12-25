@@ -32,6 +32,7 @@ test('从我的号池连接套餐，确认用量，选择模型并发送，清�
   await modal.getByText('知道了').click()
   await expect(modal).toHaveCount(0)
   await expect(page).toHaveURL(/\/chatgpt$/)
+  await expect(page.getByText('套餐出口 · 本机直连 OpenAI')).toBeVisible()
   const models = page.getByLabel('套餐模型', { exact: true })
   await expect(models).toHaveValue('test-model')
   await models.selectOption('second-model')

@@ -3,7 +3,7 @@ import type { GrantDiagnostic } from '../../src/lib/grant.ts'
 import { Problem, requireThat } from '../config.ts'
 import { id, type Store } from '../store.ts'
 import { listen, redirect, type CallbackResult, type Loopback } from './loopback.ts'
-import { enabled, RejectedCode, type Credentials, type PlanOAuth } from './oauth.ts'
+import { enabled, PlanOAuth, RejectedCode, type Credentials } from './oauth.ts'
 import type { BrowserLine, Profile, Profiles } from './profiles.ts'
 
 const lifetime = 10 * 60 * 1000
@@ -13,7 +13,7 @@ type Registration = Binding & { line: BrowserLine; clientId: string; until: numb
 type Progress =
   | { phase: 'locked' | 'creating' | 'waiting' | 'checking' }
   | { phase: 'failed'; message: string; diagnostic?: GrantDiagnostic }
-  | { phase: 'verified'; data: Credentials }
+  | { phase: 'verified'; data: Credentials; oauth: PlanOAuth }
 type Connection = {
   flow: string
   line: BrowserLine
@@ -54,13 +54,13 @@ export class Authorization {
   // 关窗时销毁整次授权，单独保留短期的注册编号。不能用它登录或调用模型。
   private registrations = new Map<string, Registration>()
   private profiles: Profiles
-  private oauth: PlanOAuth
+  private personal: PlanOAuth
   private db: Store
   private closed = false
-  constructor(db: Store, profiles: Profiles, oauth: PlanOAuth) {
+  constructor(db: Store, profiles: Profiles, personal: PlanOAuth) {
     this.db = db
     this.profiles = profiles
-    this.oauth = oauth
+    this.personal = personal
   }
   private alive(binding: Binding) {
     return (
@@ -84,7 +84,7 @@ export class Authorization {
       this.pending.delete(sid)
       item.listener?.close()
       const progress = item.connection?.progress
-      if (progress?.phase === 'verified') void this.oauth.revoke(progress.data)
+      if (progress?.phase === 'verified') void progress.oauth.revoke(progress.data)
     }
     this.retries.delete(sid)
   }
@@ -183,15 +183,15 @@ export class Authorization {
     try {
       if (!result) return back('cancelled')
       if (result === 'invalid') return back('invalid')
-      const data = await this.oauth.exchange(item.listener.attempt, result)
+      const data = await this.personal.exchange(item.listener.attempt, result)
       if (!this.active(item)) {
-        await this.oauth.revoke(data)
+        await this.personal.revoke(data)
         return back('expired')
       }
       try {
         this.profiles.save(owner, data, item.prior)
       } catch {
-        await this.oauth.revoke(data)
+        await this.personal.revoke(data)
         return back('mismatch')
       }
       notice = 'connected'
@@ -296,6 +296,7 @@ export class Authorization {
     const connection = item.connection
     if (item.listener !== listener || connection?.progress.phase !== 'waiting') return
     let data: Credentials | undefined
+    let oauth: PlanOAuth | undefined
     try {
       this.find(item, connection.flow)
       if (!result || result === 'invalid') {
@@ -321,7 +322,9 @@ export class Authorization {
           until: Date.now() + lifetime,
         })
       }
-      data = await this.oauth.exchange(listener.attempt, result)
+      // 以本次确认的线路兑换、验证和清理临时授权。重新授权时旧账号仍使用原线路。
+      oauth = new PlanOAuth(this.profiles.boundNetwork(item.owner, connection.line))
+      data = await oauth.exchange(listener.attempt, result)
       this.find(item, connection.flow)
       // 只有当前流程可以清除自己的待完成注册。迟到的结果不能影响新窗口。
       if (!item.prior && !connection.retry?.subject) {
@@ -339,9 +342,9 @@ export class Authorization {
         connection.retry = { clientId: data.clientId, subject: data.subject }
         throw new Problem(403, '仅确认了身份。请在 OpenAI 允许 RouterAPI 使用 ChatGPT 套餐。')
       }
-      connection.progress = { phase: 'verified', data }
+      connection.progress = { phase: 'verified', data, oauth }
     } catch (error) {
-      if (data) void this.oauth.revoke(data)
+      if (data && oauth) void oauth.revoke(data)
       if (!this.active(item)) return
       if (error instanceof RejectedCode) {
         const registration = item.prior

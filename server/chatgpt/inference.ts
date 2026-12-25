@@ -110,7 +110,9 @@ async function send(
     signal,
     redirect: 'error',
     body: payload ? JSON.stringify({ ...payload, store: false, stream: true }) : undefined,
-  }).catch(() => {
+  }).catch((error) => {
+    if (error instanceof Problem && !signal.aborted && [409, 502].includes(error.status))
+      throw error
     throw new Problem(
       signal.aborted ? 504 : 502,
       signal.aborted ? '请求已中止或超时' : '无法连接 OpenAI，请检查本机网络',

@@ -8,7 +8,9 @@ import {
   keyById,
   limitFor,
   lineById,
+  routedLine,
   upstreamKey,
+  type LineRow,
   type SavedAccount,
 } from './repository.ts'
 import {
@@ -20,11 +22,13 @@ import {
   type Connection,
 } from './transport.ts'
 import { measure, textContent, type Trace } from './meter.ts'
-import { plans } from '../src/lib/workspace.ts'
+import { checkIntervals, plans } from '../src/lib/workspace.ts'
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { Limiter } from './http.ts'
+import { LineHealth } from './health.ts'
 
 const ref = z.object({ id: idField })
+const interval = z.strictObject({ id: idField, minutes: z.literal(checkIntervals) })
 const apiToken = z
   .string()
   .trim()
@@ -45,10 +49,11 @@ export class Resources {
   tickets = new Map<string, Temporary>()
   limiter = new Limiter()
   onKeyRevoked?: (keyId: string) => void
-  private rechecking = new Map<string, symbol>()
+  readonly health: LineHealth
   constructor(db: Store, config: Config) {
     this.db = db
     this.config = config
+    this.health = new LineHealth(db, config)
   }
   clean() {
     this.limiter.clean()
@@ -111,10 +116,21 @@ export class Resources {
     if (path === '/api/lines/recheck') return this.recheck(owner, input.id)
     const line = lineById(db, owner, input.id, false)
     switch (path) {
+      case '/api/lines/interval': {
+        const { minutes } = interval.parse(body)
+        this.health.setInterval(line, minutes)
+        return {}
+      }
       case '/api/lines/default':
         db.run('UPDATE lines SET priority=(id=?) WHERE owner=?', line.id, owner)
         return {}
       case '/api/lines/delete':
+        requireThat(
+          !db.one('SELECT 1 FROM accounts WHERE owner=? AND backupLineId=?', owner, line.id) &&
+            !db.one('SELECT 1 FROM chatgpt_lines WHERE owner=? AND backupLineId=?', owner, line.id),
+          409,
+          '该线路正在用作备用线路，请先解除备用绑定',
+        )
         requireThat(
           !db.one('SELECT 1 FROM accounts WHERE owner=? AND lineId=?', owner, line.id),
           409,
@@ -126,6 +142,7 @@ export class Resources {
           '此线路已绑定 ChatGPT 账号，请先重新授权更换出口或移除连接',
         )
         db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, line.id)
+        this.health.cancel(line.id)
         return {}
       default:
         throw new Problem(404, '未找到线路操作')
@@ -133,45 +150,16 @@ export class Resources {
   }
 
   async recheck(owner: string, lineId: string) {
-    const db = this.db
-    const line = lineById(db, owner, lineId, false)
+    const line = lineById(this.db, owner, lineId, false)
     this.limiter.allow('check:' + owner, 12)
-    const current = Symbol()
-    this.rechecking.set(lineId, current)
-    try {
-      const check = await checkExit(this.config, connection(db, line))
-      requireThat(this.rechecking.get(lineId) === current, 409, '该出口已有新的检测，请刷新后重试')
-      requireThat(
-        db.run(
-          'UPDATE lines SET exitIp=?,country=?,checkedAt=?,latency=?,healthy=1 WHERE owner=? AND id=?',
-          check.exitIp,
-          check.country,
-          check.checkedAt,
-          check.latency,
-          owner,
-          lineId,
-        ),
-        404,
-        '该线路已被移除',
-      )
-      return check
-    } catch (e) {
-      if (this.rechecking.get(lineId) === current)
-        db.run(
-          'UPDATE lines SET healthy=0,checkedAt=? WHERE owner=? AND id=?',
-          Date.now(),
-          owner,
-          lineId,
-        )
-      throw e
-    } finally {
-      if (this.rechecking.get(lineId) === current) this.rechecking.delete(lineId)
-    }
+    return this.health.check(line)
   }
 
-  private async probe(owner: string, line: Connection, token: string, model: string, name: string) {
+  private async probe(owner: string, route: LineRow, token: string, model: string, name: string) {
+    const line = connection(this.db, route)
     const trace: Trace = {
       key: { owner, name: '接入质检', id: 'probe' },
+      line: { id: route.id },
       accountName: name,
       model,
       task: '模型质检',
@@ -217,7 +205,7 @@ export class Resources {
 
   private async refresh(account: SavedAccount, check = false) {
     const { owner, id: accountId } = account
-    const line = connection(this.db, lineById(this.db, owner, account.lineId))
+    const line = connection(this.db, routedLine(this.db, owner, account))
     const token = upstreamKey(this.db, account)
     try {
       const models = await queryModels(this.config, line, token)
@@ -227,7 +215,10 @@ export class Resources {
           422,
           '原质检模型已不可用，请重新授权并指定可用模型',
         )
-        const sample = await this.probe(owner, line, token, account.probeModel, account.name)
+        const current = accountById(this.db, owner, accountId)
+        requireThat(current.sealed === account.sealed, 409, '授权已变化，请重新质检')
+        const route = routedLine(this.db, owner, current)
+        const sample = await this.probe(owner, route, token, account.probeModel, account.name)
         saveLimits(this.db, account, sample)
       }
       this.db.run(
@@ -244,6 +235,7 @@ export class Resources {
       return { models }
     } catch (e) {
       const failure = e instanceof Problem ? e : new Problem(502, '上游连接失败')
+      if (failure.status === 409) throw failure
       const lost = [401, 403].includes(failure.status)
       const transient = !check && (failure.status === 429 || failure.status >= 500)
       this.db.run(
@@ -275,7 +267,7 @@ export class Resources {
     requireThat(cached.kind === 'account', 400, '授权结果无效')
     const { models, lineId, token } = cached
     requireThat(models.includes(input.model), 400, '请从授权账号的模型目录选择质检模型')
-    const line = connection(this.db, lineById(this.db, owner, lineId))
+    const line = lineById(this.db, owner, lineId)
     const accountId = input.replace ?? id()
     const fingerprint = digest(token)
     const validate = () => {
@@ -309,6 +301,7 @@ export class Resources {
         `INSERT INTO accounts(id,owner,name,lineId,plan,status,models,probeModel,checkedAt,sealed,fingerprint)
         VALUES(?,?,?,?,?,'正常',?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,lineId=excluded.lineId,plan=excluded.plan,
+        backupLineId=NULL,backupExitIp=NULL,policy='primary',
         status='正常',models=excluded.models,probeModel=excluded.probeModel,checkedAt=excluded.checkedAt,
         sealed=excluded.sealed,fingerprint=excluded.fingerprint,reason='',cooldown=0 WHERE owner=excluded.owner`,
         accountId,
@@ -395,7 +388,7 @@ export class Resources {
     }
     if (path === '/api/accounts/resume') {
       requireThat(account.status === '已暂停', 409, '请重新质检或重新授权')
-      lineById(db, owner, account.lineId)
+      routedLine(db, owner, account)
       db.run("UPDATE accounts SET status='正常' WHERE owner=? AND id=?", owner, account.id)
       return {}
     }

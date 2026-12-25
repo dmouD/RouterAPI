@@ -32,7 +32,7 @@ function CreateKey({
   const [plan, setPlan] = useState(initialPlan)
   const [consent, setConsent] = useState(false)
   const { personal: state, issue, retry } = usePlans()
-  const models = poolModels(state?.profiles ?? [])
+  const models = poolModels(state?.profiles ?? [], w.lines)
   const [name, setName] = useState('')
   const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
@@ -153,7 +153,7 @@ function CreateKey({
                 {state
                   ? models.length
                     ? '当前有 ' + models.length + ' 个通过质检的模型。'
-                    : '暂无可用模型，请先在「我的号池」完成质检并加入套餐号池。'
+                    : '暂无可用模型，请在「我的号池」核对线路、质检和入池状态。'
                   : '正在读取套餐号池…'}
                 此密钥只支持本机 Models 和 Responses 接口。
               </div>

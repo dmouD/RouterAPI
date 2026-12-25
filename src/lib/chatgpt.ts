@@ -1,6 +1,8 @@
 import * as z from 'zod/mini'
 import { management } from './quota.ts'
 import { apiRequest, ApiError, post } from './api.ts'
+import { routeFields, type Line } from './workspace.ts'
+import { describeOutlet } from './outlet.ts'
 
 const str = z.string()
 const check = z.object({
@@ -15,6 +17,7 @@ const profile = z.object({
   email: str,
   lineId: z.optional(str),
   exitIp: z.optional(str),
+  ...routeFields,
   checks: z.optional(z.array(check)),
   pool: z.optional(z.object({ paused: z.number() })),
   management: z.optional(management),
@@ -123,13 +126,23 @@ export const unlinkManagement = (id: string) =>
 export function cancelManagement(flow: string) {
   void apiRequest(mgmt + 'cancel', { flow }, undefined, true).catch(() => {})
 }
-export const poolModels = (profiles: PlanProfile[]) =>
+export function planOutlet(profile: PlanProfile, lines: Line[]) {
+  if (!profile.lineId) return { label: '本机直连 OpenAI', issue: '', notice: '', summary: '' }
+  const { current, active, issue, notice, summary } = describeOutlet(profile, lines)
+  const label =
+    !profile.backupLineId && current
+      ? '绑定 ISP · ' + current.name + ' · ' + current.exitIp
+      : active
+  return { label, issue, notice, summary: profile.backupLineId || issue ? summary : '' }
+}
+
+export const poolModels = (profiles: PlanProfile[], lines: Line[]) =>
   profiles.some((p) => p.pool?.paused)
     ? []
     : [
         ...new Set(
           profiles.flatMap((p) =>
-            p.pool && p.status === 'ready'
+            p.pool && p.status === 'ready' && !planOutlet(p, lines).issue
               ? (p.checks?.filter((c) => c.status === 200).map((c) => c.model) ?? [])
               : [],
           ),

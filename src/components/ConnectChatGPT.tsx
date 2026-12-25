@@ -308,7 +308,7 @@ function Management({
         </h3>
         <p>
           保存主授权后，可通过本机 Codex CLI 登录同一账号和工作区，自动查询 Codex
-          剩余额度和重置时间。
+          剩余额度和重置时间。Codex 额度管理使用独立连接，不继承这里的 ISP 设置。
         </p>
         <div className="row between wrap">
           <span className="row muted">
@@ -476,7 +476,7 @@ export function ConnectChatGPT({
                 {!pending && (
                   <p className="connection-explain">
                     {profile
-                      ? `正在为 ${profile.email || profile.label} 重新授权。保存后将清除旧质检、管理授权和号池分配。`
+                      ? `正在为 ${profile.email || profile.label} 重新授权。保存后将清除旧质检、管理授权和号池分配。${profile.backupLineId ? '备用线路也会解除绑定，恢复仅使用主线路。' : ''}`
                       : '重复身份不会自动覆盖授权。请返回原账号，手动重新授权。'}
                   </p>
                 )}
@@ -485,11 +485,11 @@ export function ConnectChatGPT({
                     请使用专属 <strong>ISP</strong> 代理浏览器登录同一 <strong>ChatGPT</strong> 账号
                   </span>
                   <span>
-                    本次出口：
-                    <strong>
-                      {line.name} · <code>{line.exitIp}</code>
-                    </strong>
+                    服务端检测出口 <code>{line.exitIp}</code>
                     （暂不支持 Team 账号）
+                  </span>
+                  <span>
+                    RouterAPI 将通过此线路兑换授权码、管理令牌并调用模型。连接失败时不会回退直连。
                   </span>
                 </div>
                 <label className={'connection-consent' + (checked ? ' confirmed' : '')}>

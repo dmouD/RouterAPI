@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowRight, KeyRound, Layers } from 'lucide-react'
-import { poolModels, type PlanProfile } from '../lib/chatgpt'
+import { planOutlet, poolModels, type PlanProfile } from '../lib/chatgpt'
 import { useWorkspace } from './Workspace'
 import { Modal } from './ui'
 import { ManageUsage } from './PlanChat'
@@ -12,7 +12,7 @@ export function PoolSummary({ profiles }: { profiles: PlanProfile[] }) {
   const members = profiles.filter((p) => p.pool)
   const paused = members.find((p) => p.pool?.paused)
   const keys = workspace.keys.filter((k) => k.scope === 'chatgpt' && k.active)
-  const models = poolModels(profiles)
+  const models = poolModels(profiles, workspace.lines)
   if (!members.length && !keys.length) return null
   return (
     <section className="panel plan-pool-strip">
@@ -64,7 +64,8 @@ export function PoolChange({
   join: boolean
   close: () => void
 }) {
-  const { perform } = useWorkspace()
+  const { perform, workspace } = useWorkspace()
+  const outlet = planOutlet(profile, workspace.lines)
   const [busy, setBusy] = useState(false)
   const models = profile.checks?.filter((c) => c.status === 200).map((c) => c.model) ?? []
   const title = join ? (profile.pool ? '恢复套餐调度' : '加入套餐号池') : '移出套餐号池'
@@ -103,9 +104,9 @@ export function PoolChange({
                 恢复前请确认账号权限和可用额度已恢复。 <ManageUsage />
               </div>
             ) : null}
-            <small>
-              只加入你本人授权使用的账号。请求直连 OpenAI，浏览器的授权出口不会用于模型请求。
-            </small>
+            <small>只加入你本人授权使用的账号。</small>
+            <p className="muted">套餐出口 · {outlet.label}</p>
+            {outlet.issue && <p className="warning">{outlet.issue}</p>}
           </>
         ) : (
           <p>
@@ -118,7 +119,7 @@ export function PoolChange({
             取消
           </button>
           <button
-            disabled={busy || (join && !models.length)}
+            disabled={busy || (join && (!models.length || !!outlet.issue))}
             className={'btn ' + (join ? 'primary' : 'danger')}
             onClick={() => void apply()}
           >

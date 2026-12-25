@@ -133,7 +133,7 @@ export function PlanQuality({ profile, close }: { profile: PlanProfile; close: (
             {models.length > 0 && (
               <>
                 <p>
-                  通过本机向 OpenAI
+                  {profile.lineId ? '通过绑定的 ISP 连接 OpenAI' : '从本机直连 OpenAI'}，
                   发送一次随机文本，核对模型是否按要求回答。已加入套餐号池的账号仅开放最近一次质检通过的模型。
                 </p>
                 <label className="consent">

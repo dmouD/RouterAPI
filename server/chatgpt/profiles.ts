@@ -1,22 +1,31 @@
 import { randomUUID } from 'node:crypto'
 import type { PlanCheck } from '../../src/lib/chatgpt.ts'
+import type { OutletBinding } from '../../src/lib/workspace.ts'
+import type { LineAttempt } from '../meter.ts'
 import { setTimeout as pause } from 'node:timers/promises'
-import { Problem, requireThat } from '../config.ts'
-import { lineById } from '../repository.ts'
+import { Problem, requireThat, type Config } from '../config.ts'
+import { backupFields, connection, lineById, routedLine } from '../repository.ts'
 import { digest, id, type Store } from '../store.ts'
-import { credentials, enabled, ExpiredGrant, type Credentials, type PlanOAuth } from './oauth.ts'
+import { proxyFetch } from './network.ts'
+import {
+  credentials,
+  enabled,
+  ExpiredGrant,
+  PlanOAuth,
+  resource,
+  type Credentials,
+  type PlanFetch,
+} from './oauth.ts'
 
 export type BrowserLine = { lineId: string; exitIp: string }
-type Row = {
+type Row = OutletBinding & {
   owner: string
   id: string
   sealed: string
   active: number
   lockedUntil: number
-  lineId?: string | null
-  exitIp?: string | null
 }
-const profileQuery = `SELECT p.*, b.lineId, b.exitIp FROM chatgpt_profiles p
+const profileQuery = `SELECT p.*, b.lineId, b.exitIp, b.backupLineId, b.backupExitIp, b.policy FROM chatgpt_profiles p
   LEFT JOIN chatgpt_lines b ON p.id=b.profileId AND p.owner=b.owner`
 export type Profile = Row & { data: Credentials }
 function context(row: Pick<Row, 'owner' | 'id'>) {
@@ -29,13 +38,15 @@ const changed = '账号连接已改变，请刷新后重试'
 
 export class Profiles {
   private db: Store
-  private oauth: PlanOAuth
+  private config: Config
+  private direct: PlanFetch
   onChange?: (owner: string) => void
   onReset?: (owner: string, profileId: string) => void
   private live = new Map<string, AbortController>()
-  constructor(db: Store, oauth: PlanOAuth) {
+  constructor(db: Store, config: Config, direct: PlanFetch) {
     this.db = db
-    this.oauth = oauth
+    this.config = config
+    this.direct = direct
   }
   host() {
     const key = 'chatgpt:host'
@@ -72,6 +83,7 @@ export class Profiles {
           ...(member ? { pool: member } : {}),
           email: data.email,
           ...(row.lineId ? { lineId: row.lineId, exitIp: row.exitIp } : {}),
+          ...backupFields(row),
           label: profileLabel(id),
           ...(checks.length ? { checks } : {}),
           active: !!active,
@@ -99,6 +111,35 @@ export class Profiles {
   checkLine(owner: string, line: BrowserLine) {
     const current = lineById(this.db, owner, line.lineId)
     requireThat(current.exitIp === line.exitIp, 409, 'ISP 出口已变化，请重新确认出口')
+    return current
+  }
+
+  boundNetwork(owner: string, line: BrowserLine) {
+    const row = this.checkLine(owner, line)
+    return proxyFetch(this.config, connection(this.db, row))
+  }
+
+  private networkFor({ owner, id, lineId, exitIp }: Profile, attempt?: LineAttempt): PlanFetch {
+    if (lineId == null && exitIp == null) return this.direct
+    // 质检等操作包含多个 HTTPS 请求。读取目录后线路可能已失效，发送前再次核对。
+    return async (url, init) => {
+      requireThat(lineId && exitIp, 409, 'ISP 绑定不完整，请重新授权')
+      const binding = this.db.one<OutletBinding>(
+        'SELECT * FROM chatgpt_lines WHERE owner=? AND profileId=? AND lineId=? AND exitIp=?',
+        owner,
+        id,
+        lineId,
+        exitIp,
+      )
+      requireThat(binding, 409, changed)
+      const route = routedLine(this.db, owner, binding)
+      const network = proxyFetch(this.config, connection(this.db, route))
+      if (attempt && url === resource + '/responses' && !init.signal?.aborted) {
+        attempt.id = route.id
+        attempt.start = Date.now()
+      }
+      return network(url, init)
+    }
   }
 
   // 身份与签发的客户端注册共同标识连接。相同邮箱可能对应多个工作区。
@@ -151,7 +192,8 @@ export class Profiles {
       if (line)
         this.db.run(
           `INSERT INTO chatgpt_lines(profileId,owner,lineId,exitIp) VALUES(?,?,?,?)
-          ON CONFLICT(profileId) DO UPDATE SET lineId=excluded.lineId,exitIp=excluded.exitIp`,
+          ON CONFLICT(profileId) DO UPDATE SET lineId=excluded.lineId,exitIp=excluded.exitIp,
+          backupLineId=NULL, backupExitIp=NULL, policy='primary'`,
           profileId,
           owner,
           line.lineId,
@@ -257,7 +299,9 @@ export class Profiles {
     this.interrupt(profileId)
     return this.locked(owner, profileId, async (profile) => {
       this.onReset?.(owner, profileId)
-      const revoked = !profile.data.tokens || (await this.oauth.revoke(profile.data))
+      // 线路不可用时撤销会返回 false，仍须清除本机凭据。
+      const revoked =
+        !profile.data.tokens || (await new PlanOAuth(this.networkFor(profile)).revoke(profile.data))
       if (forget) {
         this.db.atomic(() => {
           requireThat(
@@ -313,7 +357,7 @@ export class Profiles {
         eligible(profile)
         if (profile.data.tokens!.expires > Date.now() + 60000) return
         try {
-          const data = await this.oauth.renew(profile.data)
+          const data = await new PlanOAuth(this.networkFor(profile)).renew(profile.data)
           this.replace(profile, data)
           if (!enabled(data) || data.email !== profile.data.email) {
             this.interrupt(profileId)
@@ -333,14 +377,21 @@ export class Profiles {
       current = this.load(owner, profileId)
       eligible(current)
     }
+    // 同一次读取决定令牌与线路，避免切换账号后借用另一条出口。
+    const line: LineAttempt = {}
+    const access = {
+      line,
+      token: current.data.tokens!.access,
+      sealed: current.sealed,
+      network: this.networkFor(current, line),
+    }
     // 号池有独立的请求生命周期，切换网页对话账号不会中断外部客户端。
-    if (pool)
-      return { token: current.data.tokens!.access, signal: pool.signal, sealed: current.sealed }
+    if (pool) return { ...access, signal: pool.signal }
     let live = this.live.get(profileId)
     if (!live) {
       live = new AbortController()
       this.live.set(profileId, live)
     }
-    return { token: current.data.tokens!.access, signal: live.signal, sealed: current.sealed }
+    return { ...access, signal: live.signal }
   }
 }

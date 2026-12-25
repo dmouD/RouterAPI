@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { stats } from './community.ts'
 import {
   session,
+  selectOutlet,
+  type OutletBinding,
   type Account,
   type RateSample,
   type Workspace,
@@ -21,6 +23,8 @@ export type LineRow = {
   name: string
   healthy: number
   exitIp: string
+  checkedAt: number
+  intervalMinutes: number
   sealed: string
 }
 export type APIKey = Identity & { active: number; sealed: string; scope: 'api' | 'chatgpt' }
@@ -35,6 +39,29 @@ export function lineById(db: Store, owner: string, lineId: string, healthy = tru
 export function connection(db: Store, row: LineRow): Connection {
   const saved = db.open('line:' + row.owner + ':' + row.id, row.sealed)
   return lineInput.extend({ address: z.ipv4() }).parse(JSON.parse(saved))
+}
+export function lineStates(db: Store, owner: string) {
+  return db.all<Pick<LineRow, 'id' | 'healthy' | 'exitIp'>>(
+    'SELECT id,healthy,exitIp FROM lines WHERE owner=?',
+    owner,
+  )
+}
+
+export function routedLine(db: Store, owner: string, binding: OutletBinding) {
+  const candidates = db.all<LineRow>(
+    'SELECT * FROM lines WHERE owner=? AND id IN (?,?)',
+    owner,
+    binding.lineId ?? null,
+    binding.backupLineId ?? null,
+  )
+  const chosen = selectOutlet(binding, candidates)
+  requireThat(chosen, 409, '指定的 ISP 不可用或出口 IP 已变化，请重新检测并核对线路配置')
+  return chosen
+}
+
+export function backupFields(binding: OutletBinding) {
+  const { backupLineId, backupExitIp, policy } = binding
+  return backupLineId && backupExitIp && policy ? { backupLineId, backupExitIp, policy } : {}
 }
 
 type Row = Omit<SavedAccount, 'models'> & { models: string }
@@ -53,13 +80,14 @@ export function upstreamKey(db: Store, account: SavedAccount) {
   return db.open('account:' + account.owner + ':' + account.id, account.sealed)
 }
 export function ready(db: Store, owner: string) {
+  const lines = lineStates(db, owner)
   return db
     .all<Row>(
-      `SELECT a.* FROM accounts a JOIN lines l ON a.lineId=l.id AND a.owner=l.owner
-    WHERE a.owner=? AND a.status='正常' AND l.healthy=1 AND a.cooldown<=? ORDER BY a.rowid`,
+      `SELECT * FROM accounts WHERE owner=? AND status='正常' AND cooldown<=? ORDER BY rowid`,
       owner,
       Date.now(),
     )
+    .filter((a) => selectOutlet(a, lines))
     .map(unpack)
 }
 export function keyById(db: Store, owner: string, keyId: string) {
@@ -118,13 +146,28 @@ export function publicState(
       active: !!g.active,
     }))
   const lines = db
-    .all<Workspace['lines'][number]>(
+    .all<
+      Workspace['lines'][number] & { requests: number; successes: number; averageMs: number | null }
+    >(
       `SELECT id,name,host,port,note,exitIp,country,checkedAt,latency,healthy,
-       (SELECT COUNT(*) FROM chatgpt_lines b WHERE b.owner=l.owner AND b.lineId=l.id) AS planBindings
-       FROM lines l WHERE owner=? ORDER BY priority DESC,rowid`,
+       intervalMinutes,previousIp,changedAt,failures,
+       CASE WHEN intervalMinutes>0 THEN checkedAt+intervalMinutes*60000 ELSE 0 END AS nextCheckAt,
+       (SELECT COUNT(*) FROM chatgpt_lines b WHERE b.owner=l.owner AND b.lineId=l.id) AS planBindings,
+       (SELECT COUNT(*) FROM chatgpt_lines b WHERE b.owner=l.owner AND b.backupLineId=l.id)
+        + (SELECT COUNT(*) FROM accounts a WHERE a.owner=l.owner AND a.backupLineId=l.id) AS backupBindings,
+       COALESCE(m.requests,0) AS requests, COALESCE(m.successes,0) AS successes,m.averageMs
+       FROM lines l LEFT JOIN (
+         SELECT lineId, count(*) AS requests, count(*) FILTER(WHERE status=200) AS successes,
+           round(avg(lineDuration)) AS averageMs FROM usage WHERE owner=? AND lineId IS NOT NULL GROUP BY lineId
+       ) m ON m.lineId=l.id WHERE l.owner=? ORDER BY l.priority DESC,l.rowid`,
+      owner,
       owner,
     )
-    .map((l) => ({ ...l, healthy: !!l.healthy }))
+    .map(({ requests, successes, averageMs, ...l }) => ({
+      ...l,
+      healthy: !!l.healthy,
+      metrics: { requests, successes, failures: requests - successes, averageMs },
+    }))
   const keys = db
     .all<Workspace['keys'][number]>(
       'SELECT id,name,hint,createdAt,active,scope FROM keys WHERE owner=? ORDER BY rowid DESC',
@@ -149,10 +192,23 @@ export function publicState(
     samples.set(row.accountId, items)
   }
   const list = accounts(db, owner).map(
-    ({ id, name, lineId, plan, status, models, probeModel, checkedAt, reason, cooldown }) => ({
+    ({
       id,
       name,
       lineId,
+      plan,
+      status,
+      models,
+      probeModel,
+      checkedAt,
+      reason,
+      cooldown,
+      ...rest
+    }) => ({
+      id,
+      name,
+      lineId,
+      ...backupFields(rest),
       plan,
       expires: notes.get(id) ?? '',
       samples: samples.get(id) ?? [],

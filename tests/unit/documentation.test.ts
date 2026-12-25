@@ -74,7 +74,7 @@ test('部署模板使用同一入口、端口和持久目录', () => {
   const proxy = read('deploy/nginx.conf')
   const env = Object.fromEntries(
     read('deploy/router.env.example')
-      .split('\n')
+      .split(/\r?\n/)
       .filter((line) => /^[A-Z_]+=/.test(line))
       .map((line) => line.split('=')),
   )

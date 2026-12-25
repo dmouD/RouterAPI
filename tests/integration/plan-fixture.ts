@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Writable } from 'node:stream'
 import { generateKeyPair, exportJWK, SignJWT } from 'jose'
 import type { PlanFetch } from '../../server/chatgpt/oauth.ts'
 
 const issuer = 'https://auth.openai.com'
 const api = 'https://api.openai.com/v1'
+export const planHosts = [new URL(issuer).hostname, new URL(api).hostname]
 const scopes = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct'
 export function simulatedCallback(url: URL, mode = 'success', issued = 'oaiapp_' + randomUUID()) {
   const q = url.searchParams
@@ -35,11 +38,14 @@ export function planFixture() {
   const sessions = new Map<string, string>()
   const access = new Set<string>()
   const stats = {
+    direct: [] as string[],
+    proxied: [] as string[],
     exchange: 0,
     exchangeWait: undefined as Promise<void> | undefined,
     refresh: 0,
     revoke: 0,
     models: 0,
+    modelsWait: undefined as Promise<void> | undefined,
     quality: 'match',
     inputs: [] as unknown[],
     refreshError: '',
@@ -167,6 +173,7 @@ export function planFixture() {
       return bad('invalid_token', 401)
     if (url === api + '/models') {
       stats.models++
+      await stats.modelsWait
       return Response.json({
         models: [
           { slug: 'hidden', visibility: 'hide', display_name: 'Hidden' },
@@ -246,5 +253,34 @@ export function planFixture() {
     }
     throw Error('发现未声明的网络请求')
   }
-  return { stats, network }
+  const direct: PlanFetch = (url, init) => {
+    stats.direct.push(new URL(url).pathname)
+    return network(url, init)
+  }
+  // 代理流量必须先经过本机 SOCKS 和 TLS，再交给同一个模拟供应商。只记录路径。
+  async function serve(req: IncomingMessage, res: ServerResponse) {
+    const controller = new AbortController()
+    res.once('close', () => controller.abort())
+    const url = new URL('https://' + req.headers.host + req.url)
+    stats.proxied.push(url.pathname)
+    const headers = new Headers()
+    for (const [name, values] of Object.entries(req.headersDistinct))
+      for (const value of values ?? []) headers.append(name, value)
+    let text = ''
+    req.setEncoding('utf8')
+    for await (const chunk of req) text += chunk
+    const response = await network(url.href, {
+      method: req.method,
+      headers,
+      body: headers.get('content-type')?.startsWith('application/x-www-form-urlencoded')
+        ? new URLSearchParams(text)
+        : text || undefined,
+      signal: controller.signal,
+      redirect: 'error',
+    })
+    res.writeHead(response.status, Object.fromEntries(response.headers))
+    if (response.body) await response.body.pipeTo(Writable.toWeb(res))
+    else res.end()
+  }
+  return { stats, direct, serve }
 }

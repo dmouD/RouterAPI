@@ -21,7 +21,14 @@ import { ConnectChatGPT } from '../components/ConnectChatGPT'
 import { PlanTerminal } from '../components/PlanTerminal'
 import { ManageUsage, PlanChat } from '../components/PlanChat'
 import { message, submit } from '../lib/api'
-import { authorize, disconnect, planStatus, type PlanState, type PlanProfile } from '../lib/chatgpt'
+import {
+  authorize,
+  disconnect,
+  planOutlet,
+  planStatus,
+  type PlanState,
+  type PlanProfile,
+} from '../lib/chatgpt'
 import brand from '../mark.svg'
 import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/chatgpt.css'
@@ -103,7 +110,12 @@ function Intro({
           <Laptop />
           <div>
             <h3>仅在本机使用</h3>
-            <p>凭据加密保存在本机。对话直连 OpenAI，不加入 API 密钥号池。</p>
+            <p>
+              凭据加密保存在本机。
+              {profile?.lineId
+                ? '重新授权时请核对用于套餐请求的 ISP。'
+                : '此连接从本机直连 OpenAI。你也可以在「我的号池」绑定 ISP。'}
+            </p>
           </div>
         </div>
       </div>
@@ -124,7 +136,7 @@ function Intro({
 }
 
 export function ChatGPTPage() {
-  const { notify } = useWorkspace()
+  const { notify, workspace } = useWorkspace()
   const [search, setSearch] = useSearchParams()
   const [notice, setNotice] = useState(() => search.get('notice') ?? '')
   const [state, setState] = useState<PlanState>()
@@ -135,6 +147,7 @@ export function ChatGPTPage() {
   const [confirm, setConfirm] = useState<Confirmation | null>(null)
   const seq = useRef(0)
   const current = state?.profiles.find((p) => p.active)
+  const outlet = current && planOutlet(current, workspace.lines)
   const load = useCallback(async () => {
     const turn = ++seq.current
     try {
@@ -301,6 +314,13 @@ export function ChatGPTPage() {
                 {state.terminalUntil ? '终端已连接 · ' : ''}
                 {current.label} · {current.email || '未提供邮箱'}
               </small>
+              <p className="muted">套餐出口 · {outlet?.label}</p>
+              {outlet?.summary && <p className="muted">{outlet.summary}</p>}
+              {(outlet?.issue || outlet?.notice) && (
+                <div className="warning" role="status">
+                  {outlet.issue || outlet.notice} <Link to="/accounts">管理线路</Link>
+                </div>
+              )}
               <div
                 id="plan-management"
                 className={'stack plan-management' + (expanded ? ' open' : '')}
@@ -329,7 +349,6 @@ export function ChatGPTPage() {
                     <small>{current.label}</small>
                   </div>
                 </div>
-                {current.lineId && <small>授权出口 {current.exitIp}</small>}
                 <Link to="/accounts" className="text-link">
                   OS OAuth{' '}
                   {current.management

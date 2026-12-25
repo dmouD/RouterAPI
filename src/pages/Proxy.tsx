@@ -11,9 +11,9 @@ import {
   LockKeyhole,
   Network,
   ShieldCheck,
-  Trash2,
 } from 'lucide-react'
-import { Confirm, PageTitle, type Confirmation } from '../components/ui'
+import { LineMonitor } from '../components/LineMonitor'
+import { PageTitle } from '../components/ui'
 import { useWorkspace } from '../components/Workspace'
 import { message, post, submit } from '../lib/api'
 import { parseLine, validAddress } from '../lib/line'
@@ -110,11 +110,20 @@ function LineForm() {
     >
       <div>
         <h2>{w.lines.length ? '添加专属 ISP' : '配置你的第一个专属 ISP'}</h2>
-        <p>请先检测连接与出口，确认通过后再保存。首条线路自动设为默认。</p>
+        <p>
+          检测通过后可保存，首条线路自动设为默认。保存后每 5
+          分钟自动检测一次出口，可随时调整间隔或关闭。检测不调用模型。
+        </p>
       </div>
       <label className="field" data-tour="line">
         ISP 名称
-        <input value={name} maxLength={64} onChange={(e) => setName(e.target.value)} required />
+        <input
+          id="isp-name"
+          value={name}
+          maxLength={64}
+          onChange={(e) => setName(e.target.value)}
+          required
+        />
       </label>
       <div className="row wrap">
         {['Plus主力', 'Pro专线'].map((s) => (
@@ -260,91 +269,6 @@ function LineForm() {
   )
 }
 
-function LineList() {
-  const { workspace: w, perform, notify } = useWorkspace()
-  const [testing, setTesting] = useState('')
-  const [pending, setPending] = useState<Confirmation | null>(null)
-  if (!w.lines.length) return null
-  return (
-    <div className="panel line-list">
-      <div className="panel-head">
-        <h2>专属 ISP 出口</h2>
-        <Link className="btn small primary" to="/accounts">
-          添加账号
-          <ArrowRight />
-        </Link>
-      </div>
-      {w.lines.map((l, i) => {
-        const used = !!l.planBindings || w.accounts.some((a) => a.lineId === l.id)
-        return (
-          <div className="resource-row" key={l.id}>
-            <div>
-              <div className="row wrap">
-                <b>{l.name}</b>
-                {!i && <span className="badge green">默认</span>}
-              </div>
-              <small>
-                {l.healthy
-                  ? '出口 ' +
-                    l.exitIp +
-                    (l.country ? ' ' + l.country : '') +
-                    ' · ' +
-                    l.latency +
-                    ' ms'
-                  : '线路不可用'}{' '}
-                · {new Date(l.checkedAt).toLocaleString('zh-CN')}
-              </small>
-              <small>
-                {l.host}:{l.port} · {used ? '正在使用' : '未绑定'} {l.note}
-              </small>
-            </div>
-            <div className="row wrap">
-              <button
-                className="btn small"
-                disabled={!!testing}
-                onClick={async () => {
-                  setTesting(l.id)
-                  await perform('lines/recheck', { id: l.id }, '已更新出口检测结果')
-                  setTesting('')
-                }}
-              >
-                {testing === l.id ? '检测中…' : '重新检测'}
-              </button>
-              {i !== 0 && (
-                <button
-                  className="btn small"
-                  onClick={() => void perform('lines/default', { id: l.id }, '已设为默认线路')}
-                >
-                  设为默认
-                </button>
-              )}
-              <button
-                className="icon-button"
-                aria-label={'删除线路 ' + l.name}
-                onClick={() => {
-                  if (used) {
-                    notify('该线路仍有关联账号，请先移除或重新绑定账号。', true)
-                    return
-                  }
-                  setPending({
-                    title: '删除线路',
-                    description: `确认删除「${l.name}」？此操作无法撤销。`,
-                    confirm: '删除',
-                    action: () => void perform('lines/delete', { id: l.id }, '已删除线路'),
-                  })
-                }}
-              >
-                <Trash2 />
-              </button>
-            </div>
-          </div>
-        )
-      })}
-      <Confirm value={pending} close={() => setPending(null)} />
-    </div>
-  )
-}
-
 export function ProxyPage() {
   const { workspace: w } = useWorkspace()
   return (
@@ -360,11 +284,9 @@ export function ProxyPage() {
           服务端加密存储
         </span>
       </PageTitle>
+      <LineMonitor />
       <div className="two-col">
-        <div className="stack">
-          <LineList />
-          <LineForm key={w.lines.length} />
-        </div>
+        <LineForm key={w.lines.length} />
         <div className="stack">
           <section className="panel line-rules stack-sm">
             <div className="row">
@@ -377,8 +299,7 @@ export function ProxyPage() {
               </div>
             </div>
             <p>
-              该 ISP
-              仅服务于你一个人的私人池。当代理故障时系统将直接阻断保护，绝不借用其他用户代理，也绝不裸连直连。
+              仅在你为账号启用自动切换后，主线路不可用时新请求才会使用备用线路。代理故障不会触发直连、借用他人线路或重发已送出的请求。
             </p>
             <p>
               <Check />
@@ -395,8 +316,9 @@ export function ProxyPage() {
           </section>
           <div className="warning">
             <strong>请使用可信代理</strong>
-            出口检测和 API Key 调用经绑定的代理完成。个人 ChatGPT
-            授权时请手动设置浏览器代理，本机对话直连 OpenAI。
+            API Key 和已绑定 ISP 的 ChatGPT 账号通过对应线路调用模型。ChatGPT
+            的授权码兑换、令牌续期和撤销也使用绑定线路。未绑定的个人连接从本机直连 OpenAI。
+            浏览器代理需手动设置，Codex 额度管理使用独立连接。
           </div>
           <section className="panel line-demo stack">
             <div className="row">

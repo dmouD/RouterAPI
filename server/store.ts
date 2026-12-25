@@ -128,6 +128,35 @@ export class Store {
         this.run(
           "ALTER TABLE keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt'))",
         )
+      // 老实例与新实例共用同一组增量字段。历史用量无法确定出口，保留空值。
+      const addColumns = (table: string, fields: Record<string, string>) => {
+        const columns = new Set(
+          this.all<{ name: string }>('SELECT name FROM pragma_table_info(?)', table).map(
+            (c) => c.name,
+          ),
+        )
+        for (const [name, type] of Object.entries(fields))
+          if (!columns.has(name)) this.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
+      }
+      addColumns('lines', {
+        intervalMinutes: 'INTEGER NOT NULL DEFAULT 5',
+        previousIp: "TEXT NOT NULL DEFAULT ''",
+        changedAt: 'INTEGER NOT NULL DEFAULT 0',
+        failures: 'INTEGER NOT NULL DEFAULT 0',
+      })
+      for (const table of ['accounts', 'chatgpt_lines'])
+        addColumns(table, {
+          backupLineId: 'TEXT REFERENCES lines(id)',
+          backupExitIp: 'TEXT',
+          policy: "TEXT NOT NULL DEFAULT 'primary' CHECK(policy IN ('primary','auto','backup'))",
+        })
+      addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER' })
+      this.run(
+        'CREATE INDEX IF NOT EXISTS usage_lines ON usage(owner,lineId,status,lineDuration) WHERE lineId IS NOT NULL',
+      )
+      this.run(
+        'CREATE INDEX IF NOT EXISTS due_lines ON lines(checkedAt + intervalMinutes * 60000) WHERE intervalMinutes > 0',
+      )
     })
     const tag = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'check')
     if (!tag) this.run('INSERT INTO meta VALUES (?,?)', 'check', this.seal('meta', 'routerapi'))

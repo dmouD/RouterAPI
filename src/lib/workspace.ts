@@ -3,9 +3,17 @@ import * as z from 'zod/mini'
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
 export const benchmarkNames = ['鹈鹕测试', '糖果测试', '字符测试'] as const
 export const strengths = ['default', 'low', 'medium', 'high', 'xhigh'] as const
+export const checkIntervals = [0, 1, 5, 15, 30, 60] as const
+export const routePolicies = ['primary', 'auto', 'backup'] as const
+export type RoutePolicy = (typeof routePolicies)[number]
 const str = z.string(),
   num = z.number(),
   bool = z.boolean()
+export const routeFields = {
+  backupLineId: z.optional(str),
+  backupExitIp: z.optional(str),
+  policy: z.optional(z.enum(routePolicies)),
+}
 const line = z.object({
   id: str,
   name: str,
@@ -15,6 +23,20 @@ const line = z.object({
   exitIp: str,
   country: z.optional(str),
   planBindings: z.optional(num),
+  backupBindings: z.optional(num),
+  intervalMinutes: z.optional(num),
+  nextCheckAt: z.optional(num),
+  previousIp: z.optional(str),
+  changedAt: z.optional(num),
+  failures: z.optional(num),
+  metrics: z.optional(
+    z.object({
+      requests: num,
+      successes: num,
+      failures: num,
+      averageMs: z.nullable(num),
+    }),
+  ),
   checkedAt: num,
   latency: num,
   healthy: bool,
@@ -32,6 +54,7 @@ export const rateSample = z.object({
 })
 export type RateSample = z.infer<typeof rateSample>
 const account = z.object({
+  ...routeFields,
   id: str,
   name: str,
   lineId: str,
@@ -55,6 +78,7 @@ const key = z.object({
 })
 const usage = z.object({
   id: str,
+  lineId: z.optional(z.nullable(str)),
   keyId: str,
   keyName: str,
   accountName: str,
@@ -124,10 +148,36 @@ export function isPlanTask(task: Usage['task']) {
   return task === 'ChatGPT 对话' || task === 'ChatGPT 质检' || task === 'ChatGPT API'
 }
 
-export function availableAccounts(w: Pick<Workspace, 'lines' | 'accounts'>) {
-  return w.accounts.filter(
-    (a) => a.status === '正常' && w.lines.some((l) => l.id === a.lineId && l.healthy),
+export type OutletBinding = {
+  lineId?: string | null
+  exitIp?: string | null
+  backupLineId?: string | null
+  backupExitIp?: string | null
+  policy?: RoutePolicy | null
+}
+
+// 前端显示、服务端调度和发起请求前的最后核对使用同一选择规则。
+export function selectOutlet<T extends { id: string; healthy: boolean | number; exitIp: string }>(
+  binding: OutletBinding,
+  lines: readonly T[],
+): T | undefined {
+  if (!binding.lineId) return
+  if (binding.policy !== 'backup') {
+    const primary = lines.find(
+      (l) =>
+        l.id === binding.lineId &&
+        l.healthy &&
+        (binding.exitIp == null || l.exitIp === binding.exitIp),
+    )
+    if (primary || binding.policy !== 'auto') return primary
+  }
+  if (!binding.backupExitIp || binding.backupLineId === binding.lineId) return
+  return lines.find(
+    (l) => l.id === binding.backupLineId && l.healthy && l.exitIp === binding.backupExitIp,
   )
+}
+export function availableAccounts(w: Pick<Workspace, 'lines' | 'accounts'>) {
+  return w.accounts.filter((a) => a.status === '正常' && selectOutlet(a, w.lines))
 }
 export function catalog(
   accounts: Pick<Account, 'id' | 'status' | 'models' | 'probeModel'>[],

@@ -175,7 +175,8 @@ export class PlanOAuth {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
-    }).catch(() => {
+    }).catch((error) => {
+      if (error instanceof Problem && [409, 502].includes(error.status)) throw error
       throw new Problem(502, '无法连接 OpenAI 授权服务，请稍后重试')
     })
     const data: unknown = await result.json().catch(() => null)
@@ -287,7 +288,8 @@ export class PlanOAuth {
         })
         await res.body?.cancel()
         if (res.status < 500) return res.status === 200
-      } catch {
+      } catch (error) {
+        if (error instanceof Problem && error.status < 500) return false
         /* 最多重试一次，避免退出时持续阻塞。 */
       }
     }

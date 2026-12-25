@@ -153,7 +153,8 @@ test('号池内确认 ISP、独立浏览器主授权、核对管理权限并手�
   await expect(dialog).toHaveCount(0)
   await expect(page.locator('.account-list')).toContainText('主授权已连接')
   await expect(page.locator('.account-list')).toContainText('OS OAuth 待授权')
-  await expect(page.locator('.account-list')).toContainText('ISP-1 · Plus主力')
+  const outlet = '绑定 ISP · ISP-1 · Plus主力 · 203.0.113.37'
+  await expect(page.locator('.account-list')).toContainText(outlet)
   expect((await post(page.request, 'chatgpt/status')).profiles[0].lineId).toBe(line.id)
   expect((await state(page.request)).workspace?.accounts).toEqual([])
   await page.reload()
@@ -176,6 +177,7 @@ test('号池内确认 ISP、独立浏览器主授权、核对管理权限并手�
   await expect(page).toHaveURL(/\/chatgpt$/)
   await page.getByRole('button', { name: '知道了' }).click()
   await expect(page.getByLabel('套餐模型', { exact: true })).toHaveValue('test-model')
+  await expect(page.getByText('套餐出口 · ' + outlet)).toBeVisible()
   await page.getByRole('button', { name: '重新授权' }).click()
   await expect(dialog).toContainText('ISP-1 · Plus主力')
 })
@@ -631,7 +633,7 @@ test('完整双授权、管理额度、质检入池、套餐密钥、接入指�
   await expect(code).toContainText('X-RouterAPI-Profile')
   await code.getByRole('button').click()
   const copied = await page.evaluate(() => navigator.clipboard.readText())
-  expect(copied).toBe(await code.locator('pre').innerText())
+  expect(copied.replaceAll('\r\n', '\n')).toBe(await code.locator('pre').innerText())
   expect(copied.includes(value)).toBe(false)
   await page.screenshot({
     path: info.outputPath('plan-guide.png'),

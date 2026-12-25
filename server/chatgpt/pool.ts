@@ -3,11 +3,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { idField, modelField, Problem, requireThat, type Config } from '../config.ts'
 import { json, personalAccess, readJson } from '../http.ts'
-import { measure } from '../meter.ts'
-import type { APIKey } from '../repository.ts'
+import { measure, type LineAttempt } from '../meter.ts'
+import { lineStates, routedLine, type APIKey } from '../repository.ts'
+import { selectOutlet, type OutletBinding } from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, type PlanEvent } from './inference.ts'
-import { enabled, type PlanFetch } from './oauth.ts'
+import { enabled } from './oauth.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
 
 const record = z.record(z.string(), z.unknown())
@@ -114,14 +115,12 @@ export class PlanPool {
   private db: Store
   private profiles: Profiles
   private config: Config
-  private network: PlanFetch
   private cursor = new Map<string, number>()
   private active = new Set<Request>()
-  constructor(db: Store, profiles: Profiles, config: Config, network: PlanFetch) {
+  constructor(db: Store, profiles: Profiles, config: Config) {
     this.db = db
     this.profiles = profiles
     this.config = config
-    this.network = network
   }
   set(owner: string, profileId: string, join: boolean) {
     this.db.atomic(() => {
@@ -132,6 +131,7 @@ export class PlanPool {
           409,
           '请先完成 ChatGPT 套餐主授权',
         )
+        if (account.lineId) routedLine(this.db, owner, account)
         requireThat(
           this.db.one('SELECT 1 FROM chatgpt_checks WHERE profileId=? AND status=200', profileId),
           409,
@@ -181,12 +181,18 @@ export class PlanPool {
         paused.paused === 429 ? 429 : 403,
         'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
       )
-    return this.db.all<Member>(
-      `SELECT p.profileId,p.membership,c.model FROM chatgpt_pool p
+    const lines = lineStates(this.db, owner)
+    return this.db
+      .all<Member & OutletBinding>(
+        `SELECT p.profileId,p.membership,c.model,b.lineId,b.exitIp,b.backupLineId,b.backupExitIp,b.policy
+      FROM chatgpt_pool p
       JOIN chatgpt_checks c ON c.profileId=p.profileId AND c.status=200
-      WHERE p.owner=? AND p.paused=0 ORDER BY p.rowid,c.checkedAt DESC`,
-      owner,
-    )
+      LEFT JOIN chatgpt_lines b ON b.owner=p.owner AND b.profileId=p.profileId
+      WHERE p.owner=? AND p.paused=0
+      ORDER BY p.rowid,c.checkedAt DESC`,
+        owner,
+      )
+      .filter((m) => m.lineId == null || selectOutlet(m, lines))
   }
   private select(owner: string, model: string, pin?: string) {
     const eligible = this.members(owner).filter(
@@ -248,8 +254,14 @@ export class PlanPool {
     const start = Date.now()
     let status = 502
     let result: unknown
+    let line: LineAttempt | undefined
     try {
-      const { token } = await this.profiles.access(owner, profileId, { membership, signal })
+      const access = await this.profiles.access(owner, profileId, {
+        membership,
+        signal,
+      })
+      const { network, token } = access
+      line = access.line
       this.checkKey(key)
       requireThat(
         !res.destroyed &&
@@ -259,7 +271,7 @@ export class PlanPool {
         '套餐号池已变更，已取消此次调用',
       )
       res.setHeader('x-routerapi-profile', profileId)
-      const completed = await responses(this.network, token, signal, payload, async (frame) => {
+      const completed = await responses(network, token, signal, payload, async (frame) => {
         if (!stream) return
         if (!res.headersSent)
           res.writeHead(200, {
@@ -318,6 +330,7 @@ export class PlanPool {
         this.config,
         {
           key,
+          line,
           accountName: profileLabel(profileId),
           model,
           stream,

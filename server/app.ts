@@ -11,6 +11,7 @@ import { Gateway } from './gateway.ts'
 import { json, readJson, validateHost, personalAccess } from './http.ts'
 import { publicState } from './repository.ts'
 import { Resources } from './resources.ts'
+import { setRoute } from './routes.ts'
 import { Store } from './store.ts'
 
 type Next = () => void
@@ -39,10 +40,17 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
         .finally(() => {
           jobs = undefined
         })
-    if (config.origin) return jobs
+    const health = resources.health
+      .tick(now)
+      .catch(() => console.error('线路健康检测未完成，请检查数据库状态'))
     return Promise.all([
       jobs,
-      chatgpt.management.tick().catch(() => console.error('管理额度同步未完成，请检查数据库状态')),
+      health,
+      config.origin
+        ? undefined
+        : chatgpt.management
+            .tick()
+            .catch(() => console.error('管理额度同步未完成，请检查数据库状态')),
     ])
   }
   const timer = setInterval(tick, 30000)
@@ -120,6 +128,18 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
       }
       if (path.startsWith('/api/lines/'))
         return json(res, await resources.lines(owner, path, input))
+      if (path === '/api/accounts/route')
+        return json(
+          res,
+          await setRoute(
+            db,
+            owner,
+            'api',
+            input,
+            (id) => resources.recheck(owner, id),
+            () => !res.destroyed && auth.current(req)?.id === owner,
+          ),
+        )
       if (path.startsWith('/api/accounts/'))
         return json(res, await resources.account(owner, path, input))
       if (path.startsWith('/api/keys/'))
@@ -161,8 +181,7 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
     tick,
     close: async () => {
       clearInterval(timer)
-      await chatgpt.close()
-      await jobs
+      await Promise.all([resources.health.close(), chatgpt.close(), jobs])
       db.close()
     },
   }

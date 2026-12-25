@@ -8,7 +8,7 @@ import { clientIp, json, readJson } from './http.ts'
 import {
   accounts,
   connection,
-  lineById,
+  routedLine,
   ready,
   upstreamKey,
   type APIKey,
@@ -222,23 +222,25 @@ export class Gateway {
     requireThat(!streaming || (res && endpoint === '/v1/responses'), 400, '此请求不支持流式输出')
     const body = Buffer.from(JSON.stringify(raw))
     const list = this.candidates(key.owner, model, previous)
-    for (const [i, account] of list.entries()) {
+    for (const [i, candidate] of list.entries()) {
       requireThat(
         this.db.one('SELECT 1 FROM keys WHERE owner=? AND id=? AND active=1', key.owner, key.id),
         401,
         '密钥已停用或删除',
       )
-      if (
-        i > 0 &&
-        !ready(this.db, key.owner).some(
-          (a) => a.id === account.id && a.sealed === account.sealed && a.models.includes(model),
-        )
-      )
-        continue
-      const route = lineById(this.db, key.owner, account.lineId)
+      const account =
+        i === 0
+          ? candidate
+          : ready(this.db, key.owner).find(
+              (a) =>
+                a.id === candidate.id && a.sealed === candidate.sealed && a.models.includes(model),
+            )
+      if (!account) continue
+      const route = routedLine(this.db, key.owner, account)
       const conn = connection(this.db, route)
       const trace: Trace = {
         key,
+        line: { id: route.id },
         accountName: account.name,
         model,
         endpoint,

@@ -10,7 +10,9 @@ test('指南使用当前站点，标签页与复制内容同步', async ({ page,
   await page.getByRole('button', { name: 'Bash / macOS' }).click()
   await page.getByRole('button', { name: '复制启动命令' }).click()
   await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .poll(async () =>
+      (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'),
+    )
     .toBe('export OPENAI_API_KEY="YOUR_API_KEY"\ncodex')
   await page.getByRole('tab', { name: 'Cockpit Tools' }).click()
   await expect(page.locator('pre')).toContainText('"auth_mode": "apikey"')

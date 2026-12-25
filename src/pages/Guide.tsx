@@ -547,11 +547,16 @@ function PlanGuide() {
   const keys = workspace.keys.filter((k) => k.active && k.scope === 'chatgpt')
   const [client, setClient] = useState<PlanClient>('cURL')
   const [selected, setSelected] = useState('')
-  const [pinned, setPinned] = useState('')
+  const [pin, setPin] = useState('')
   const paused = profiles.some((p) => p.pool?.paused)
-  const eligible = profiles.filter((p) => p.pool && poolModels([p]).length)
-  const pin = eligible.some((p) => p.id === pinned) ? pinned : ''
-  const models = paused ? [] : poolModels(eligible.filter((p) => !pin || p.id === pin))
+  const eligible = profiles.filter((p) => p.pool && poolModels([p], workspace.lines).length)
+  const missingPin = !!pin && !eligible.some((p) => p.id === pin)
+  const models = paused
+    ? []
+    : poolModels(
+        eligible.filter((p) => !pin || p.id === pin),
+        workspace.lines,
+      )
   const model = models.includes(selected) ? selected : (models[0] ?? '')
   return (
     <>
@@ -592,9 +597,11 @@ function PlanGuide() {
                 <div className="warning">
                   {paused
                     ? '套餐号池已暂停，请先核对账号权限和用量。'
-                    : !model
-                      ? '在「我的号池」中完成主授权和模型质检，再选择「加入套餐号池」。'
-                      : ''}
+                    : missingPin
+                      ? '指定账号不可用，请检查绑定线路和号池状态，或手动选择其他账号。'
+                      : !model
+                        ? '在「我的号池」核对线路、完成主授权和模型质检，再选择「加入套餐号池」。'
+                        : ''}
                   {!keys.length && ' 请创建一把 ChatGPT 套餐密钥。'}
                 </div>
               )}
@@ -615,9 +622,14 @@ function PlanGuide() {
                   <select
                     value={pin}
                     disabled={paused || !eligible.length}
-                    onChange={(e) => setPinned(e.target.value)}
+                    onChange={(e) => setPin(e.target.value)}
                   >
                     <option value="">按模型轮流分配</option>
+                    {missingPin && (
+                      <option value={pin} disabled>
+                        指定账号不可用
+                      </option>
+                    )}
                     {eligible.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label} · {p.email}
@@ -641,8 +653,8 @@ function PlanGuide() {
                 </label>
               </div>
               <small>
-                选择指定账号后，示例会用 X-RouterAPI-Profile
-                固定该账号。该请求头只在本机使用，不改变密钥的权限范围。
+                套餐请求使用账号绑定的 ISP，未绑定的账号从本机直连 OpenAI。指定账号后，示例会用
+                X-RouterAPI-Profile 固定该账号。该请求头只在本机使用，不改变密钥的权限范围。
               </small>
             </section>
             <section className="panel padded stack">
