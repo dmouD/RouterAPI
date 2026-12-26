@@ -37,27 +37,35 @@ services:
       ROUTER_PROXY_EXTERNAL_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
       ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS: ${ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS:-}
       ROUTER_CONFIG_FILE: ${ROUTER_CONFIG_FILE:-}
-      ROUTER_SMTP_ENABLED: ${ROUTER_SMTP_ENABLED:-false}
-      ROUTER_SMTP_USERNAME: ${ROUTER_SMTP_USERNAME:-}
-      ROUTER_SMTP_FROM_ADDRESS: ${ROUTER_SMTP_FROM_ADDRESS:-}
-      ROUTER_SMTP_PASSWORD: ${ROUTER_SMTP_PASSWORD:-}
-      ROUTER_SMTP_DISPLAY_NAME: ${ROUTER_SMTP_DISPLAY_NAME:-routerapi}
-      ROUTER_SMTP_HOST: ${ROUTER_SMTP_HOST:-}
-      ROUTER_SMTP_PORT: ${ROUTER_SMTP_PORT:-994}
-      ROUTER_SMTP_ENCRYPTION: ${ROUTER_SMTP_ENCRYPTION:-ssl}
+    # 注意：SMTP 变量经 env_file (.env) 自动透传，避免在此写空默认值覆盖 /var/lib/routerapi/config.toml。
     volumes:
       - routerapi-data:/var/lib/routerapi
-    networks:
-      - internal
-      - default
     read_only: true
     tmpfs:
       - /tmp
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:5173/api/session').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 3
     security_opt:
       - no-new-privileges:true
 
   routerapi-proxy:
     profiles: ['proxy']
+    depends_on:
+      routerapi:
+        condition: service_started
+    # 与 routerapi 共享网络命名空间，控制面与受管 SOCKS5 端口均仅在 127.0.0.1 回环可达，无需对外暴露。
+    network_mode: 'service:routerapi'
     build:
       context: .
       dockerfile: deploy/Dockerfile.proxy
@@ -65,17 +73,15 @@ services:
         PROXY_CORE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
     restart: unless-stopped
     environment:
-      SIDECAR_HOST: '0.0.0.0'
+      SIDECAR_HOST: '127.0.0.1'
       SIDECAR_PORT: '10900'
       SIDECAR_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
       SIDECAR_BIN: /usr/local/bin/${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
-      SIDECAR_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-replace-with-at-least-16-random-chars}
+      SIDECAR_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-}
+      SIDECAR_TRUSTED_PROXIES: ${ROUTER_TRUSTED_PROXIES:-}
       SIDECAR_ALLOW_INSECURE: ${ROUTER_ALLOW_INSECURE_PROXY:-0}
       SIDECAR_IDLE_MS: ${ROUTER_PROXY_CORE_IDLE_MS:-600000}
-    networks:
-      - internal
-      - default
-    # 不向宿主机/公网暴露控制面与 SOCKS5 端口，不挂载 Docker Socket，不访问数据库。
+    # 独立文件系统，不挂载 Docker Socket，不访问数据库或主密钥。
     read_only: true
     tmpfs:
       - /tmp
@@ -84,10 +90,6 @@ services:
     pids_limit: 128
     security_opt:
       - no-new-privileges:true
-
-networks:
-  internal:
-    internal: true
 
 volumes:
   routerapi-data:
