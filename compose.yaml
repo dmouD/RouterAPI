@@ -1,0 +1,93 @@
+# 使用方式：
+#   1. cp .env.example .env 并按需编辑（默认自动读取当前目录的 .env）
+#   2. 基础版（模式 1 已有 SOCKS5H 代理）：
+#        docker compose up -d
+#   3. 增强版（在 .env 设置 COMPOSE_PROFILES=proxy 或命令行传 --profile proxy）：
+#        docker compose up -d
+#      （切换 sing-box / mihomo 后请加 --build 重建 Sidecar 容器）
+#
+# 生产环境建议对所有镜像追加 @sha256:<digest> 锁定，避免未验收升级。
+
+services:
+  routerapi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - '127.0.0.1:${PORT:-5173}:5173'
+    environment:
+      PORT: '5173'
+      HOST: '0.0.0.0'
+      ROUTER_DATA_DIR: /var/lib/routerapi
+      ROUTER_PUBLIC_ORIGIN: ${ROUTER_PUBLIC_ORIGIN:-http://127.0.0.1:5173}
+      ROUTER_ALLOW_INSECURE_HTTP: ${ROUTER_ALLOW_INSECURE_HTTP:-0}
+      ROUTER_ALLOW_REMOTE_PLAN: ${ROUTER_ALLOW_REMOTE_PLAN:-0}
+      ROUTER_TRUST_REAL_IP: ${ROUTER_TRUST_REAL_IP:-0}
+      ROUTER_TRUSTED_PROXIES: ${ROUTER_TRUSTED_PROXIES:-}
+      ROUTER_PROXY_CORE_MODE: ${ROUTER_PROXY_CORE_MODE:-auto}
+      ROUTER_PROXY_CORE_IDLE_MS: ${ROUTER_PROXY_CORE_IDLE_MS:-600000}
+      ROUTER_PROXY_CORE_MAX_PROCS: ${ROUTER_PROXY_CORE_MAX_PROCS:-16}
+      ROUTER_ALLOW_INSECURE_PROXY: ${ROUTER_ALLOW_INSECURE_PROXY:-0}
+      ROUTER_PROXY_EXTERNAL_URL: ${ROUTER_PROXY_EXTERNAL_URL:-}
+      ROUTER_PROXY_EXTERNAL_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-}
+      ROUTER_PROXY_EXTERNAL_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS: ${ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS:-}
+      ROUTER_CONFIG_FILE: ${ROUTER_CONFIG_FILE:-}
+      ROUTER_SMTP_ENABLED: ${ROUTER_SMTP_ENABLED:-false}
+      ROUTER_SMTP_USERNAME: ${ROUTER_SMTP_USERNAME:-}
+      ROUTER_SMTP_FROM_ADDRESS: ${ROUTER_SMTP_FROM_ADDRESS:-}
+      ROUTER_SMTP_PASSWORD: ${ROUTER_SMTP_PASSWORD:-}
+      ROUTER_SMTP_DISPLAY_NAME: ${ROUTER_SMTP_DISPLAY_NAME:-routerapi}
+      ROUTER_SMTP_HOST: ${ROUTER_SMTP_HOST:-}
+      ROUTER_SMTP_PORT: ${ROUTER_SMTP_PORT:-994}
+      ROUTER_SMTP_ENCRYPTION: ${ROUTER_SMTP_ENCRYPTION:-ssl}
+    volumes:
+      - routerapi-data:/var/lib/routerapi
+    networks:
+      - internal
+      - default
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  routerapi-proxy:
+    profiles: ['proxy']
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.proxy
+      args:
+        PROXY_CORE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+    restart: unless-stopped
+    environment:
+      SIDECAR_HOST: '0.0.0.0'
+      SIDECAR_PORT: '10900'
+      SIDECAR_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      SIDECAR_BIN: /usr/local/bin/${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      SIDECAR_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-replace-with-at-least-16-random-chars}
+      SIDECAR_ALLOW_INSECURE: ${ROUTER_ALLOW_INSECURE_PROXY:-0}
+      SIDECAR_IDLE_MS: ${ROUTER_PROXY_CORE_IDLE_MS:-600000}
+    networks:
+      - internal
+      - default
+    # 不向宿主机/公网暴露控制面与 SOCKS5 端口，不挂载 Docker Socket，不访问数据库。
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/routerapi-proxy
+    mem_limit: 512m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  internal:
+    internal: true
+
+volumes:
+  routerapi-data:

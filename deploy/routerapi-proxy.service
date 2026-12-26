@@ -1,0 +1,24 @@
+[Unit]
+Description=RouterAPI Proxy Sidecar
+After=network.target
+
+[Service]
+Type=simple
+User=routerapi-proxy
+Group=routerapi-proxy
+WorkingDirectory=/opt/routerapi-proxy/current
+EnvironmentFile=/etc/routerapi/proxy.env
+ExecStart=/usr/bin/node --experimental-strip-types server/proxy/sidecar.ts
+RuntimeDirectory=routerapi-proxy
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
