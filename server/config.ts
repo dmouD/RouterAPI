@@ -1,6 +1,8 @@
+import { realpathSync } from 'node:fs'
 import { isIP } from 'node:net'
-import { resolve, sep } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { loadSmtpConfigFile, smtpEncryptions, type SmtpEncryption } from './config-file.ts'
 
 export class Problem extends Error {
   status: number
@@ -36,6 +38,46 @@ const rates = z.record(
     output: z.number().nonnegative(),
   }),
 )
+export interface SmtpConfig {
+  enabled: boolean
+  username: string
+  fromAddress: string
+  password: string
+  displayName: string
+  host: string
+  port: number
+  encryption: SmtpEncryption
+}
+
+export interface ProxyCoreConfig {
+  defaultBackend: 'auto' | 'local' | 'external'
+  allowInsecure: boolean
+  local?: {
+    type: 'sing-box' | 'mihomo'
+    bin: string
+    idleMs: number
+    maxProcesses: number
+  }
+  external?:
+    | {
+        mode: 'sidecar'
+        url: string
+        token: string
+        engine: 'sing-box' | 'mihomo'
+        allowedSocksHosts: string[]
+      }
+    | {
+        mode: 'config'
+        configPath: string
+        socksHost: string
+        socksPort: number
+        engine: 'sing-box' | 'mihomo'
+        reloadUrl?: string
+        reloadToken?: string
+        allowWatcher: boolean
+      }
+}
+
 export interface Config {
   directory: string
   host: string
@@ -46,11 +88,234 @@ export interface Config {
   upstream: string
   checkUrl: string
   trustedProxies: string[]
+  proxyCore?: ProxyCoreConfig
+  smtp?: SmtpConfig
   ca?: string
   timeout: number
   masterKey?: string
   rates: z.infer<typeof rates>
 }
+function parseCoreEngine(
+  raw: string | undefined,
+  bin?: string,
+  strict = false,
+): 'sing-box' | 'mihomo' {
+  const value = raw?.trim().toLowerCase()
+  if (value) {
+    requireThat(
+      value === 'sing-box' || value === 'mihomo',
+      500,
+      '代理核心类型仅支持 sing-box 或 mihomo',
+    )
+    return value
+  }
+  requireThat(!strict, 500, '必须显式指定代理核心类型（sing-box 或 mihomo）')
+  if (bin && /mihomo|clash/i.test(bin)) return 'mihomo'
+  return 'sing-box'
+}
+
+function isLoopbackHost(hostname: string) {
+  const h = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1'
+}
+
+function controlEndpoint(raw: string) {
+  const url = new URL(raw)
+  requireThat(
+    (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHost(url.hostname))) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash,
+    500,
+    '外置代理控制地址须为 HTTPS 或本机回环 HTTP，且不能包含凭据或查询参数',
+  )
+  return url.href.replace(/\/$/, '')
+}
+
+function assertOutsideWebRoots(targetPath: string, label: string) {
+  const resolved = resolve(targetPath)
+  let realParent = resolved
+  try {
+    realParent = realpathSync(dirname(resolved))
+  } catch {
+    realParent = dirname(resolved)
+  }
+  for (const dir of ['src', 'dist', 'node_modules']) {
+    const root = resolve(dir)
+    requireThat(
+      resolved !== root &&
+        !resolved.startsWith(root + sep) &&
+        realParent !== root &&
+        !realParent.startsWith(root + sep),
+      500,
+      `${label}必须位于 Web 目录（src/dist/node_modules）之外`,
+    )
+  }
+}
+
+function parseSmtp(env: NodeJS.ProcessEnv, directory: string): SmtpConfig | undefined {
+  const fileRaw = loadSmtpConfigFile(directory, env.ROUTER_CONFIG_FILE?.trim())
+  const envEnabled = env.ROUTER_SMTP_ENABLED?.trim()
+  const enabled =
+    envEnabled !== undefined && envEnabled !== ''
+      ? envEnabled === '1' || envEnabled.toLowerCase() === 'true'
+      : Boolean(fileRaw.enabled)
+  if (!enabled) return undefined
+
+  const host = (env.ROUTER_SMTP_HOST?.trim() || fileRaw.smtp_host || '').trim()
+  const portRaw =
+    env.ROUTER_SMTP_PORT?.trim() || (fileRaw.smtp_port ? String(fileRaw.smtp_port) : '')
+  const port = z.coerce.number().int().min(1).max(65535).parse(portRaw)
+  const encRaw = (env.ROUTER_SMTP_ENCRYPTION?.trim() || fileRaw.encryption || 'ssl').toLowerCase()
+  requireThat(
+    (smtpEncryptions as readonly string[]).includes(encRaw),
+    500,
+    'SMTP encryption 仅支持 ssl、starttls 或 none',
+  )
+  const username = (env.ROUTER_SMTP_USERNAME?.trim() || fileRaw.username || '').trim()
+  const fromAddress = (
+    env.ROUTER_SMTP_FROM_ADDRESS?.trim() ||
+    fileRaw.from_address ||
+    username
+  ).trim()
+  const password = env.ROUTER_SMTP_PASSWORD ?? fileRaw.password ?? ''
+  const displayName = (
+    env.ROUTER_SMTP_DISPLAY_NAME?.trim() ||
+    fileRaw.display_name ||
+    'RouterAPI'
+  ).trim()
+  requireThat(host && fromAddress, 500, '启用 SMTP 时必须填写 smtp_host 与 from_address')
+  requireThat(z.email().safeParse(fromAddress).success, 500, 'SMTP from_address 邮箱格式无效')
+  return {
+    enabled: true,
+    username,
+    fromAddress,
+    password,
+    displayName,
+    host,
+    port,
+    encryption: encRaw as SmtpEncryption,
+  }
+}
+
+function proxyCoreSettings(env: NodeJS.ProcessEnv, dataDir: string): ProxyCoreConfig {
+  const defaultRaw = (env.ROUTER_PROXY_CORE_MODE || 'auto').trim().toLowerCase()
+  requireThat(
+    defaultRaw === 'auto' ||
+      defaultRaw === 'local' ||
+      defaultRaw === 'external' ||
+      defaultRaw === 'off',
+    500,
+    'ROUTER_PROXY_CORE_MODE 仅支持 off、auto、local 或 external',
+  )
+  const allowInsecure = env.ROUTER_ALLOW_INSECURE_PROXY === '1'
+  if (defaultRaw === 'off') {
+    return { defaultBackend: 'auto', allowInsecure }
+  }
+
+  const localBin = env.ROUTER_PROXY_CORE_BIN?.trim()
+  const local = localBin
+    ? {
+        type: parseCoreEngine(env.ROUTER_PROXY_CORE_TYPE, localBin),
+        bin: localBin,
+        idleMs: z.coerce
+          .number()
+          .int()
+          .min(10000)
+          .max(24 * 3600 * 1000)
+          .parse(env.ROUTER_PROXY_CORE_IDLE_MS || 600000),
+        maxProcesses: z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(64)
+          .parse(env.ROUTER_PROXY_CORE_MAX_PROCS || 16),
+      }
+    : undefined
+
+  const extUrl = env.ROUTER_PROXY_EXTERNAL_URL?.trim()
+  const extToken = env.ROUTER_PROXY_EXTERNAL_TOKEN?.trim()
+  const extConfigPath = env.ROUTER_PROXY_EXTERNAL_CONFIG_PATH?.trim()
+  requireThat(
+    !(extUrl && extConfigPath),
+    500,
+    'ROUTER_PROXY_EXTERNAL_URL（Sidecar）与 ROUTER_PROXY_EXTERNAL_CONFIG_PATH（共享配置）不能同时设置',
+  )
+  const extEngine = parseCoreEngine(
+    env.ROUTER_PROXY_EXTERNAL_ENGINE || env.ROUTER_PROXY_EXTERNAL_TYPE,
+  )
+  let external: ProxyCoreConfig['external']
+  if (extUrl) {
+    requireThat(
+      extToken && extToken.length >= 16,
+      500,
+      '启用外置代理控制面时需设置至少 16 位的 ROUTER_PROXY_EXTERNAL_TOKEN',
+    )
+    const normalizedUrl = controlEndpoint(extUrl)
+    const urlHost = new URL(normalizedUrl).hostname.replace(/^\[|\]$/g, '')
+    const allowedHostsRaw = env.ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS?.trim()
+    const allowedSocksHosts = allowedHostsRaw
+      ? allowedHostsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [isIP(urlHost) === 4 ? urlHost : '127.0.0.1']
+    external = {
+      mode: 'sidecar',
+      url: normalizedUrl,
+      token: extToken,
+      engine: extEngine,
+      allowedSocksHosts,
+    }
+  } else if (extConfigPath) {
+    const resolvedConfig = resolve(extConfigPath)
+    assertOutsideWebRoots(resolvedConfig, '外置代理共享配置文件')
+    requireThat(
+      resolvedConfig !== resolve(dataDir, 'workspace.db') &&
+        resolvedConfig !== resolve(dataDir, 'master.key'),
+      500,
+      '外置代理共享配置文件不能覆盖数据库或主密钥',
+    )
+    const socksHost = (env.ROUTER_PROXY_EXTERNAL_SOCKS_HOST || '127.0.0.1').trim()
+    const socksPort = z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(65535)
+      .parse(env.ROUTER_PROXY_EXTERNAL_SOCKS_PORT || 10800)
+    requireThat(
+      isIP(socksHost) === 4,
+      500,
+      'ROUTER_PROXY_EXTERNAL_SOCKS_HOST 需要为合法的 IPv4 地址',
+    )
+    const reloadUrl = env.ROUTER_PROXY_EXTERNAL_RELOAD_URL?.trim()
+    const allowWatcher = env.ROUTER_PROXY_EXTERNAL_WATCHER === '1'
+    external = {
+      mode: 'config',
+      configPath: resolvedConfig,
+      socksHost,
+      socksPort,
+      engine: extEngine,
+      allowWatcher,
+      ...(reloadUrl ? { reloadUrl: controlEndpoint(reloadUrl) } : {}),
+      ...(env.ROUTER_PROXY_EXTERNAL_RELOAD_TOKEN?.trim()
+        ? { reloadToken: env.ROUTER_PROXY_EXTERNAL_RELOAD_TOKEN.trim() }
+        : {}),
+    }
+  }
+
+  return {
+    defaultBackend: defaultRaw,
+    allowInsecure,
+    ...(local ? { local } : {}),
+    ...(external ? { external } : {}),
+  }
+}
+
 export function settings(env: NodeJS.ProcessEnv = process.env): Config {
   const host = (env.HOST || '127.0.0.1').trim()
   requireThat(isIP(host) !== 0, 500, 'HOST 需要为合法的 IPv4 或 IPv6 监听地址')
@@ -93,6 +358,8 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Config {
       env.ROUTER_TRUSTED_PROXIES?.split(',')
         .map((v) => v.trim())
         .filter(Boolean) ?? [],
+    proxyCore: proxyCoreSettings(env, directory),
+    smtp: parseSmtp(env, directory),
     timeout: z.coerce
       .number()
       .int()

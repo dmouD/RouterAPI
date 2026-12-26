@@ -100,6 +100,11 @@ CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY,keyId TEXT NOT NULL,config TEXT NOT NULL,next INTEGER NOT NULL,error TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL,variant INTEGER NOT NULL,
  model TEXT NOT NULL,strength TEXT NOT NULL,time INTEGER NOT NULL,content TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS email_codes (
+ id TEXT PRIMARY KEY,email TEXT NOT NULL,purpose TEXT NOT NULL CHECK(purpose IN ('register','reset')),
+ codeHash TEXT NOT NULL,expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0,createdAt INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS email_codes_lookup ON email_codes(email,purpose,used,expires);
 `
 
 export class Store {
@@ -144,6 +149,9 @@ export class Store {
         previousIp: "TEXT NOT NULL DEFAULT ''",
         changedAt: 'INTEGER NOT NULL DEFAULT 0',
         failures: 'INTEGER NOT NULL DEFAULT 0',
+        protocol: "TEXT NOT NULL DEFAULT 'socks5'",
+        backend: "TEXT NOT NULL DEFAULT 'auto'",
+        summary: "TEXT NOT NULL DEFAULT ''",
       })
       for (const table of ['accounts', 'chatgpt_lines'])
         addColumns(table, {
