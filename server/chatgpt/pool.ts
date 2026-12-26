@@ -55,6 +55,134 @@ const input = z.strictObject({
   // Codex CLI / IDE 插件会附带 client_metadata（如 x-codex-installation-id）；接收后剥离，不转发给 OpenAI 公开 /v1/responses。
   client_metadata: record.nullish(),
 })
+const safeTypeName = /^[a-z][a-z0-9_]{0,40}$/
+const baselineInputTypes = new Set([
+  'message',
+  'reasoning',
+  'function_call',
+  'function_call_output',
+  'custom_tool_call',
+  'custom_tool_call_output',
+  'web_search_call',
+  'item_reference',
+  'compaction',
+])
+const baselineContentTypes = new Set([
+  'input_text',
+  'output_text',
+  'input_image',
+  'input_file',
+  'refusal',
+])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function downgradePlainAgentMessage(item: Record<string, unknown>): Record<string, unknown> | null {
+  if (!Array.isArray(item.content) || !item.content.length) return null
+  const texts: string[] = []
+  for (const part of item.content) {
+    if (!isRecord(part) || part.type !== 'input_text' || typeof part.text !== 'string') return null
+    texts.push(part.text)
+  }
+  const body = texts.join('\n')
+  if (!body.trim()) return null
+  const author = typeof item.author === 'string' ? item.author.trim() : ''
+  const recipient = typeof item.recipient === 'string' ? item.recipient.trim() : ''
+  const header =
+    author && recipient
+      ? `[agent_message from ${author} to ${recipient}]`
+      : author
+        ? `[agent_message from ${author}]`
+        : '[agent_message]'
+  return {
+    type: 'message',
+    role: 'user',
+    content: [{ type: 'input_text', text: header + '\n' + body }],
+  }
+}
+
+// 将 Codex 扩展输入项降级兼容到 OpenAI 套餐共享（Sign in with ChatGPT）公开白名单：
+// - 纯文本 agent_message 降级为普通 user message（含加密帧时不篡改，交给上游与诊断暴露）；
+// - configuration_update 折叠至请求级 reasoning.effort 并从 input 移除；
+// - compaction_trigger 与内部透传字段安全剥离。
+export function normalizePlanInput(turns: Record<string, unknown>[]) {
+  const normalized: Record<string, unknown>[] = []
+  let reasoningEffort: string | undefined
+  for (const rawItem of turns) {
+    const item =
+      'internal_chat_message_metadata_passthrough' in rawItem
+        ? Object.fromEntries(
+            Object.entries(rawItem).filter(
+              ([k]) => k !== 'internal_chat_message_metadata_passthrough',
+            ),
+          )
+        : rawItem
+    if (item.type === 'compaction_trigger') continue
+    if (item.type === 'configuration_update') {
+      const effort = isRecord(item.reasoning) ? item.reasoning.effort : undefined
+      if (typeof effort === 'string' && effort.trim().length > 0 && effort.trim().length <= 32) {
+        reasoningEffort = effort.trim()
+      }
+      continue
+    }
+    if (item.type === 'agent_message') {
+      const downgraded = downgradePlainAgentMessage(item)
+      normalized.push(downgraded ?? item)
+      continue
+    }
+    normalized.push(item.role === 'system' ? { ...item, role: 'developer' } : item)
+  }
+  return { input: normalized, reasoningEffort }
+}
+
+// 仅在 OpenAI 返回 subscription_sharing_unsupported_capability · input 时提取非敏感结构标签，
+// 不包含任何正文、参数值、URL 或密钥，便于定位具体是哪类输入项触发了限制。
+export function inspectInputCapabilities(turns: Record<string, unknown>[]): string[] {
+  const tags = new Set<string>()
+  const add = (tag: string) => {
+    if (tags.size < 6) tags.add(tag)
+  }
+  for (const item of turns) {
+    const rawType = typeof item.type === 'string' ? item.type : ''
+    const topType = safeTypeName.test(rawType) ? rawType : item.role ? 'message' : 'unknown'
+    if (rawType && !baselineInputTypes.has(topType)) add(topType)
+    if (
+      typeof item.encrypted_content === 'string' &&
+      item.encrypted_content &&
+      topType !== 'reasoning' &&
+      topType !== 'compaction'
+    ) {
+      add(`${topType}:encrypted_content`)
+    }
+    if (typeof item.namespace === 'string' && item.namespace) {
+      add(`${topType}:namespace`)
+    }
+    if (Array.isArray(item.content)) {
+      for (const part of item.content) {
+        if (!isRecord(part) || typeof part.type !== 'string') continue
+        if (!safeTypeName.test(part.type)) continue
+        if (!baselineContentTypes.has(part.type)) add(`${topType}:${part.type}`)
+        if (part.type === 'input_image' && part.detail === 'original') {
+          add('input_image:detail_original')
+        }
+      }
+    }
+    if (Array.isArray(item.output)) {
+      for (const part of item.output) {
+        if (!isRecord(part) || typeof part.type !== 'string') continue
+        if (!safeTypeName.test(part.type)) continue
+        if (part.type !== 'input_text') add(`${topType}:${part.type}`)
+        if (part.type === 'input_image' && part.detail === 'original') {
+          add('input_image:detail_original')
+        }
+      }
+    }
+  }
+  return [...tags]
+}
+
 function parseRequest(body: unknown) {
   const raw = record.parse(body)
   requireThat(raw.store !== true, 400, '套餐请求不支持保存响应，请使用 store: false')
@@ -65,11 +193,19 @@ function parseRequest(body: unknown) {
     throw new Problem(400, '套餐请求不支持该字段' + (key ? '（' + key + '）' : ''))
   }
   const { client_metadata: _ignored, ...value } = input.parse(raw)
-  const turns =
-    typeof value.input === 'string'
-      ? [{ role: 'user', content: value.input }]
-      : value.input.map((t) => (t.role === 'system' ? { ...t, role: 'developer' } : t))
-  return { ...value, input: turns }
+  if (typeof value.input === 'string') {
+    return { ...value, input: [{ role: 'user', content: value.input }] }
+  }
+  const normalized = normalizePlanInput(value.input)
+  requireThat(normalized.input.length > 0, 400, '套餐请求缺少有效的对话输入')
+  const reasoning = normalized.reasoningEffort
+    ? { ...(value.reasoning ?? {}), effort: normalized.reasoningEffort }
+    : value.reasoning
+  return {
+    ...value,
+    ...(reasoning !== undefined ? { reasoning } : {}),
+    input: normalized.input,
+  }
 }
 type Member = { profileId: string; membership: string; model: string }
 type Request = { owner: string; profileId: string; keyId: string; controller: AbortController }
@@ -428,13 +564,21 @@ export class PlanPool {
             !deadline.aborted
           if (canFailover) continue
           const upstream = error instanceof PlanError ? error : undefined
+          const capabilityHint =
+            upstream?.code === 'subscription_sharing_unsupported_capability' &&
+            upstream.param === 'input'
+              ? inspectInputCapabilities(payload.input)
+              : []
+          const baseMessage =
+            status === 499
+              ? '套餐授权或密钥已撤销，调用已中断'
+              : error instanceof Problem
+                ? error.message
+                : '未能完成套餐调用'
           const detail = {
-            message:
-              status === 499
-                ? '套餐授权或密钥已撤销，调用已中断'
-                : error instanceof Problem
-                  ? error.message
-                  : '未能完成套餐调用',
+            message: capabilityHint.length
+              ? `${baseMessage}（检测到输入项：${capabilityHint.join(', ')}）`
+              : baseMessage,
             type: status === 429 ? 'rate_limit_error' : 'request_error',
             code: upstream?.code ?? (status === 499 ? 'cancelled' : 'plan_request_failed'),
             param: upstream?.param,

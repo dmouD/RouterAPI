@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { PlanError, respond, responses, type PlanEvent } from '../../server/chatgpt/inference'
 import type { PlanFetch } from '../../server/chatgpt/oauth'
+import { inspectInputCapabilities, normalizePlanInput } from '../../server/chatgpt/pool'
 
 const chatPayload = {
   model: 'gpt-6.3-astra',
@@ -231,4 +232,74 @@ test('上游返回 HTTP 200 但省略 Content-Type 时，兼容合法 SSE 流与
   )
   expect(jsonText).toBe('ready-json')
   expect(jsonResult).toMatchObject({ id: 'resp_no_ct_json', status: 'completed' })
+})
+
+test('normalizePlanInput 降级纯文本 agent_message、折叠 configuration_update 并保留加密帧', () => {
+  const { input, reasoningEffort } = normalizePlanInput([
+    {
+      role: 'system',
+      content: 'sys',
+      internal_chat_message_metadata_passthrough: { trace: 'secret' },
+    },
+    { type: 'configuration_update', reasoning: { effort: 'medium' } },
+    { type: 'compaction_trigger' },
+    {
+      type: 'agent_message',
+      id: 'am_1',
+      author: '/root/photo_sheet',
+      recipient: '/root',
+      content: [
+        { type: 'input_text', text: '第一行' },
+        { type: 'input_text', text: '第二行' },
+      ],
+    },
+    { type: 'configuration_update', reasoning: { effort: 'xhigh' } },
+    {
+      type: 'agent_message',
+      author: '/root/worker',
+      recipient: '/root',
+      content: [{ type: 'encrypted_content', encrypted_content: 'opaque-cipher' }],
+    },
+  ])
+  expect(reasoningEffort).toBe('xhigh')
+  expect(input).toEqual([
+    { role: 'developer', content: 'sys' },
+    {
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '[agent_message from /root/photo_sheet to /root]\n第一行\n第二行',
+        },
+      ],
+    },
+    {
+      type: 'agent_message',
+      author: '/root/worker',
+      recipient: '/root',
+      content: [{ type: 'encrypted_content', encrypted_content: 'opaque-cipher' }],
+    },
+  ])
+  expect(
+    inspectInputCapabilities([
+      ...input,
+      { type: 'local_shell_call', call_id: 'c1', action: { command: ['secret-cmd'] } },
+      {
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: [
+          { type: 'input_image', image_url: 'data:image/png;base64,secret', detail: 'original' },
+        ],
+      },
+      { type: 'function_call', name: 'spawn_agent', namespace: 'collaboration', arguments: '{}' },
+    ]),
+  ).toEqual([
+    'agent_message',
+    'agent_message:encrypted_content',
+    'local_shell_call',
+    'function_call_output:input_image',
+    'input_image:detail_original',
+    'function_call:namespace',
+  ])
 })
