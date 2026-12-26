@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixture'
+import { test, expect, chooseOption, optionTexts } from './fixture'
 import { simulatedCallback } from '../integration/plan-fixture'
 
 // 只获取本机 303，不让浏览器或测试进程访问真实授权服务。
@@ -34,9 +34,9 @@ test('从我的号池连接套餐，确认用量，选择模型并发送，清�
   await expect(page).toHaveURL(/\/chatgpt$/)
   await expect(page.getByText('套餐出口 · 本机直连 OpenAI')).toBeVisible()
   const models = page.getByLabel('套餐模型', { exact: true })
-  await expect(models).toHaveValue('test-model')
-  await models.selectOption('second-model')
-  await expect(models.locator('option')).toHaveCount(2)
+  await expect(models).toHaveAttribute('data-value', 'test-model')
+  await chooseOption(models, 'second-model')
+  expect(await optionTexts(models)).toHaveLength(2)
   const draft = page.getByRole('textbox', { name: '发送给 ChatGPT 的消息' })
   const send = page.getByRole('button', { name: '发送', exact: true })
   await expect(send).toBeDisabled()
@@ -72,7 +72,7 @@ test('从我的号池连接套餐，确认用量，选择模型并发送，清�
   await expect(draft).toHaveValue('stall')
   expect(attempts).toBe(1)
   await page.reload()
-  await expect(models).toHaveValue('test-model')
+  await expect(models).toHaveAttribute('data-value', 'test-model')
   await expect(modal).toHaveCount(0)
   await expect(draft).toHaveValue('')
   expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toMatch(
@@ -87,6 +87,7 @@ test('拒绝、仅身份、补授权与切换，退出后重新登录并移除�
   await simulate(page, ['denied', 'identity'])
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/settings')
+  await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
   await page.getByRole('link', { name: '管理 ChatGPT 连接' }).click()
   const start = page.getByRole('button', { name: 'Continue with ChatGPT' })
   await expect(start).toBeVisible()
@@ -105,9 +106,12 @@ test('拒绝、仅身份、补授权与切换，退出后重新登录并移除�
   await page.getByRole('button', { name: '连接其他账号' }).click()
   await manage.click()
   const selector = page.getByLabel('选择连接')
-  await expect(selector.locator('option')).toHaveCount(2)
-  await selector.selectOption({ index: 0 })
-  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveValue('test-model')
+  expect(await optionTexts(selector)).toHaveLength(2)
+  await chooseOption(selector, { index: 0 })
+  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveAttribute(
+    'data-value',
+    'test-model',
+  )
   await page.getByRole('button', { name: '切换为暗色模式' }).click()
   await page.setViewportSize({ width: 320, height: 700 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
@@ -127,7 +131,7 @@ test('拒绝、仅身份、补授权与切换，退出后重新登录并移除�
   await manage.click()
   await page.getByRole('button', { name: '移除连接' }).click()
   await modal.getByRole('button', { name: '移除连接' }).click()
-  await expect(selector.locator('option')).toHaveCount(1)
+  expect(await optionTexts(selector)).toHaveLength(1)
 })
 
 test('终端和网页使用同一授权，断开后禁止请求', async ({ page, baseURL }) => {

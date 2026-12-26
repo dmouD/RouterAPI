@@ -1,5 +1,5 @@
 import { TOTP, Secret } from 'otpauth'
-import { test, expect, provision, post, state } from './fixture'
+import { test, expect, provision, post, state, chooseOption } from './fixture'
 
 test('一键上号、限额、提醒、重新授权与移除', async ({ page }) => {
   const { account } = await provision(page.request)
@@ -24,7 +24,7 @@ test('一键上号、限额、提醒、重新授权与移除', async ({ page }) 
   await page.getByRole('button', { name: '重新授权' }).click()
   await dialog.getByLabel('上游 API Key').fill('fixture-replace')
   await dialog.getByRole('button', { name: '验证并读取模型' }).click()
-  await dialog.getByLabel('质检模型').selectOption('other-model')
+  await chooseOption(dialog.getByLabel('质检模型'), 'other-model')
   await dialog.getByRole('checkbox').check()
   await dialog.getByRole('button', { name: '质检并保存' }).click()
   await expect(page.getByText(/other-model 质检于/)).toBeVisible()
@@ -43,6 +43,7 @@ test('密码修改要求重新登录，两个标签同步注销，开启验证�
   await other.goto('/guide')
   await expect(other.getByRole('heading', { name: '接入指南', exact: true })).toBeVisible()
   await page.goto('/settings')
+  await page.getByRole('button', { name: '账户安全', exact: true }).click()
   await page.getByLabel('当前密码').fill(member.password)
   await page.getByLabel('新密码', { exact: false }).first().fill('updated-fixture')
   await page.getByLabel('确认新密码').fill('mismatch')
@@ -59,6 +60,9 @@ test('密码修改要求重新登录，两个标签同步注销，开启验证�
     await page.getByRole('button', { name: '进入工作空间' }).click()
   }
   await login()
+  await expect(page).not.toHaveURL(/\/login$/)
+  await page.goto('/settings')
+  await page.getByRole('button', { name: '账户安全', exact: true }).click()
   await page.getByRole('button', { name: '开启两步验证' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('当前密码').fill('updated-fixture')
@@ -68,13 +72,16 @@ test('密码修改要求重新登录，两个标签同步注销，开启验证�
   await dialog.getByLabel('两步验证码').fill(generator.generate())
   await dialog.getByRole('button', { name: '验证并开启' }).click()
   await expect(page.getByRole('button', { name: '关闭两步验证' })).toBeVisible()
-  await page.getByRole('button', { name: '退出' }).click()
+  await page.getByRole('button', { name: '用户菜单' }).click()
+  await page.getByRole('menuitem', { name: '退出' }).click()
   await login()
   await expect(page.getByRole('alert')).toContainText('请输入两步验证码')
   await page.getByLabel('两步验证码').fill(generator.generate({ timestamp: Date.now() + 30000 }))
   await page.getByRole('button', { name: '进入工作空间' }).click()
   await expect(page).toHaveURL(/settings$/)
-  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['routerapi.theme'])
+  expect(await page.evaluate(() => Object.keys(localStorage).sort())).toEqual([
+    'routerapi.appearance',
+  ])
 })
 
 test('管理员签发一次性 CDK，用户注册后能通过自己的邀请链接开通新工作空间', async ({
@@ -87,7 +94,9 @@ test('管理员签发一次性 CDK，用户注册后能通过自己的邀请链�
   await owner.getByLabel('邮箱地址').fill('admin@example.org')
   await owner.getByLabel('登录密码', { exact: true }).fill('fixture-password')
   await owner.getByRole('button', { name: '进入工作空间' }).click()
-  await owner.getByRole('link', { name: /管理员/ }).click()
+  await expect(owner).not.toHaveURL(/\/login$/)
+  await owner.goto('/settings')
+  await owner.getByRole('button', { name: '邀请与 CDK', exact: true }).click()
   await owner.getByRole('button', { name: '生成一次性 CDK' }).click()
   const cdk = await owner.getByRole('dialog').locator('code').innerText()
   await owner.close()
@@ -115,14 +124,28 @@ test('管理员签发一次性 CDK，用户注册后能通过自己的邀请链�
 test('个人设置支持切换套餐号池三档异常策略并在刷新和窄屏下保持正常', async ({ page, member }) => {
   expect(member.email).toContain('@')
   await page.goto('/settings')
+  await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
   const group = page.getByRole('group', { name: /套餐号池异常策略/ })
-  await expect(group.getByRole('radio', { name: /整池熔断/ })).toBeChecked()
-  await group.getByRole('radio', { name: /单账号隔离暂停/ }).check()
-  await expect(group.getByRole('radio', { name: /单账号隔离暂停/ })).toBeChecked()
+  await expect(group.getByRole('button', { name: /整池熔断/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await group.getByRole('button', { name: /单账号隔离暂停/ }).click()
+  await expect(group.getByRole('button', { name: /单账号隔离暂停/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await page.reload()
-  await expect(group.getByRole('radio', { name: /单账号隔离暂停/ })).toBeChecked()
-  await group.getByRole('radio', { name: /当次无感自动切换/ }).check()
-  await expect(group.getByRole('radio', { name: /当次无感自动切换/ })).toBeChecked()
+  await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
+  await expect(group.getByRole('button', { name: /单账号隔离暂停/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await group.getByRole('button', { name: /当次无感自动切换/ }).click()
+  await expect(group.getByRole('button', { name: /当次无感自动切换/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await page.setViewportSize({ width: 320, height: 844 })
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,

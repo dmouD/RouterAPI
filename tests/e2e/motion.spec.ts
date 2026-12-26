@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, provision, test } from './fixture'
+import { expect, provision, test, chooseOption } from './fixture'
 
 // 由测试决定放行时机，避免依赖网络速度或固定的动画时长。
 async function hold(page: Page, pattern: RegExp) {
@@ -60,7 +60,7 @@ test('跨页时高亮平滑移动，慢用量请求只显示占位，刷新保�
   const runs = (await events()).filter((e) => e === 'page-title:arrive').length
   expect(runs).toBeGreaterThan(0)
 
-  await page.getByLabel('粒度').selectOption('按天')
+  await chooseOption(page.getByLabel('粒度'), '按天')
   const resume = await hold(page, /\/api\/session\?view=usage$/)
   const request = page.waitForRequest(/\/api\/session\?view=usage$/)
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -72,7 +72,7 @@ test('跨页时高亮平滑移动，慢用量请求只显示占位，刷新保�
   await response
   await page.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('已刷新')
-  await expect(page.getByLabel('粒度')).toHaveValue('按天')
+  await expect(page.getByLabel('粒度')).toHaveAttribute('data-value', '按天')
   expect((await events()).filter((e) => e === 'page-title:arrive')).toHaveLength(runs)
   expect((await events()).filter((e) => e === 'usage:arrive')).toHaveLength(1)
 })
@@ -115,11 +115,12 @@ test('指南切换只更新示例，关闭弹窗恢复原按钮焦点，失败�
   await terminal.click()
   await expect(terminal).toBeFocused()
   await expect(page.locator('pre')).toContainText('curl "')
-  const button = page.getByRole('button', { name: '系统公告' })
-  await button.click()
+  const menuButton = page.getByRole('button', { name: '用户菜单' })
+  await menuButton.click()
+  await page.getByRole('menuitem', { name: '系统公告' }).click()
   await expect.poll(events).toContain('modal:open-panel')
   await page.keyboard.press('Escape')
-  await expect(button).toBeFocused()
+  await expect(menuButton).toBeFocused()
   await page.route(/\/api\/chatgpt\/status$/, (route) =>
     route.fulfill({ status: 503, json: { error: { message: '连接暂不可用' } } }),
   )
