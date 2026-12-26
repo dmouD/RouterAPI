@@ -44,8 +44,10 @@ encryption = "ssl"
 `,
   )
   const parsed = parseSmtpToml(
-    'enabled = true\nsmtp_host = "smtp.example.com"\nsmtp_port = 994\nencryption = "ssl"\n',
+    'enabled = true # 启用\ndisplay_name = "routerapi" # 名称\nsmtp_host = "smtp.example.com"\nsmtp_port = 994\nencryption = "ssl"\n',
   )
+  expect(parsed.enabled).toBe(true)
+  expect(parsed.display_name).toBe('routerapi')
   expect(parsed.smtp_port).toBe(994)
   expect(loadSmtpConfigFile(dir)).toMatchObject({
     enabled: true,
@@ -62,6 +64,7 @@ encryption = "ssl"
     ROUTER_SMTP_HOST: 'override.example.com',
     ROUTER_SMTP_PORT: '587',
     ROUTER_SMTP_ENCRYPTION: 'starttls',
+    ROUTER_SMTP_PASSWORD: '',
   })
   expect(cfg.smtp).toMatchObject({
     enabled: true,
@@ -137,26 +140,54 @@ test('SMTP 启用后：首任管理员免验证、普通注册强制验证码、
   })
   expect((await user.call('/api/session')).workspace.user.email).toBe('alice@example.org')
 
-  // 忘记密码发送验证码（未知邮箱也返回成功，防枚举）
+  // 忘记密码发送验证码（未知邮箱也返回成功，且与已注册邮箱保持一致的 60 秒 429 冷却，防枚举）
   const beforeCount = sent.length
   await user.call('/api/auth/send-code', { email: 'nobody@example.org', purpose: 'reset' })
   expect(sent.length).toBe(beforeCount)
+  await user.call('/api/auth/send-code', { email: 'nobody@example.org', purpose: 'reset' }, 429)
 
   await user.call('/api/auth/send-code', { email: 'alice@example.org', purpose: 'reset' })
   const resetCode = /(\d{6})/.exec(sent.at(-1)!.text)![1]
+  // 连续 5 次输错验证码后，第 6 次即使填正确也必须被锁定返回 429（回归 P0-01 事务回滚漏洞）
+  const wrongCode = resetCode === '000000' ? '111111' : '000000'
+  for (let i = 0; i < 5; i++) {
+    await user.call(
+      '/api/password/reset',
+      { email: 'alice@example.org', code: wrongCode, next: 'alice-new-password-2' },
+      400,
+    )
+  }
+  await user.call(
+    '/api/password/reset',
+    { email: 'alice@example.org', code: resetCode, next: 'alice-new-password-2' },
+    429,
+  )
+
+  // 用新邮箱验证正常重置并注销旧会话
+  const { value: cdk2 } = await admin.call('/api/cdk', {})
+  await user.call('/api/auth/send-code', { email: 'bob@example.org', purpose: 'register' })
+  const bobRegCode = /(\d{6})/.exec(sent.at(-1)!.text)![1]
+  await user.call('/api/register', {
+    email: 'bob@example.org',
+    password: 'bob-password-123',
+    cdk: cdk2,
+    emailCode: bobRegCode,
+  })
+  await user.call('/api/auth/send-code', { email: 'bob@example.org', purpose: 'reset' })
+  const bobResetCode = /(\d{6})/.exec(sent.at(-1)!.text)![1]
   await user.call('/api/password/reset', {
-    email: 'alice@example.org',
-    code: resetCode,
-    next: 'alice-new-password-2',
+    email: 'bob@example.org',
+    code: bobResetCode,
+    next: 'bob-new-password-2',
   })
 
   // 重置后旧会话已注销，需用新密码登录
   expect((await user.call('/api/session')).workspace).toBeNull()
   await user.call('/api/login', {
-    email: 'alice@example.org',
-    password: 'alice-new-password-2',
+    email: 'bob@example.org',
+    password: 'bob-new-password-2',
   })
-  expect((await user.call('/api/session')).workspace.user.email).toBe('alice@example.org')
+  expect((await user.call('/api/session')).workspace.user.email).toBe('bob@example.org')
 })
 
 test('配置安全：拒绝共享配置指向 Web 目录、拒绝 Sidecar 与共享配置冲突、Sidecar healthz/鉴权', async () => {
@@ -191,4 +222,22 @@ test('配置安全：拒绝共享配置指向 Web 目录、拒绝 Sidecar 与共
     method: 'DELETE',
   })
   expect(denied.status).toBe(401)
+
+  const ssrf = await fetch(`http://127.0.0.1:${port}/v1/lines/${'a'.repeat(32)}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: 'Bearer sidecar-test-token-123456',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      spec: {
+        protocol: 'hysteria2',
+        host: '169.254.169.254',
+        address: '169.254.169.254',
+        port: 443,
+        password: 'demo-password',
+      },
+    }),
+  })
+  expect(ssrf.status).toBe(403)
 })

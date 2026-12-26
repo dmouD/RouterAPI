@@ -191,9 +191,17 @@ test('渲染 sing-box 1.12+ 与 mihomo 配置：锁定 IPv4、禁 direct 回退�
   })
   expect(mh.rules).toEqual(['MATCH,proxy-out'])
 
-  // mihomo 的 fingerprint 必须为 64 位小写 hex（而 sing-box 为 Base64）
-  const mhHy = JSON.parse(renderSingleCoreConfig('mihomo', hy, 18082, auth, false))
-  expect(mhHy.proxies[0].fingerprint).toBe(sampleHexPin)
+  // mihomo 不支持 SPKI pinSHA256 与 ECH，明确拒绝而非静默丢弃或误转证书指纹
+  expect(() => renderSingleCoreConfig('mihomo', hy, 18082, auth, false)).toThrow(/pinSHA256/)
+  expect(() =>
+    renderSingleCoreConfig(
+      'mihomo',
+      { ...hy, tls: { sni: 'sni.example.com', ech: 'AAAA' } },
+      18082,
+      auth,
+      false,
+    ),
+  ).toThrow(/ECH/)
 
   // 默认禁止 insecure=true
   expect(() =>
@@ -208,20 +216,21 @@ test('渲染 sing-box 1.12+ 与 mihomo 配置：锁定 IPv4、禁 direct 回退�
   expect(() =>
     renderSingleCoreConfig(
       'mihomo',
-      { ...hy, tls: { ...hy.tls, insecure: true } },
+      { ...hy, tls: { sni: 'sni.example.com', insecure: true } },
       18080,
       auth,
       false,
     ),
   ).toThrow(/insecure/)
 
+  const hyPlain = { ...hy, tls: { sni: 'sni.example.com' } }
   // 共享 sing-box auth_user 配置默认末尾 reject，绝不直连
   const shared = JSON.parse(
     renderSharedCoreConfig(
       'sing-box',
       [
-        { tag: 'line-a', auth: { username: 'u-a', password: 'p-a' }, spec: hy },
-        { tag: 'line-b', auth: { username: 'u-b', password: 'p-b' }, spec: hy },
+        { tag: 'line-a', auth: { username: 'u-a', password: 'p-a' }, spec: hyPlain },
+        { tag: 'line-b', auth: { username: 'u-b', password: 'p-b' }, spec: hyPlain },
       ],
       '127.0.0.1',
       10800,
@@ -239,8 +248,8 @@ test('渲染 sing-box 1.12+ 与 mihomo 配置：锁定 IPv4、禁 direct 回退�
     renderSharedCoreConfig(
       'mihomo',
       [
-        { tag: 'line-a', auth: { username: 'u-a', password: 'p-a' }, spec: hy },
-        { tag: 'line-b', auth: { username: 'u-b', password: 'p-b' }, spec: hy },
+        { tag: 'line-a', auth: { username: 'u-a', password: 'p-a' }, spec: hyPlain },
+        { tag: 'line-b', auth: { username: 'u-b', password: 'p-b' }, spec: hyPlain },
       ],
       '127.0.0.1',
       10800,
@@ -273,5 +282,19 @@ test('EgressRuntime 能力探测与 auto 路由按核心能力分流', async () 
   expect(() =>
     runtime.assertSupported({ protocol: 'vless', backend: 'auto', transport: 'xhttp' }),
   ).not.toThrow()
+  expect(() =>
+    runtime.assertSupported({
+      protocol: 'hysteria2',
+      backend: 'external',
+      tls: { pinSHA256: normalizePinSha256(sampleHexPin)! },
+    }),
+  ).toThrow(/mihomo/)
+  expect(() =>
+    runtime.assertSupported({
+      protocol: 'hysteria2',
+      backend: 'external',
+      tls: { ech: 'AAAA' },
+    }),
+  ).toThrow(/mihomo/)
   await runtime.close()
 })
