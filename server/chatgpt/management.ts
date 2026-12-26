@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { quota, type Managed } from '../../src/lib/quota.ts'
 import { Problem, requireThat } from '../config.ts'
 import { id, type Store } from '../store.ts'
-import type { CodexClient, CodexProvider } from './codex.ts'
+import { CodexError, type CodexClient, type CodexProvider } from './codex.ts'
 import type { Profiles } from './profiles.ts'
 import { matchAccount, readAccount, verifyAccount, readQuota } from './quota.ts'
 
@@ -23,6 +23,32 @@ class ProxyRouteError extends Problem {
   constructor() {
     super(409, proxyUnavailable)
   }
+}
+
+const safeDiagnostic = /^[a-z0-9_:/.-]{1,80}$/i
+
+// 仅返回白名单结构的脱敏失败码，绝不暴露上游错误原文、邮箱、令牌或槽位目录。
+export function quotaFailureDiagnostic(
+  error: unknown,
+  client?: Pick<CodexClient, 'proxied' | 'proxyHits' | 'proxyFailures'>,
+): string {
+  let base = 'unexpected_error'
+  if (error instanceof CodexError && safeDiagnostic.test(error.diagnostic)) {
+    base = error.diagnostic
+  } else if (error instanceof Problem) {
+    base = 'problem_' + error.status
+  }
+  if (!client?.proxied) return base
+  if ((client.proxyFailures ?? 0) > 0) return base + '+bridge_socks5_fail'
+  if ((client.proxyHits ?? 0) === 0) return base + '+bridge_no_hit'
+  return base + '+bridge_ok'
+}
+
+function retryMessage(
+  error: unknown,
+  client?: Pick<CodexClient, 'proxied' | 'proxyHits' | 'proxyFailures'>,
+) {
+  return `${retry}（${quotaFailureDiagnostic(error, client)}）`
 }
 
 function verifyProxyTraffic(proxied: boolean, hits: number, blocked: readonly string[]) {
@@ -358,12 +384,12 @@ export class Management {
       try {
         const snapshot = await readQuota(client, plan)
         quotaResult = { snapshot, checkedAt: Date.now(), nextAt: Date.now() + interval, error: '' }
-      } catch {
+      } catch (e) {
         quotaResult = {
           snapshot: { plan, buckets: [], resetCredits: null },
           checkedAt: 0,
           nextAt: Date.now() + interval,
-          error: retry,
+          error: retryMessage(e, client),
         }
       }
       hits += client.proxyHits ?? 0
@@ -513,16 +539,25 @@ export class Management {
       if (this.closed) return
       const proxyRoute = e instanceof ProxyRouteError
       const identity = !proxyRoute && e instanceof Problem && e.status === 409
+      const blockedHost = client?.blockedHosts?.[0]
       const explicit =
         identity ||
         proxyRoute ||
         (e instanceof Problem &&
           (e.message === proxyBypassed || e.message.includes('白名单之外的目标地址')))
       const next = identity ? 0 : Date.now() + interval * Math.min(12, 2 ** row.failures)
+      const message = explicit
+        ? e.message
+        : blockedHost
+          ? `Codex 访问了白名单之外的目标地址（${blockedHost}），已被代理桥接拦截`
+          : retryMessage(e, client)
+      if (!explicit && !blockedHost && process.env.VITEST !== 'true') {
+        console.error('Codex 额度同步失败:', quotaFailureDiagnostic(e, client))
+      }
       this.db.run(
         'UPDATE chatgpt_management SET nextAt=?,failures=failures+1,error=? WHERE slot=?',
         next,
-        explicit ? e.message : retry,
+        message,
         slot,
       )
     } finally {

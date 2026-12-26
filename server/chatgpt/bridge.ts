@@ -181,6 +181,7 @@ export async function socks5Connect(
 export interface SocksBridge {
   readonly url: string
   readonly hits: number
+  readonly failures: number
   readonly blocked: readonly string[]
   close(): Promise<void>
 }
@@ -213,6 +214,7 @@ export async function startSocksBridge(
   const sockets = new Set<Socket>()
   const blocked: string[] = []
   let hits = 0
+  let failures = 0
   let closed = false
 
   const track = (socket: Socket) => {
@@ -271,6 +273,7 @@ export async function startSocksBridge(
         })
       })
       .catch(() => {
+        failures++
         writeAndClose(client, 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
       })
   })
@@ -285,6 +288,9 @@ export async function startSocksBridge(
       url,
       get hits() {
         return hits
+      },
+      get failures() {
+        return failures
       },
       get blocked() {
         return blocked

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Quota, QuotaWindow } from '../../src/lib/quota.ts'
 import { Problem, requireThat } from '../config.ts'
-import type { CodexClient } from './codex.ts'
+import { CodexError, type CodexClient } from './codex.ts'
 
 const rateWindow = z
   .object({
@@ -88,7 +88,7 @@ export async function verifyAccount(client: CodexClient, email: string) {
 // 仅按 Codex 公开的窗口和百分比显示。缺失值不会变成 0% 或满额。
 export function parseQuota(raw: unknown, plan: string): Quota {
   const parsed = rateLimits.safeParse(raw)
-  if (!parsed.success) throw new Problem(502, '无法识别 Codex 额度响应')
+  if (!parsed.success) throw new CodexError(502, '无法识别 Codex 额度响应', 'quota_schema_invalid')
   const { rateLimits: main, rateLimitsByLimitId: all, rateLimitResetCredits } = parsed.data
   const entries = new Map<string, z.infer<typeof rateBucket>>()
   if (main) entries.set(main.limitId ?? 'codex', main)
@@ -96,7 +96,9 @@ export function parseQuota(raw: unknown, plan: string): Quota {
     const id = bucket.limitId ?? bucketId.safeParse(key).data
     if (id) entries.set(id, bucket)
   }
-  requireThat(entries.size || rateLimitResetCredits, 502, 'Codex 暂未返回额度数据')
+  if (!entries.size && !rateLimitResetCredits) {
+    throw new CodexError(502, 'Codex 暂未返回额度数据', 'quota_empty')
+  }
   const buckets: Quota['buckets'] = []
   for (const [id, bucket] of entries) {
     const windows: QuotaWindow[] = []

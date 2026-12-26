@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
+import { CodexError, rpcDiagnostic } from '../../server/chatgpt/codex'
+import { quotaFailureDiagnostic } from '../../server/chatgpt/management'
 import { parseQuota } from '../../server/chatgpt/quota'
+import { Problem } from '../../server/config'
 import { remainingText, windowName } from '../../src/lib/quota'
 import { planExample } from '../../src/lib/examples'
 
@@ -68,4 +71,58 @@ it('本机示例只使用独立套餐环境变量，切换账号指向和代码�
       'X-RouterAPI-Profile',
     )
   }
+})
+
+it('额度同步诊断仅输出白名单结构码，不泄露上游原始文本或非白名单字段', () => {
+  expect(() => parseQuota({}, 'free')).toThrow(CodexError)
+  try {
+    parseQuota({}, 'free')
+  } catch (e) {
+    expect(e).toMatchObject({ diagnostic: 'quota_empty' })
+  }
+  try {
+    parseQuota('invalid', 'free')
+  } catch (e) {
+    expect(e).toMatchObject({ diagnostic: 'quota_schema_invalid' })
+  }
+  const rpc429 = rpcDiagnostic('account/rateLimits/read', {
+    code: -32603,
+    message: 'upstream secret-token failed with status 429 Too Many Requests',
+  })
+  expect(rpc429).toBe('codex_rpc:account/rateLimits/read:-32603:http_429')
+  expect(rpc429).not.toContain('secret-token')
+
+  const rpcData = rpcDiagnostic('account/read', {
+    code: -32600,
+    data: { httpStatusCode: 401, detail: 'raw-detail' },
+  })
+  expect(rpcData).toBe('codex_rpc:account/read:-32600:http_401')
+  expect(rpcData).not.toContain('raw-detail')
+
+  expect(
+    quotaFailureDiagnostic(new CodexError(502, 'err', rpc429), {
+      proxied: true,
+      proxyHits: 1,
+      proxyFailures: 0,
+    }),
+  ).toBe('codex_rpc:account/rateLimits/read:-32603:http_429+bridge_ok')
+  expect(
+    quotaFailureDiagnostic(
+      new CodexError(504, 'timeout', 'codex_timeout:account/rateLimits/read'),
+      {
+        proxied: true,
+        proxyHits: 0,
+        proxyFailures: 1,
+      },
+    ),
+  ).toBe('codex_timeout:account/rateLimits/read+bridge_socks5_fail')
+  expect(
+    quotaFailureDiagnostic(new CodexError(502, 'err', 'unsafe raw text'), {
+      proxied: true,
+      proxyHits: 0,
+      proxyFailures: 0,
+    }),
+  ).toBe('problem_502+bridge_no_hit')
+  expect(quotaFailureDiagnostic(new Error('raw-secret'))).toBe('unexpected_error')
+  expect(quotaFailureDiagnostic(new Problem(503, 'raw-internal'))).toBe('problem_503')
 })
