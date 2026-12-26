@@ -7,13 +7,14 @@ import { digest, type Store } from './store.ts'
 import { clientIp, json, readJson } from './http.ts'
 import {
   accounts,
-  connection,
   routedLine,
   ready,
+  storedLine,
   upstreamKey,
   type APIKey,
   type SavedAccount,
 } from './repository.ts'
+import type { EgressRuntime } from './proxy/types.ts'
 import { through, readUpstream } from './transport.ts'
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { measure, type Trace } from './meter.ts'
@@ -113,8 +114,10 @@ export class Gateway {
   db: Store
   cursors = new Map<string, number>()
   private plans: PlanPool
-  constructor(db: Store, config: Config, plans: PlanPool) {
+  private egress: EgressRuntime
+  constructor(db: Store, config: Config, plans: PlanPool, egress: EgressRuntime) {
     this.plans = plans
+    this.egress = egress
     this.db = db
     this.config = config
   }
@@ -237,10 +240,8 @@ export class Gateway {
             )
       if (!account) continue
       const route = routedLine(this.db, key.owner, account)
-      const conn = connection(this.db, route)
       const trace: Trace = {
         key,
-        line: { id: route.id },
         accountName: account.name,
         model,
         endpoint,
@@ -253,8 +254,13 @@ export class Gateway {
       }
       let result: unknown
       let status = 502
+      let lease
       try {
-        const up = await through(this.config, conn, this.config.upstream + endpoint.slice(3), {
+        lease = await this.egress.acquire(storedLine(this.db, route), { signal })
+        // 仅在真正准备向模型上游发起请求前才记录线路统计与耗时（排除核心冷启动耗时）。
+        trace.line = { id: route.id }
+        trace.start = Date.now()
+        const up = await through(this.config, lease, this.config.upstream + endpoint.slice(3), {
           token: upstreamKey(this.db, account),
           body,
           signal,
@@ -295,6 +301,7 @@ export class Gateway {
         status = signal.aborted ? 499 : e instanceof Problem ? e.status : 502
         throw e
       } finally {
+        lease?.release()
         measure(this.db, this.config, trace, status, result, account)
       }
     }

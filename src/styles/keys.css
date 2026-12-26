@@ -1,0 +1,170 @@
+.keys-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  min-width: 0;
+}
+.keys-page > * {
+  min-width: 0;
+}
+.keys-page .key-block {
+  min-width: 0;
+}
+.keys-page .sub {
+  margin-bottom: 12px;
+  min-height: 28px;
+}
+.keys-page .sub h2 {
+  font-size: 15px;
+}
+.keys-page .key-sub-actions {
+  gap: 12px;
+}
+.keys-page .key-sub-actions small {
+  font-size: 12.5px;
+}
+
+/* 行列表 keyrow */
+.keys-page .key-list {
+  container-type: normal;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+  overflow: hidden;
+}
+.keys-page .record.keyrow {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.75fr) auto;
+  gap: 14px;
+  padding: 12px 20px;
+  min-height: var(--row);
+  background: transparent;
+  box-shadow: none;
+}
+.keys-page .record.keyrow:hover {
+  background: transparent;
+}
+.keys-page .keyrow .identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.keys-page .keyrow .identity > svg {
+  flex: none;
+  color: var(--action);
+}
+.keys-page .keyrow .identity > div {
+  min-width: 0;
+}
+.keys-page .keyrow .identity b {
+  display: block;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.keys-page .keyrow .identity small {
+  font-size: 12px;
+  color: var(--mut);
+}
+.keys-page .key-code {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.keys-page .key-code code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.keys-page .key-code small {
+  font-size: 12px;
+  color: var(--mut);
+}
+.keys-page .key-actions {
+  justify-content: flex-end;
+  gap: 6px;
+}
+.keys-page .key-actions .btn.small {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.keys-page .key-actions .text-link {
+  white-space: nowrap;
+}
+.keys-page .key-list > .empty {
+  padding: 44px 16px;
+  gap: 10px;
+}
+.keys-page .key-pager {
+  margin-top: 14px;
+  gap: 10px;
+}
+.keys-page .pager {
+  margin: 0;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+.keys-page .pager small {
+  min-width: 40px;
+  text-align: center;
+}
+
+/* 配置客户端 */
+.keys-page .key-clients .pref b {
+  display: block;
+  font-weight: 550;
+}
+.keys-page .key-clients .pref small {
+  font-size: 12px;
+}
+.keys-page .key-clients .text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1050px) {
+  .keys-page .record.keyrow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 0.75fr) auto;
+    padding-inline: 12px;
+    gap: 9px;
+  }
+}
+@media (max-width: 950px) {
+  .keys-page .record.keyrow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+  .keys-page .keyrow > .key-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 560px) {
+  .keys-page .record.keyrow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .keys-page .keyrow > .key-code {
+    grid-column: 1 / -1;
+  }
+  .keys-page .keyrow > .status {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+@media (max-width: 380px) {
+  .keys-page .record.keyrow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .keys-page .record.keyrow code {
+    font-size: 12px;
+  }
+  .keys-page .keyrow > .status {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}

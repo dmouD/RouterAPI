@@ -1,4 +1,10 @@
-import { test as base, expect, request, type APIRequestContext } from '@playwright/test'
+import {
+  test as base,
+  expect,
+  request,
+  type APIRequestContext,
+  type Locator,
+} from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import type { Session } from '../../src/lib/workspace'
 
@@ -33,6 +39,44 @@ export const test = base.extend<{ member: { email: string; password: string } }>
   ],
 })
 export { expect }
+
+export async function chooseOption(
+  control: Locator,
+  target: string | { label?: string; index?: number },
+) {
+  const page = control.page()
+  await control.click()
+  const menus = page.locator('.dropdown:has([role="listbox"]):visible')
+  const menu = menus.last()
+  await expect(menu).toBeVisible()
+  let option: Locator
+  if (typeof target === 'string') {
+    option = menu.locator(`[role="option"][data-value=${JSON.stringify(target)}]`)
+    if (!(await option.count())) {
+      option = menu.getByRole('option', { name: target, exact: true })
+    }
+  } else if (target.label !== undefined) {
+    option = menu.getByRole('option', { name: target.label, exact: true })
+    if (!(await option.count())) option = menu.getByRole('option', { name: target.label })
+  } else {
+    option = menu.getByRole('option').nth(target.index ?? 0)
+  }
+  await expect(option.first()).toBeVisible()
+  await option.first().click()
+  await expect(menus).toHaveCount(0)
+}
+
+export async function optionTexts(control: Locator) {
+  const page = control.page()
+  await control.click()
+  const menus = page.locator('.dropdown:has([role="listbox"]):visible')
+  const menu = menus.last()
+  await expect(menu).toBeVisible()
+  const labels = await menu.getByRole('option').allInnerTexts()
+  await page.keyboard.press('Escape')
+  await expect(menus).toHaveCount(0)
+  return labels.map((text) => text.trim())
+}
 
 export const proxyAddress = 'socks5h://test-user:test-proxy@127.0.0.1:4179'
 export async function provision(client: APIRequestContext, name = '本机测试') {

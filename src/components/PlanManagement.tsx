@@ -200,13 +200,15 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
                       autoComplete="off"
                     />
                   </label>
-                  <button
-                    type="submit"
-                    className="btn primary"
-                    disabled={!!busy || !callbackUrl.trim()}
-                  >
-                    {busy === 'callback' ? '正在提交回调并核验…' : '提交回调链接'}
-                  </button>
+                  <div className="dialog-actions">
+                    <button
+                      type="submit"
+                      className="btn primary"
+                      disabled={!!busy || !callbackUrl.trim()}
+                    >
+                      {busy === 'callback' ? '正在提交回调并核验…' : '提交回调链接'}
+                    </button>
+                  </div>
                 </form>
               </>
             )}
@@ -246,9 +248,9 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
         )
       ) : state?.phase === 'verified' && state.management ? (
         <>
-          <strong className="row accent">
+          <p className="row plan-verified-note">
             <Check /> 两次授权的邮箱一致
-          </strong>
+          </p>
           <QuotaDetails value={state.management} />
           <label className="consent">
             <input
@@ -259,13 +261,15 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
             />
             我已核对两次登录均为 {email} 的同一个工作区，同意保存管理授权并自动同步额度。
           </label>
-          <button
-            className="btn primary"
-            disabled={!consent || !!busy}
-            onClick={() => void run('confirm')}
-          >
-            {busy ? '保存中…' : '保存管理授权'}
-          </button>
+          <div className="dialog-actions">
+            <button
+              className="btn primary"
+              disabled={!consent || !!busy}
+              onClick={() => void run('confirm')}
+            >
+              {busy ? '保存中…' : '保存管理授权'}
+            </button>
+          </div>
         </>
       ) : state?.phase === 'failed' ? (
         <p role="alert" className="warning">
@@ -282,24 +286,26 @@ export function PlanManagement({ id, email, current, remote = false, close }: Pr
             分钟查询一次额度，不发起模型调用。
           </p>
           {!email && <p className="warning">主授权未返回邮箱，无法核对两次登录身份。</p>}
-          {current && !!current.nextAt && (
-            <button className="btn primary" disabled={!!busy} onClick={() => void run('refresh')}>
-              <RefreshCw className={busy === 'refresh' ? 'spin' : ''} />
-              {busy === 'refresh' ? '同步中…' : '刷新额度'}
+          <div className="row wrap">
+            {current && !!current.nextAt && (
+              <button className="btn" disabled={!!busy} onClick={() => void run('refresh')}>
+                <RefreshCw className={busy === 'refresh' ? 'spin' : ''} />
+                {busy === 'refresh' ? '同步中…' : '刷新额度'}
+              </button>
+            )}
+            <button
+              className={'btn' + (current?.nextAt ? '' : ' primary')}
+              disabled={!email || !!busy}
+              onClick={() => void run('start')}
+            >
+              <KeyRound />
+              {busy === 'start'
+                ? '正在启动 Codex…'
+                : current
+                  ? '重新进行管理授权'
+                  : '开始 OS OAuth 授权'}
             </button>
-          )}
-          <button
-            className={'btn' + (current?.nextAt ? '' : ' primary')}
-            disabled={!email || !!busy}
-            onClick={() => void run('start')}
-          >
-            <KeyRound />
-            {busy === 'start'
-              ? '正在启动 Codex…'
-              : current
-                ? '重新进行管理授权'
-                : '开始 OS OAuth 授权'}
-          </button>
+          </div>
         </>
       )}
       {error && (

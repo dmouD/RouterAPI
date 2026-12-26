@@ -1,0 +1,95 @@
+# 使用方式：
+#   1. cp .env.example .env 并按需编辑（默认自动读取当前目录的 .env）
+#   2. 基础版（模式 1 已有 SOCKS5H 代理）：
+#        docker compose up -d
+#   3. 增强版（在 .env 设置 COMPOSE_PROFILES=proxy 或命令行传 --profile proxy）：
+#        docker compose up -d
+#      （切换 sing-box / mihomo 后请加 --build 重建 Sidecar 容器）
+#
+# 生产环境建议对所有镜像追加 @sha256:<digest> 锁定，避免未验收升级。
+
+services:
+  routerapi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - '127.0.0.1:${PORT:-5173}:5173'
+    environment:
+      PORT: '5173'
+      HOST: '0.0.0.0'
+      ROUTER_DATA_DIR: /var/lib/routerapi
+      ROUTER_PUBLIC_ORIGIN: ${ROUTER_PUBLIC_ORIGIN:-}
+      ROUTER_ALLOW_INSECURE_HTTP: ${ROUTER_ALLOW_INSECURE_HTTP:-0}
+      ROUTER_ALLOW_REMOTE_PLAN: ${ROUTER_ALLOW_REMOTE_PLAN:-0}
+      ROUTER_TRUST_REAL_IP: ${ROUTER_TRUST_REAL_IP:-0}
+      ROUTER_TRUSTED_PROXIES: ${ROUTER_TRUSTED_PROXIES:-}
+      ROUTER_PROXY_CORE_MODE: ${ROUTER_PROXY_CORE_MODE:-auto}
+      ROUTER_PROXY_CORE_IDLE_MS: ${ROUTER_PROXY_CORE_IDLE_MS:-600000}
+      ROUTER_PROXY_CORE_MAX_PROCS: ${ROUTER_PROXY_CORE_MAX_PROCS:-16}
+      ROUTER_ALLOW_INSECURE_PROXY: ${ROUTER_ALLOW_INSECURE_PROXY:-0}
+      ROUTER_PROXY_EXTERNAL_URL: ${ROUTER_PROXY_EXTERNAL_URL:-}
+      ROUTER_PROXY_EXTERNAL_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-}
+      ROUTER_PROXY_EXTERNAL_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS: ${ROUTER_PROXY_EXTERNAL_SOCKS_HOSTS:-}
+      ROUTER_CONFIG_FILE: ${ROUTER_CONFIG_FILE:-}
+    # 注意：SMTP 变量经 env_file (.env) 自动透传，避免在此写空默认值覆盖 /var/lib/routerapi/config.toml。
+    volumes:
+      - routerapi-data:/var/lib/routerapi
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:5173/api/session').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
+
+  routerapi-proxy:
+    profiles: ['proxy']
+    depends_on:
+      routerapi:
+        condition: service_started
+    # 与 routerapi 共享网络命名空间，控制面与受管 SOCKS5 端口均仅在 127.0.0.1 回环可达，无需对外暴露。
+    network_mode: 'service:routerapi'
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.proxy
+      args:
+        PROXY_CORE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+    restart: unless-stopped
+    environment:
+      SIDECAR_HOST: '127.0.0.1'
+      SIDECAR_PORT: '10900'
+      SIDECAR_ENGINE: ${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      SIDECAR_BIN: /usr/local/bin/${ROUTER_PROXY_EXTERNAL_ENGINE:-sing-box}
+      SIDECAR_TOKEN: ${ROUTER_PROXY_EXTERNAL_TOKEN:-}
+      SIDECAR_TRUSTED_PROXIES: ${ROUTER_TRUSTED_PROXIES:-}
+      SIDECAR_ALLOW_INSECURE: ${ROUTER_ALLOW_INSECURE_PROXY:-0}
+      SIDECAR_IDLE_MS: ${ROUTER_PROXY_CORE_IDLE_MS:-600000}
+    # 独立文件系统，不挂载 Docker Socket，不访问数据库或主密钥。
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/routerapi-proxy
+    mem_limit: 512m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  routerapi-data:

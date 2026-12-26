@@ -175,9 +175,9 @@ export class Management {
     )
     return item
   }
-  private resolveProxy(owner: string, profileId: string) {
+  private async resolveProxy(owner: string, profileId: string) {
     try {
-      return this.profiles.managementProxy(owner, profileId)
+      return await this.profiles.managementProxy(owner, profileId)
     } catch (error) {
       if (error instanceof Problem && error.status === 409) throw new ProxyRouteError()
       throw error
@@ -215,13 +215,13 @@ export class Management {
   private async signOut(slot: string, owner?: string, profileId?: string) {
     await this.reads.get(slot)?.catch(() => {})
     let client: CodexClient | undefined
+    let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
     let revoked = false
     try {
       let skipRemote = false
-      let proxy: ReturnType<Profiles['managementProxy']>
       if (owner && profileId) {
         try {
-          proxy = this.resolveProxy(owner, profileId)
+          proxy = await this.resolveProxy(owner, profileId)
         } catch {
           // 绑定 ISP 不可用或账号已移除时，绝不回退直连调用远端注销，仅清理本机隔离目录。
           skipRemote = true
@@ -236,6 +236,7 @@ export class Management {
       /* 本机登录目录仍须清理 */
     } finally {
       await client?.close()
+      proxy?.release()
     }
     const removed = await this.clear(slot)
     return { revoked, removed }
@@ -258,7 +259,6 @@ export class Management {
     this.clean()
     if (this.pending.get(binding.sid)?.error) this.cancel(binding.sid)
     this.email(binding.owner, profileId, true)
-    const proxy = this.resolveProxy(binding.owner, profileId)
     requireThat(
       !this.closed &&
         !this.pending.has(binding.sid) &&
@@ -279,7 +279,10 @@ export class Management {
     this.pending.set(item.sid, item)
     this.enqueue(item.slot, item.until + 60000)
     let client: CodexClient | undefined
+    let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
     try {
+      proxy = await this.resolveProxy(binding.owner, profileId)
+      requireThat(this.alive(item), 409, stale)
       client = await this.provider.open(item.slot, true, proxy)
       requireThat(this.alive(item), 409, stale)
       const { loginId, launch, callbackUri } = authorizationUrl(
@@ -295,7 +298,8 @@ export class Management {
         : { flow: item.flow, until: item.until }
     } catch (e) {
       this.cancel(binding.sid, item.flow)
-      await client?.close()
+      if (client) await client.close()
+      else proxy?.release()
       await this.clear(item.slot)
       throw e instanceof Problem ? e : new Problem(503, '无法启动本机 Codex 管理授权')
     }
@@ -337,8 +341,13 @@ export class Management {
         blocked.push(...(client.blockedHosts ?? []))
         await client.close()
         client = undefined
-        const proxy = this.resolveProxy(item.owner, item.profileId)
-        client = await this.provider.open(item.slot, false, proxy)
+        const proxy = await this.resolveProxy(item.owner, item.profileId)
+        try {
+          client = await this.provider.open(item.slot, false, proxy)
+        } catch (err) {
+          proxy?.release()
+          throw err
+        }
         requireThat(this.alive(item), 409, stale)
         current = await readAccount(client)
       }
@@ -482,9 +491,10 @@ export class Management {
   private async query(row: Row) {
     const { slot, owner, profileId } = row
     let client: CodexClient | undefined
+    let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
     try {
       const email = this.email(owner, profileId)
-      const proxy = this.resolveProxy(owner, profileId)
+      proxy = await this.resolveProxy(owner, profileId)
       client = await this.provider.open(slot, false, proxy)
       const plan = await verifyAccount(client, email)
       if (this.closed || this.row(owner, profileId)?.slot !== slot) return
@@ -517,6 +527,7 @@ export class Management {
       )
     } finally {
       await client?.close()
+      proxy?.release()
     }
   }
   async refresh(owner: string, profileId: string) {

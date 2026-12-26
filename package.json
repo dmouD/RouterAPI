@@ -1,6 +1,6 @@
 {
   "name": "routerapi",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -23,6 +23,7 @@
     "ipaddr.js": "^2.5.0",
     "jose": "^6.3.1",
     "lucide-react": "^1.96.0",
+    "nodemailer": "^11.3.0",
     "otpauth": "^9.6.0",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
@@ -35,6 +36,7 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@types/node": "^22.20.8",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { simulatedCallback } from '../integration/plan-fixture'
-import { expect, post, provision, state, test } from './fixture'
+import { expect, post, provision, state, test, chooseOption, optionTexts } from './fixture'
 
 async function spare(page: Page) {
   const probe = await post(page.request, 'lines/check', {
@@ -30,21 +30,21 @@ test('API 账号确认备用、策略切换、模拟主线路故障和恢复、�
   const consent = dialog.getByRole('checkbox')
   const save = dialog.getByRole('button', { name: '保存线路' })
   await open.click()
-  await expect(primary).toHaveValue(line.id)
-  await expect(backup.locator('option')).toHaveCount(2)
+  await expect(primary).toHaveAttribute('data-value', line.id)
+  expect(await optionTexts(backup)).toHaveLength(2)
   await expect(policy).toBeDisabled()
-  await backup.selectOption(backupId)
+  await chooseOption(backup, backupId)
   await expect(save).toBeDisabled()
   await consent.check()
-  await policy.selectOption('auto')
+  await chooseOption(policy, 'auto')
   await expect(consent).not.toBeChecked()
   await expect(save).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
   expect((await state(page.request)).workspace?.accounts[0].backupLineId).toBeUndefined()
   await open.click()
-  await backup.selectOption(backupId)
-  await policy.selectOption('auto')
+  await chooseOption(backup, backupId)
+  await chooseOption(policy, 'auto')
   await consent.check()
   await save.click()
   await expect(dialog).toHaveCount(0)
@@ -63,15 +63,15 @@ test('API 账号确认备用、策略切换、模拟主线路故障和恢复、�
   await page.reload()
   await expect(row).toContainText('当前出口 · 主线路 · 常用出口')
   await open.click()
-  await expect(policy).toHaveValue('auto')
-  await policy.selectOption('backup')
+  await expect(policy).toHaveAttribute('data-value', 'auto')
+  await chooseOption(policy, 'backup')
   await consent.check()
   await save.click()
   await expect(row).toContainText('当前出口 · 备用线路 · 辅助出口')
   await open.click()
-  await primary.selectOption(backupId)
-  await expect(backup).toHaveValue('')
-  await expect(policy).toHaveValue('primary')
+  await chooseOption(primary, backupId)
+  await expect(backup).toHaveAttribute('data-value', '')
+  await expect(policy).toHaveAttribute('data-value', 'primary')
   await expect(dialog).toContainText('将移除该账号的备用线路')
   await consent.check()
   await save.click()
@@ -111,8 +111,8 @@ test('套餐主线只能通过重新授权更换，确认仅备用后本机对�
   const dialog = page.getByRole('dialog', { name: '线路管理' })
   await open.click()
   await expect(dialog.getByLabel('主线路', { exact: true })).toBeDisabled()
-  await dialog.getByLabel('备用线路', { exact: true }).selectOption(backupId)
-  await dialog.getByLabel('切换策略', { exact: true }).selectOption('backup')
+  await chooseOption(dialog.getByLabel('备用线路', { exact: true }), backupId)
+  await chooseOption(dialog.getByLabel('切换策略', { exact: true }), 'backup')
   await expect(dialog).toContainText('保存后预计出口 · 备用线路 · 辅助出口')
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
@@ -128,5 +128,8 @@ test('套餐主线只能通过重新授权更换，确认仅备用后本机对�
   await row.getByRole('button', { name: '打开对话' }).click()
   await page.getByRole('button', { name: '知道了' }).click()
   await expect(page.getByText('套餐出口 · 备用线路 · 辅助出口 · 203.0.113.37')).toBeVisible()
-  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveValue('test-model')
+  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveAttribute(
+    'data-value',
+    'test-model',
+  )
 })

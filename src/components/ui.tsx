@@ -1,44 +1,66 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { ArrowRight, Check, Copy, RefreshCw, X, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { useWorkspace } from './Workspace'
-import mark from '../mark.svg'
+import markSvg from '../mark.svg?raw'
+import { animateBrandIcon } from '../lib/brand-motion'
+import routerSvg from '../router.svg?raw'
+import { colorizeLogo, colorizeRouter } from '../lib/art'
+
+export { Select, type SelectOption } from './Select'
 
 export function Wordmark() {
+  const id = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const html = useMemo(() => colorizeLogo(markSvg, 'logo' + id), [id])
+  const markRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const el = markRef.current
+    const host = el?.closest('a') ?? el
+    if (!el || !host) return
+    const onEnter = () => animateBrandIcon('hover', el)
+    const onClick = () => animateBrandIcon('click', el)
+    host.addEventListener('pointerenter', onEnter)
+    host.addEventListener('click', onClick)
+    return () => {
+      host.removeEventListener('pointerenter', onEnter)
+      host.removeEventListener('click', onClick)
+    }
+  }, [])
   return (
     <>
-      <img src={mark} width="34" height="34" alt="" />
-      <b>
-        Router<span>API</span>
-      </b>
+      <span
+        ref={markRef}
+        className="brand-mark"
+        aria-hidden="true"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      <b>RouterAPI</b>
     </>
   )
 }
 
-export function PageTitle({
-  icon: Icon,
-  eyebrow,
-  title,
-  description,
-  children,
-}: {
-  icon: LucideIcon
-  eyebrow: string
-  title: ReactNode
-  description: ReactNode
-  children?: ReactNode
-}) {
+export function RouterArt() {
+  const id = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const html = useMemo(() => colorizeRouter(routerSvg, 'art' + id), [id])
   return (
-    <div className="page-title">
-      <div className="page-heading">
-        <div className="row">
-          <Icon className="title-icon" />
-          <h1>{title}</h1>
-          <span className="eyebrow">{eyebrow}</span>
-        </div>
-        <p>{description}</p>
-      </div>
-      {children && <div className="title-actions">{children}</div>}
+    <span className="router-art" aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />
+  )
+}
+
+export function PageTitle({ title, children }: { title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="page-title between heading">
+      <h1>{title}</h1>
+      {children && <div className="title-actions row wrap">{children}</div>}
     </div>
   )
 }
@@ -104,16 +126,18 @@ export function CopyButton({
 export function Refresh({
   children,
   message = '已刷新工作空间数据',
+  label = '刷新',
 }: {
   children?: ReactNode
   message?: string
+  label?: string
 }) {
   const [busy, setBusy] = useState(false)
   const { notify, refresh } = useWorkspace()
   return (
     <button
       type="button"
-      aria-label={children ? undefined : '刷新'}
+      aria-label={children ? undefined : label}
       className={children ? 'btn' : 'icon-button'}
       disabled={busy}
       onClick={async () => {
@@ -134,12 +158,14 @@ export function Modal({
   children,
   onClose,
   className = '',
+  size = 'default',
 }: {
   title: string
   description?: string
   children: ReactNode
   onClose: () => void
   className?: string
+  size?: 'default' | 'wide' | 'drawer'
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
@@ -147,17 +173,26 @@ export function Modal({
     const el = ref.current!
     const previous = document.activeElement
     el.showModal()
-    el.querySelector<HTMLElement>('[data-focus]')?.focus()
+    const autofocus = el.querySelector<HTMLElement>('[data-focus]')
+    if (autofocus) autofocus.focus()
     return () => {
       el.close()
       if (previous instanceof HTMLElement && previous.isConnected)
         previous.focus({ preventScroll: true })
     }
   }, [])
+  const classes = [
+    'modal',
+    size === 'drawer' ? 'drawer' : '',
+    size === 'wide' ? 'wide' : '',
+    className,
+  ]
+    .filter(Boolean)
+    .join(' ')
   return (
     <dialog
       ref={ref}
-      className={'modal ' + className}
+      className={classes}
       aria-labelledby={id}
       aria-describedby={description ? id + '-description' : undefined}
       onCancel={(e) => {
@@ -165,11 +200,20 @@ export function Modal({
         onClose()
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) {
+          const r = e.currentTarget.getBoundingClientRect()
+          if (
+            e.clientX < r.left ||
+            e.clientX > r.right ||
+            e.clientY < r.top ||
+            e.clientY > r.bottom
+          )
+            onClose()
+        }
       }}
     >
       <div className="modal-inner">
-        <div className="row between modal-title">
+        <div className="row between modal-title dtop">
           <h2 id={id}>{title}</h2>
           <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
             <X />
@@ -266,9 +310,7 @@ export function Empty({
 }) {
   return (
     <div className="empty">
-      <div className="symbol large">
-        <Icon />
-      </div>
+      <Icon className="empty-icon" size={26} aria-hidden="true" />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}
@@ -280,7 +322,7 @@ export function TextLink({ to, children }: { to: string; children: ReactNode }) 
   return (
     <Link className="text-link" to={to}>
       {children}
-      <ArrowRight />
+      <ArrowRight size={14} aria-hidden="true" />
     </Link>
   )
 }
@@ -290,16 +332,95 @@ export function Choices<T extends string>({
   value,
   change,
   label,
+  variant = 'seg',
 }: {
   items: readonly T[]
   value: T
   change: (value: T) => void
   label: string
+  variant?: 'seg' | 'under' | 'settings'
 }) {
+  const box = useRef<HTMLDivElement>(null)
+  const indicator = useRef<HTMLElement>(null)
+  const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  const first = useRef(true)
+
+  useLayoutEffect(() => {
+    const el = box.current
+    const bar = indicator.current
+    if (!el || !bar) return
+    const align = () => {
+      const idx = Math.max(
+        0,
+        items.findIndex((item) => item === value),
+      )
+      const active = buttons.current[idx]
+      if (!active) {
+        bar.hidden = true
+        return
+      }
+      bar.hidden = false
+      const prev = bar.style.transform
+      if (first.current || !prev) bar.style.transition = 'none'
+      const x = active.offsetLeft
+      const y = active.offsetTop
+      bar.style.transform =
+        variant === 'settings' ? `translate3d(${x}px, ${y}px, 0)` : `translate3d(${x}px, 0, 0)`
+      bar.style.width = active.offsetWidth + 'px'
+      if (variant === 'settings') bar.style.height = active.offsetHeight + 'px'
+      if (first.current || !prev) {
+        bar.getBoundingClientRect()
+        bar.style.transition = ''
+        first.current = false
+      }
+      if (variant !== 'settings' && el.scrollWidth > el.clientWidth) {
+        el.scrollTo({
+          left: Math.max(0, x - (el.clientWidth - active.offsetWidth) / 2),
+          behavior: 'instant',
+        })
+      }
+    }
+    align()
+    const ro = new ResizeObserver(align)
+    ro.observe(el)
+    buttons.current.forEach((btn) => btn && ro.observe(btn))
+    return () => ro.disconnect()
+  }, [items, value, variant])
+
+  function onKeyDown(e: ReactKeyboardEvent) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+    e.preventDefault()
+    const current = buttons.current.indexOf(e.target as HTMLButtonElement)
+    const n = items.length
+    const next =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? n - 1
+          : (current + (e.key === 'ArrowRight' ? 1 : -1) + n) % n
+    buttons.current[next]?.focus()
+    buttons.current[next]?.click()
+  }
+
+  const cls =
+    variant === 'under'
+      ? 'railTabs under'
+      : variant === 'settings'
+        ? 'railTabs settings-tabs'
+        : 'railTabs seg'
   return (
-    <div className="choices" role="group" aria-label={label}>
-      {items.map((item) => (
-        <button key={item} type="button" aria-pressed={item === value} onClick={() => change(item)}>
+    <div ref={box} className={cls} role="group" aria-label={label} onKeyDown={onKeyDown}>
+      <i ref={indicator} className="indicator" aria-hidden="true" />
+      {items.map((item, i) => (
+        <button
+          key={item}
+          type="button"
+          ref={(el) => {
+            buttons.current[i] = el
+          }}
+          aria-pressed={item === value}
+          onClick={() => change(item)}
+        >
           {item}
         </button>
       ))}

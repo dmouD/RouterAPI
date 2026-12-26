@@ -8,6 +8,7 @@ import { measure } from '../meter.ts'
 import { planPoolPolicies } from '../../src/lib/workspace.ts'
 import { id as randomId, type Store } from '../store.ts'
 import type { Resources } from '../resources.ts'
+import type { EgressRuntime } from '../proxy/types.ts'
 import { setRoute } from '../routes.ts'
 import { Authorization } from './authorization.ts'
 import { received, redirect } from './loopback.ts'
@@ -52,6 +53,7 @@ export class ChatGPT {
     config: Config,
     auth: Auth,
     resources: Resources,
+    egress: EgressRuntime,
     direct: PlanFetch = directFetch,
     codex: CodexProvider = localCodex(config),
   ) {
@@ -59,7 +61,7 @@ export class ChatGPT {
     this.config = config
     this.auth = auth
     this.resources = resources
-    this.profiles = new Profiles(db, config, direct)
+    this.profiles = new Profiles(db, config, direct, egress)
     this.pool = new PlanPool(db, this.profiles, config)
     this.management = new Management(db, this.profiles, codex)
     this.profiles.onReset = (owner, profileId) => {

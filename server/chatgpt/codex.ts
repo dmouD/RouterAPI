@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { z } from 'zod'
 import { idField, Problem, requireThat, type Config } from '../config.ts'
-import type { Connection } from '../transport.ts'
+import type { ProxyTarget } from '../transport.ts'
 import { startSocksBridge, type SocksBridge } from './bridge.ts'
 
 type Method =
@@ -22,7 +22,7 @@ export interface CodexClient {
   close(): Promise<void>
 }
 export interface CodexProvider {
-  open(slot: string, create: boolean, proxy?: Connection): Promise<CodexClient>
+  open(slot: string, create: boolean, proxy?: ProxyTarget): Promise<CodexClient>
   clear(slot: string): Promise<void>
 }
 
@@ -142,7 +142,7 @@ class CodexProcess implements CodexClient {
   }
   async initialize() {
     await this.request('initialize', {
-      clientInfo: { name: 'routerapi', title: 'RouterAPI', version: '0.2.0' },
+      clientInfo: { name: 'routerapi', title: 'RouterAPI', version: '0.3.0' },
       capabilities: { experimentalApi: false },
     })
     this.child.stdin.write('{"method":"initialized"}\n')

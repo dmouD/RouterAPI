@@ -6,7 +6,7 @@ import type { PlanProfile } from '../lib/chatgpt'
 import { describeOutlet, policyNames } from '../lib/outlet'
 import { routePolicies, type Account, type Line, type RoutePolicy } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
-import { Modal } from './ui'
+import { Modal, Select } from './ui'
 
 const explanations: Record<RoutePolicy, string> = {
   primary: '只使用主线路。主线路不可用时停止调用。',
@@ -116,12 +116,6 @@ export function AccountRoute({ account, close, reauthorize }: Props) {
           e.preventDefault()
           void save()
         }}
-        onChange={(e) => {
-          if (e.target instanceof HTMLSelectElement) {
-            setConsent('')
-            setError('')
-          }
-        }}
       >
         <div className="note">
           <Network />
@@ -139,44 +133,52 @@ export function AccountRoute({ account, close, reauthorize }: Props) {
         )}
         <div className="stack-sm">
           <div className="grid-2">
-            <label className="field">
+            <div className="field">
               主线路
-              <select
+              <Select
+                label="主线路"
                 aria-label="主线路"
                 value={lineId}
                 disabled={busy || !!profile}
                 data-focus={!profile || undefined}
-                onChange={(e) => {
-                  setLineId(e.target.value)
-                  if (e.target.value === backupId) chooseBackup('')
+                onChange={(v) => {
+                  setLineId(v)
+                  if (v === backupId) chooseBackup('')
+                  setConsent('')
+                  setError('')
                 }}
-              >
-                {lines.map((l) => (
-                  <option key={l.id} value={l.id} disabled={!l.healthy}>
-                    {lineName(l)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
+                options={lines.map((l) => ({
+                  value: l.id,
+                  label: lineName(l),
+                  disabled: !l.healthy,
+                }))}
+              />
+            </div>
+            <div className="field">
               备用线路
-              <select
+              <Select
+                label="备用线路"
                 aria-label="备用线路"
                 value={backupId}
                 data-focus={!!profile || undefined}
                 disabled={busy}
-                onChange={(e) => chooseBackup(e.target.value)}
-              >
-                <option value="">不使用备用线路</option>
-                {lines
-                  .filter((l) => l.id !== lineId)
-                  .map((l) => (
-                    <option key={l.id} value={l.id} disabled={!l.healthy}>
-                      {lineName(l)}
-                    </option>
-                  ))}
-              </select>
-            </label>
+                onChange={(v) => {
+                  chooseBackup(v)
+                  setConsent('')
+                  setError('')
+                }}
+                options={[
+                  { value: '', label: '不使用备用线路' },
+                  ...lines
+                    .filter((l) => l.id !== lineId)
+                    .map((l) => ({
+                      value: l.id,
+                      label: lineName(l),
+                      disabled: !l.healthy,
+                    })),
+                ]}
+              />
+            </div>
           </div>
           {profile && (
             <small>
@@ -201,22 +203,23 @@ export function AccountRoute({ account, close, reauthorize }: Props) {
             </small>
           )}
         </div>
-        <label className="field">
+        <div className="field">
           切换策略
-          <select
+          <Select
+            label="切换策略"
             aria-label="切换策略"
             disabled={busy || !backupId}
             value={policy}
-            onChange={(e) => setPolicy(routePolicies[e.target.selectedIndex])}
-          >
-            {routePolicies.map((s) => (
-              <option key={s} value={s}>
-                {policyNames[s]}
-              </option>
-            ))}
-          </select>
+            onChange={(v) => {
+              const next = routePolicies.find((item) => item === v)
+              if (next) setPolicy(next)
+              setConsent('')
+              setError('')
+            }}
+            options={routePolicies.map((s) => ({ value: s, label: policyNames[s] }))}
+          />
           <small>{explanations[policy]}已发出的请求不会重放。</small>
-        </label>
+        </div>
         {changed && (
           <div className="stack-sm" role="status">
             <p className={next.issue ? 'warning' : 'muted'}>保存后预计出口 · {next.active}</p>

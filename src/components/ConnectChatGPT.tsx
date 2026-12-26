@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import {
   ArrowRight,
-  Check,
   CircleCheck,
   Globe,
   KeyRound,
@@ -14,7 +13,7 @@ import { formatCheckTime, type Progress } from '../lib/connection'
 import { describeGrant, type GrantDiagnostic } from '../lib/grant'
 import type { PlanProfile } from '../lib/chatgpt'
 import type { Line } from '../lib/workspace'
-import { CopyButton, Modal } from './ui'
+import { CopyButton, Modal, Select } from './ui'
 import { useWorkspace } from './Workspace'
 import { ManageUsage } from './PlanChat'
 import { PlanManagement } from './PlanManagement'
@@ -32,16 +31,15 @@ function Steps({ current }: { current: number }) {
       list.current?.querySelector<HTMLElement>('[aria-current]')?.focus({ preventScroll: true })
   }, [current])
   return (
-    <ol ref={list} className="connection-steps" aria-label="授权步骤">
+    <ol ref={list} className="connection-steps flow" aria-label="授权步骤">
       {steps.map((label, index) => (
         <li
           key={label}
           aria-current={current === index ? 'step' : undefined}
           tabIndex={-1}
-          className={current > index ? 'done' : ''}
+          className={current === index ? 'current' : current > index ? 'done' : ''}
         >
-          <span>{current > index ? <Check aria-label="已完成" /> : index + 1}</span>
-          {label}
+          <span>{index + 1}.</span> {label}
         </li>
       ))}
     </ol>
@@ -84,19 +82,16 @@ function LineSummary({
           )}
         </div>
         {!locked && available.length > 1 && (
-          <select
+          <Select
             aria-label="选择本次绑定出口"
             disabled={busy}
             value={line.id}
-            onChange={(e) => choose(e.target.value)}
-          >
-            {available.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-                {l.id === w.lines[0]?.id ? '（默认）' : ''}
-              </option>
-            ))}
-          </select>
+            onChange={choose}
+            options={available.map((l) => ({
+              value: l.id,
+              label: l.name + (l.id === w.lines[0]?.id ? '（默认）' : ''),
+            }))}
+          />
         )}
       </div>
       <div className="row wrap connection-line-name">
@@ -218,9 +213,7 @@ function Primary({
   const checking = progress.phase === 'checking' || progress.phase === 'creating'
   return (
     <section className="connection-auth">
-      <h3>
-        <span>STEP 01</span>RouterCli 主授权
-      </h3>
+      <h3>RouterCli 主授权</h3>
       {progress.canResume && progress.phase === 'locked' ? (
         <p role="status">
           <strong>上次注册尚未完成。</strong>继续时会生成新链接。请用原来的 ChatGPT
@@ -358,7 +351,7 @@ function Management({
       </div>
       <section className="connection-auth">
         <h3>
-          <span>STEP 02</span>OS OAuth 管理授权 <b className="badge">待授权</b>
+          OS OAuth 管理授权 <span className="status warn">待授权</span>
         </h3>
         <p>
           保存主授权后，可通过 Codex CLI 登录同一账号和工作区，自动查询 Codex
@@ -444,9 +437,7 @@ export function ConnectChatGPT({
             </div>
           </div>
           <section className="connection-auth">
-            <h3>
-              <span>STEP 02</span>OS OAuth 管理授权
-            </h3>
+            <h3>OS OAuth 管理授权</h3>
             <PlanManagement id={saved.id} email={saved.email} remote={remote} close={close} />
           </section>
         </div>

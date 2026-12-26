@@ -5,22 +5,36 @@ import { ChatGPT } from './chatgpt/router.ts'
 import type { CodexProvider } from './chatgpt/codex.ts'
 import type { PlanFetch } from './chatgpt/oauth.ts'
 import { getSid, Auth } from './auth.ts'
+import { createMailer, type MailSender } from './mail.ts'
 import { due, testAction } from './benchmark.ts'
 import { type Config, Problem, requireThat, hour } from './config.ts'
 import { Gateway } from './gateway.ts'
 import { json, readJson, validateHost, planAccess, secureCookie } from './http.ts'
-import { publicState } from './repository.ts'
+import { allStoredLines, publicState } from './repository.ts'
+import { createEgressRuntime } from './proxy/runtime.ts'
 import { Resources } from './resources.ts'
 import { setRoute } from './routes.ts'
 import { Store } from './store.ts'
 
 type Next = () => void
-export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexProvider) {
+export function router(
+  config: Config,
+  planNetwork?: PlanFetch,
+  codex?: CodexProvider,
+  mailer: MailSender = createMailer(config.smtp),
+) {
   const db = new Store(config)
-  const auth = new Auth(db, config)
-  const resources = new Resources(db, config)
-  const chatgpt = new ChatGPT(db, config, auth, resources, planNetwork, codex)
-  const gateway = new Gateway(db, config, chatgpt.pool)
+  const egress = createEgressRuntime(config)
+  const caps = egress.capabilities()
+  if (config.proxyCore?.external?.mode === 'config') {
+    void egress.syncExternal?.(allStoredLines(db)).catch(() => {
+      console.error('外置代理配置同步未完成，请检查代理配置目录权限或核心状态')
+    })
+  }
+  const auth = new Auth(db, config, mailer)
+  const resources = new Resources(db, config, egress)
+  const chatgpt = new ChatGPT(db, config, auth, resources, egress, planNetwork, codex)
+  const gateway = new Gateway(db, config, chatgpt.pool, egress)
   resources.onKeyRevoked = (keyId) => chatgpt.pool.stopKey(keyId)
   const provider = new URL(config.upstream).host
   let jobs: Promise<void> | undefined
@@ -29,11 +43,19 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
     db.run('DELETE FROM sessions WHERE expires<=?', now)
     db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
     db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
+    db.run(
+      'DELETE FROM email_codes WHERE expires<=? OR (used=1 AND createdAt<=?)',
+      now,
+      now - 60000,
+    )
     resources.clean()
+    egress.clean()
     chatgpt.authorization.clean()
     chatgpt.terminals.clean()
     auth.limiter.clean()
     for (const [key, item] of auth.pending) if (item.expires <= now) auth.pending.delete(key)
+    for (const [key, at] of auth.resetCooldown)
+      if (now - at >= 60000) auth.resetCooldown.delete(key)
     if (!jobs)
       jobs = due(gateway, now)
         .catch(() => console.error('定时测试未完成，请检查数据库状态'))
@@ -98,20 +120,33 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
         return json(
           res,
           user
-            ? publicState(db, user, provider, {
-                history:
-                  view === 'usage' || params.get('history') === 'all'
-                    ? 'all'
-                    : view
-                      ? 'none'
-                      : 'recent',
-                results: !view || view === 'tests',
-              })
-            : { first: auth.first(), provider, workspace: null },
+            ? publicState(
+                db,
+                user,
+                provider,
+                {
+                  history:
+                    view === 'usage' || params.get('history') === 'all'
+                      ? 'all'
+                      : view
+                        ? 'none'
+                        : 'recent',
+                  results: !view || view === 'tests',
+                },
+                caps,
+                mailer.enabled,
+              )
+            : { first: auth.first(), provider, smtp: mailer.enabled, workspace: null },
         )
       }
       requireThat(req.method === 'POST', 405, '请使用 POST')
       const input = await readJson(req)
+      if (path === '/api/auth/send-code') {
+        return json(res, await auth.sendEmailCode(input, req))
+      }
+      if (path === '/api/password/reset') {
+        return json(res, await auth.resetPassword(input, req))
+      }
       if (['/api/login', '/api/register'].includes(path)) {
         return json(res, await auth.signIn(path, input, req, res, external, secure))
       }
@@ -183,6 +218,7 @@ export function router(config: Config, planNetwork?: PlanFetch, codex?: CodexPro
     close: async () => {
       clearInterval(timer)
       await Promise.all([resources.health.close(), chatgpt.close(), jobs])
+      await egress.close()
       db.close()
     },
   }

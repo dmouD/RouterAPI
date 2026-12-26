@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test'
 import { simulatedCallback } from '../integration/plan-fixture'
-import { expect, post, state, test } from './fixture'
+import { expect, post, state, test, chooseOption } from './fixture'
 
 test.use({ deviceScaleFactor: 2 })
 
@@ -90,7 +90,7 @@ test('号池内确认 ISP、独立浏览器主授权、核对管理权限并手�
   await checkbox.check()
   await expect(next).toBeEnabled()
   await expect(dialog.locator('[aria-current]')).toContainText('确认出口')
-  await expect(dialog).toHaveCSS('width', '650px')
+  await expect(dialog).toHaveCSS('width', '680px')
   await page.screenshot({
     path: info.outputPath('connection-exit.png'),
     mask: [page.locator('.profile small')],
@@ -165,7 +165,7 @@ test('号池内确认 ISP、独立浏览器主授权、核对管理权限并手�
   const quality = page.getByRole('dialog', { name: 'ChatGPT 模型质检' })
   await expect(quality.getByRole('button', { name: '确认质检' })).toBeDisabled()
   await quality.getByRole('checkbox').check()
-  await quality.getByLabel('质检模型').selectOption('second-model')
+  await chooseOption(quality.getByLabel('质检模型'), 'second-model')
   await expect(quality.getByRole('checkbox')).not.toBeChecked()
   await quality.getByRole('checkbox').check()
   await quality.getByRole('button', { name: '确认质检' }).click()
@@ -179,7 +179,10 @@ test('号池内确认 ISP、独立浏览器主授权、核对管理权限并手�
   await page.getByRole('button', { name: '打开对话' }).click()
   await expect(page).toHaveURL(/\/chatgpt$/)
   await page.getByRole('button', { name: '知道了' }).click()
-  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveValue('test-model')
+  await expect(page.getByLabel('套餐模型', { exact: true })).toHaveAttribute(
+    'data-value',
+    'test-model',
+  )
   await expect(page.getByText('套餐出口 · ' + outlet)).toBeVisible()
   await page.getByRole('button', { name: '重新授权' }).click()
   await expect(dialog).toContainText('ISP-1 · Plus主力')
@@ -201,7 +204,7 @@ test('无出口引导、换线路清空确认、锁定后不跟随默认线路�
   const picker = dialog.getByLabel('选择本次绑定出口')
   const checkbox = dialog.getByRole('checkbox')
   await checkbox.check()
-  await picker.selectOption({ label: '第二条线路' })
+  await chooseOption(picker, { label: '第二条线路' })
   await expect(checkbox).not.toBeChecked()
   await checkbox.check()
   await dialog.getByRole('button', { name: /继续授权/ }).click()
@@ -471,7 +474,7 @@ test('授权页因套餐权限停留时可停止等待，手动进入独立的 A
   const dialog = page.getByRole('dialog')
   async function blocked(afterRejection = false) {
     await page.getByRole('button', { name: '添加账号', exact: true }).click()
-    await dialog.getByLabel('选择本次绑定出口').selectOption({ label: '第二条线路' })
+    await chooseOption(dialog.getByLabel('选择本次绑定出口'), { label: '第二条线路' })
     await dialog.getByRole('checkbox').check()
     await dialog.getByRole('button', { name: /继续授权/ }).click()
     await expect(dialog).toContainText('已锁定')
@@ -522,7 +525,8 @@ test('授权页因套餐权限停留时可停止等待，手动进入独立的 A
   await dialog.getByRole('button', { name: '前往添加 API Key' }).click()
   expect((await stop).status()).toBe(200)
   await expect(dialog).toHaveAccessibleName('添加账号')
-  await expect(dialog.getByRole('combobox', { name: '绑定 ISP', exact: true })).toHaveValue(
+  await expect(dialog.getByRole('combobox', { name: '绑定 ISP', exact: true })).toHaveAttribute(
+    'data-value',
     selected.id,
   )
   await expect(dialog.getByPlaceholder('由上游平台签发的 API Key')).toHaveValue('')
@@ -623,7 +627,7 @@ test('完整双授权、管理额度、质检入池、套餐密钥、接入指�
     mask: [page.locator('.profile small')],
   })
   await page.getByRole('link', { name: '创建套餐密钥' }).click()
-  await expect(dialog.getByLabel('号池类型')).toHaveValue('chatgpt')
+  await expect(dialog.getByLabel('号池类型')).toHaveAttribute('data-value', 'chatgpt')
   await dialog.getByLabel('密钥名称').fill('我的工具')
   await expect(button('创建密钥')).toBeDisabled()
   await dialog.getByRole('checkbox').check()
@@ -631,8 +635,8 @@ test('完整双授权、管理额度、质检入池、套餐密钥、接入指�
   const value = await dialog.locator('.secret-text').innerText()
   await dialog.getByRole('link', { name: '打开接入指南' }).click()
   await expect(page).toHaveURL(/guide\?scope=chatgpt$/)
-  await expect(page.getByLabel('套餐模型')).toHaveValue('test-model')
-  await page.getByLabel('选择账号').selectOption({ index: 1 })
+  await expect(page.getByLabel('套餐模型')).toHaveAttribute('data-value', 'test-model')
+  await chooseOption(page.getByLabel('选择账号'), { index: 1 })
   await page.getByRole('button', { name: 'Python' }).click()
   const code = page.locator('.code-block').last()
   await expect(code).toContainText('X-RouterAPI-Profile')

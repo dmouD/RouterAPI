@@ -1,8 +1,11 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
+import { ArrowRight } from 'lucide-react'
 import { message, submit } from '../lib/api'
+import { describeOutlet } from '../lib/outlet'
 import { plans, type Account } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
-import { Modal, Refresh } from './ui'
+import { Modal, Refresh, Select } from './ui'
 
 export function Expiry({ date }: { date: string }) {
   if (!date) return null
@@ -16,12 +19,42 @@ export function Expiry({ date }: { date: string }) {
 }
 const show = (n: number | null) => (n === null ? '—' : n.toLocaleString('zh-CN'))
 
-export function AccountDetails({ account: a, close }: { account: Account; close: () => void }) {
-  const { notify, refresh } = useWorkspace()
+export function AccountDetails({
+  account: a,
+  close,
+  testing = false,
+  healthy = true,
+  onRoute,
+  onReauthorize,
+  onVerify,
+  onChangeStatus,
+  onRemove,
+}: {
+  account: Account
+  close: () => void
+  testing?: boolean
+  healthy?: boolean
+  onRoute: () => void
+  onReauthorize: () => void
+  onVerify: () => void
+  onChangeStatus: (status: Account['status']) => void
+  onRemove: () => void
+}) {
+  const {
+    workspace: { lines },
+    notify,
+    refresh,
+  } = useWorkspace()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [catalogOpen, setCatalogOpen] = useState(false)
   const [current, setCurrent] = useState(a.samples[0]?.model)
   const sample = a.samples.find((s) => s.model === current) ?? a.samples[0]
+  const outlet = describeOutlet(a, lines)
+  const statusClass =
+    a.status === '正常' ? 'status' : a.status === '已暂停' ? 'status off' : 'status warn'
+  const canVerify = !testing && a.cooldown <= Date.now() && !outlet.issue
+
   async function edit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (busy) return
@@ -41,23 +74,102 @@ export function AccountDetails({ account: a, close }: { account: Account; close:
       setBusy(false)
     }
   }
+
   return (
-    <Modal title="账号详情" onClose={close}>
-      <section className="stack-sm">
+    <Modal title={a.name} size="drawer" onClose={close}>
+      <div className="between">
+        <span className="muted">
+          {a.models.length} 个可用模型 · {a.plan}
+        </span>
+        <span className={statusClass}>
+          <i />
+          {a.status}
+        </span>
+      </div>
+      <div className="list">
+        <div className="record pref">
+          <div>
+            <b>当前出口</b>
+            <small title={outlet.summary}>{outlet.active}</small>
+          </div>
+          <button type="button" className="btn small" onClick={onRoute}>
+            主备设置
+          </button>
+        </div>
+        <div className="record pref">
+          <div>
+            <b>模型质检</b>
+            <small>
+              {a.probeModel} 质检于 {new Date(a.checkedAt).toLocaleString('zh-CN')}
+            </small>
+          </div>
+          <button type="button" className="btn small" disabled={!canVerify} onClick={onVerify}>
+            {testing ? '质检中…' : '模型质检'}
+          </button>
+        </div>
+        <div className="record pref">
+          <div>
+            <b>模型目录</b>
+            <small>{a.models.length} 个模型 · 与上游授权目录同步</small>
+          </div>
+          <button
+            type="button"
+            className="btn small"
+            aria-expanded={catalogOpen}
+            onClick={() => setCatalogOpen((v) => !v)}
+          >
+            {catalogOpen ? '收起模型' : '查看模型'}
+          </button>
+        </div>
+        {catalogOpen && (
+          <div className="record model-catalog">
+            <div className="row wrap">
+              {a.models.map((m) => (
+                <code key={m}>{m}</code>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="record pref">
+          <div>
+            <b>上游凭据</b>
+            <small>
+              {a.status === '掉授权' ? '授权已失效' : '加密保存'}
+              {a.reason ? ` · ${a.reason}` : ''}
+            </small>
+          </div>
+          <button
+            type="button"
+            className="btn small"
+            disabled={!healthy || testing}
+            onClick={onReauthorize}
+          >
+            更新授权
+          </button>
+        </div>
+      </div>
+      {(outlet.issue || outlet.notice) && (
+        <p className="warning">{outlet.issue || outlet.notice}</p>
+      )}
+      {a.cooldown > Date.now() && (
+        <small>暂时冷却至 {new Date(a.cooldown).toLocaleTimeString('zh-CN')}</small>
+      )}
+      <section className="stack-sm acct-rate-section">
         <div className="row between wrap">
           <h3>上游速率限制</h3>
           <Refresh message="已读取最新限额快照">刷新数据</Refresh>
         </div>
         {sample ? (
           <>
-            <label className="field">
-              限额模型
-              <select value={sample.model} onChange={(e) => setCurrent(e.target.value)}>
-                {a.samples.map((s) => (
-                  <option key={s.model}>{s.model}</option>
-                ))}
-              </select>
-            </label>
+            <div className="field">
+              <span>限额模型</span>
+              <Select
+                label="限额模型"
+                value={sample.model}
+                onChange={setCurrent}
+                options={a.samples.map((s) => ({ value: s.model, label: s.model }))}
+              />
+            </div>
             <div className="grid-2">
               <div className="rate-info">
                 <small>剩余请求 / 限额</small>
@@ -82,14 +194,6 @@ export function AccountDetails({ account: a, close }: { account: Account; close:
         ) : (
           <p>未收到上游限额信息。调用或质检时会自动更新可用数据。</p>
         )}
-        <details className="model-list">
-          <summary>可见模型 · {a.models.length}</summary>
-          <div className="row wrap">
-            {a.models.map((m) => (
-              <code key={m}>{m}</code>
-            ))}
-          </div>
-        </details>
       </section>
       <form className="stack" onSubmit={edit}>
         <label className="field">
@@ -97,14 +201,10 @@ export function AccountDetails({ account: a, close }: { account: Account; close:
           <input name="name" maxLength={64} required defaultValue={a.name} />
         </label>
         <div className="grid-2">
-          <label className="field">
+          <div className="field">
             套餐标签
-            <select name="plan" defaultValue={a.plan}>
-              {plans.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </select>
-          </label>
+            <Select name="plan" label="套餐标签" defaultValue={a.plan} options={plans} />
+          </div>
           <label className="field">
             到期提醒（可选）
             <input type="date" name="expires" defaultValue={a.expires} />
@@ -117,7 +217,7 @@ export function AccountDetails({ account: a, close }: { account: Account; close:
           </p>
         )}
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={close}>
+          <button type="button" className="btn" disabled={busy} onClick={close}>
             取消
           </button>
           <button className="btn primary" disabled={busy}>
@@ -125,6 +225,27 @@ export function AccountDetails({ account: a, close }: { account: Account; close:
           </button>
         </div>
       </form>
+      <div className="between wrap acct-drawer-foot">
+        <Link className="text-link" to="/keys">
+          API 密钥 <ArrowRight size={14} aria-hidden="true" />
+        </Link>
+        <div className="row wrap">
+          {a.status === '正常' || (a.status === '待处理' && a.cooldown > Date.now()) ? (
+            <button type="button" className="btn" onClick={() => onChangeStatus('已暂停')}>
+              暂停调度
+            </button>
+          ) : (
+            a.status === '已暂停' && (
+              <button type="button" className="btn" onClick={() => onChangeStatus('正常')}>
+                恢复调度
+              </button>
+            )
+          )}
+          <button type="button" className="btn danger" onClick={onRemove}>
+            删除账号
+          </button>
+        </div>
+      </div>
     </Modal>
   )
 }

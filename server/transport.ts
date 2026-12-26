@@ -5,9 +5,16 @@ import { isIP } from 'node:net'
 import ipaddr from 'ipaddr.js'
 import { SocksProxyAgent } from 'socks-proxy-agent'
 import { z } from 'zod'
-import { validAddress } from '../src/lib/line.ts'
+import { parsePortRanges, validAddress } from '../src/lib/line.ts'
 import { limits, modelField, Problem, requireThat, type Config } from './config.ts'
 import { readBytes } from './http.ts'
+import {
+  isEgressLease,
+  isManagedLease,
+  proxyInputSchema,
+  type EgressLease,
+  type ResolvedProxySpec,
+} from './proxy/types.ts'
 
 const credential = z.string().refine((v) => Buffer.byteLength(v) <= 255 && !v.includes('\0'))
 export const lineInput = z.object({
@@ -17,6 +24,7 @@ export const lineInput = z.object({
   password: credential.default(''),
 })
 export type Connection = z.infer<typeof lineInput> & { address: string }
+export type ProxyTarget = Connection | EgressLease
 
 export function isAllowedProxy(
   config: Pick<Config, 'trustedProxies'>,
@@ -31,6 +39,73 @@ export function isAllowedProxy(
 
 function allowed(config: Config, address: string, port: number) {
   return isAllowedProxy(config, address, port)
+}
+
+function assertSpecValid(config: Config, spec: z.infer<typeof proxyInputSchema>) {
+  requireThat(validAddress(spec.host, String(spec.port)), 400, '请核对主机和端口')
+  if (spec.protocol === 'socks5') {
+    requireThat(
+      Boolean(spec.username) === Boolean(spec.password),
+      400,
+      '代理用户名和密码应同时提供或同时留空',
+    )
+    return
+  }
+  if (spec.protocol === 'hysteria2') {
+    if (spec.serverPorts) {
+      const ranges = parsePortRanges(spec.serverPorts)
+      requireThat(ranges, 400, '端口跳跃格式无效')
+      const total = ranges.reduce((sum, r) => sum + (r.end - r.start + 1), 0)
+      requireThat(total <= 65535, 400, '端口跳跃范围无效')
+    }
+    if (spec.obfs === 'salamander') {
+      requireThat(spec.obfsPassword, 400, 'Hysteria2 salamander 混淆需要提供 obfs-password')
+    }
+    if (spec.tls.insecure) {
+      requireThat(
+        config.proxyCore?.allowInsecure,
+        403,
+        '当前实例禁止跳过 TLS 证书校验（insecure），请改用 pinSHA256 锁定证书',
+      )
+    }
+    return
+  }
+  if (spec.protocol === 'vless') {
+    if (spec.security === 'reality') {
+      requireThat(spec.reality?.publicKey, 400, 'VLESS REALITY 缺少 publicKey（pbk）')
+    }
+    if (spec.tls?.insecure) {
+      requireThat(
+        config.proxyCore?.allowInsecure,
+        403,
+        '当前实例禁止跳过 TLS 证书校验（insecure），请改用 pinSHA256 锁定证书',
+      )
+    }
+    return
+  }
+  if (spec.protocol === 'trojan') {
+    if (spec.security === 'reality') {
+      requireThat(spec.reality?.publicKey, 400, 'Trojan REALITY 缺少 publicKey（pbk）')
+    }
+    if (spec.tls.insecure) {
+      requireThat(
+        config.proxyCore?.allowInsecure,
+        403,
+        '当前实例禁止跳过 TLS 证书校验（insecure），请改用 pinSHA256 锁定证书',
+      )
+    }
+    return
+  }
+  if (spec.protocol === 'anytls') {
+    requireThat(!('reality' in spec && spec.reality), 400, 'AnyTLS 不支持 REALITY')
+    if (spec.tls.insecure) {
+      requireThat(
+        config.proxyCore?.allowInsecure,
+        403,
+        '当前实例禁止跳过 TLS 证书校验（insecure），请改用 pinSHA256 锁定证书',
+      )
+    }
+  }
 }
 
 export async function resolveProxy(config: Config, raw: unknown): Promise<Connection> {
@@ -50,9 +125,49 @@ export async function resolveProxy(config: Config, raw: unknown): Promise<Connec
   return { ...line, address: answers[0].address }
 }
 
+export async function resolveProxySpec(config: Config, raw: unknown): Promise<ResolvedProxySpec> {
+  const hasProtocol =
+    typeof raw === 'object' && raw !== null && 'protocol' in raw && typeof raw.protocol === 'string'
+  const spec = hasProtocol
+    ? proxyInputSchema.parse(raw)
+    : { ...lineInput.parse(raw), protocol: 'socks5' as const }
+  assertSpecValid(config, spec)
+  const answers = await lookup(spec.host, { family: 4, all: true }).catch(() => [])
+  requireThat(answers.length, 422, '无法解析代理主机的 IPv4 地址')
+  requireThat(
+    answers.every(({ address }) => allowed(config, address, spec.port)),
+    403,
+    '仅支持公网 IPv4 或由管理员明确许可的代理地址和端口',
+  )
+  if (spec.protocol === 'hysteria2' && spec.serverPorts) {
+    const ranges = parsePortRanges(spec.serverPorts)!
+    const publicAll = answers.every(({ address }) => ipaddr.process(address).range() === 'unicast')
+    if (!publicAll) {
+      // 非公网地址必须对多端口范围里的端口逐一获得管理员许可。
+      let total = 0
+      for (const range of ranges) {
+        total += range.end - range.start + 1
+        requireThat(
+          range.end - range.start <= 16 && total <= 32,
+          403,
+          '非公网代理地址的端口跳跃范围过大，请改用公网 IPv4 或单端口白名单',
+        )
+        for (let p = range.start; p <= range.end; p++) {
+          requireThat(
+            answers.every(({ address }) => allowed(config, address, p)),
+            403,
+            '非公网代理端口跳跃范围包含未获许可的端口',
+          )
+        }
+      }
+    }
+  }
+  return { ...spec, address: answers[0].address }
+}
+
 export async function through(
   config: Config,
-  line: Connection,
+  line: ProxyTarget,
   target: string,
   options: {
     token?: string
@@ -70,7 +185,7 @@ export async function through(
 // 网关和本机套餐共用代理握手与 TLS 校验，各自构造上游地址和请求头。
 export async function proxyRequest(
   config: Config,
-  line: Connection,
+  targetProxy: ProxyTarget,
   target: string,
   options: {
     headers: Record<string, string>
@@ -79,7 +194,11 @@ export async function proxyRequest(
     timeout?: number
   },
 ): Promise<IncomingMessage> {
-  requireThat(allowed(config, line.address, line.port), 403, '代理地址未获许可')
+  const managed = isManagedLease(targetProxy)
+  const line = isEgressLease(targetProxy) ? targetProxy.connection : targetProxy
+  if (!managed) {
+    requireThat(allowed(config, line.address, line.port), 403, '代理地址未获许可')
+  }
   const auth = line.username
     ? encodeURIComponent(line.username) + ':' + encodeURIComponent(line.password) + '@'
     : ''
@@ -142,7 +261,7 @@ export async function readUpstream(res: IncomingMessage) {
   }
 }
 
-export async function checkExit(config: Config, line: Connection, signal?: AbortSignal) {
+export async function checkExit(config: Config, line: ProxyTarget, signal?: AbortSignal) {
   const start = Date.now()
   const res = await through(config, line, config.checkUrl, { timeout: 15000, signal })
   const { data } = await readUpstream(res)
@@ -161,7 +280,7 @@ export async function checkExit(config: Config, line: Connection, signal?: Abort
   }
 }
 
-export async function queryModels(config: Config, line: Connection, token: string) {
+export async function queryModels(config: Config, line: ProxyTarget, token: string) {
   const res = await through(config, line, config.upstream + '/models', { token, timeout: 30000 })
   const { data } = await readUpstream(res)
   const parsed = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(data)

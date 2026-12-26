@@ -1,125 +1,154 @@
-.benchmark .page-title > .title-actions > .choices {
-  margin-right: 4px;
-  counter-reset: option;
-}
-.benchmark .title-actions .choices button {
-  counter-increment: option;
-}
-.benchmark .title-actions .choices button::before {
-  content: counter(option);
-  background: var(--blue-bg);
-  border-radius: 50%;
-  padding: 3px 6px;
-  margin-right: 7px;
-  font-size: 11px;
-}
-.benchmark .grid-2 {
+.benchmark {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap);
 }
-.benchmark-controls,
-.benchmark-prompt {
-  padding: var(--gap);
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+
+.benchmark > .under {
+  margin-top: -4px;
 }
-.benchmark-controls .row + p,
-.benchmark-prompt h2 + p {
-  margin-top: -12px;
+.benchmark .testgrid {
+  grid-template-columns: 31% 1fr;
+  gap: 6%;
+  align-items: start;
 }
-.benchmark-controls .row + p {
+.benchmark .testgrid > * {
+  min-width: 0;
+}
+.benchmark .stack > .sub {
   margin-bottom: 0;
 }
-.benchmark-controls label {
-  font-weight: 600;
+.benchmark .sub {
+  min-height: 28px;
 }
-.benchmark-controls a:hover {
-  color: var(--blue);
+.benchmark .benchmark-config .field small {
+  color: var(--mut);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.benchmark .benchmark-config .field small a {
+  color: var(--action);
+}
+.benchmark .benchmark-config .field small a:hover {
   text-decoration: underline;
 }
-.benchmark .consent {
-  display: flex;
-  align-items: start;
-  gap: 10px;
-  padding: 15px;
-  background: var(--blue-bg);
-  border: 1px solid var(--blue-edge);
-  border-radius: 12px;
-}
-.benchmark .consent input {
-  margin-top: 4px;
-  flex: none;
-}
-.prompt {
-  border-radius: 0 12px 12px 0;
-  border-left: 3px solid var(--blue);
-  background: var(--soft);
-  padding: 20px;
-  line-height: 1.9;
-}
-.benchmark-prompt .note {
-  background: var(--panel);
-}
-.benchmark-results {
-  margin-top: 24px;
-  background: linear-gradient(var(--panel), var(--soft));
-}
-.benchmark-results .empty {
-  background: var(--panel);
-  border: 1px dashed var(--line);
-  border-radius: 16px;
-  padding-block: 44px;
-}
-.benchmark-results figure {
-  overflow: hidden;
-}
-.benchmark-results figcaption {
-  padding: 14px;
-}
-.pelican,
-.test-answer {
-  aspect-ratio: 16/9;
-  display: block;
+.benchmark .benchmark-config .btn {
   width: 100%;
 }
-.test-answer {
-  overflow: auto;
-  white-space: pre-wrap;
+.benchmark .config-footnote {
+  color: var(--mut);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.benchmark .schedule-summary {
+  color: var(--mut);
+  font-size: 13px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
-  padding: 18px;
-  max-height: 240px;
-  background: var(--blue-bg);
-  color: var(--blue);
+}
+.benchmark .checkline input {
+  margin-top: 3px;
+  flex: none;
+}
+.benchmark .benchmark-question .railTabs {
+  vertical-align: top;
+}
+.benchmark .question {
+  margin: 0;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
   font-size: 14px;
-}
-.benchmark-results figure {
-  min-width: 0;
+  line-height: 1.8;
+  color: var(--fg);
   overflow-wrap: anywhere;
 }
-.benchmark-results figure > .btn {
-  margin: 14px 14px 0;
+.benchmark .history-meta {
+  gap: 14px;
+  font-size: 12.5px;
+}
+.benchmark .history-meta small {
+  color: var(--mut);
+}
+.benchmark .history-meta .text-link {
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.benchmark .record.pref > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.benchmark .record small {
+  display: block;
+  color: var(--mut);
+  font-size: 12px;
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+.benchmark .record .btn {
+  flex: none;
+}
+.benchmark .benchmark-empty .empty {
+  padding: 48px 15px;
+  gap: 8px;
+}
+.benchmark .benchmark-empty .empty h3 {
+  font-size: 14px;
+  font-weight: 500;
+}
+.benchmark .benchmark-empty .empty p {
+  font-size: 12.5px;
+}
+.benchmark .content-loading {
+  padding-block: 12px;
+}
+.result-detail {
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+.result-detail .pelican {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  aspect-ratio: 16 / 9;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: var(--rad);
+}
+.result-detail figcaption {
+  color: var(--mut);
+  font-size: 12px;
 }
 .model-output {
-  max-height: 50vh;
+  margin: 0;
+  max-height: 46vh;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 13px/1.7 var(--mono);
-  padding: 12px;
+  font: 12.5px/1.75 var(--mono);
+  padding: 14px 16px;
   background: var(--soft);
-  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--rad);
+  color: var(--fg);
 }
 
-@media (max-width: 760px) {
-  .benchmark-controls,
-  .benchmark-prompt {
-    padding: 18px;
+@media (max-width: 900px) and (min-width: 621px) {
+  .benchmark .testgrid {
+    grid-template-columns: 38% 1fr;
+    gap: 5%;
   }
-  .benchmark .choices button {
-    padding-inline: 8px;
-    font-size: 12px;
+}
+@media (max-width: 620px) {
+  .benchmark .testgrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
   }
-  .benchmark .title-actions .choices button::before {
-    display: none;
+  .benchmark .record.pref {
+    flex-wrap: nowrap;
   }
 }

@@ -1,122 +1,145 @@
+/* B2 线路监控与线路详情抽屉 */
 .isp-monitor {
-  margin-bottom: var(--gap);
-  container-type: inline-size;
+  min-width: 0;
 }
-.isp-monitor .panel-head h2 > svg {
-  color: var(--blue);
-}
-.isp-monitor .panel-foot p {
+.isp-monitor-note {
+  display: block;
+  margin-top: 10px;
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.6;
 }
-.isp-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 16px;
-}
-.isp-title i {
-  flex: none;
-  margin-left: 4px;
-  width: 8px;
-  height: 8px;
-  background: currentColor;
-  color: var(--danger);
-  border-radius: 50%;
-  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
-}
-.isp-title .healthy {
-  color: var(--green);
-}
-.isp-line {
-  display: grid;
-  gap: 14px;
-  padding: 20px var(--gap);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.isp-line + .isp-line {
-  border-top: 1px solid var(--line);
-}
-.isp-failed {
-  color: var(--danger);
-}
-.isp-line .icon-button:hover:not(:disabled) {
-  color: var(--danger);
-}
-.isp-interval {
-  color: var(--body);
+.proxy-empty {
+  padding: 48px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+  background: var(--card);
   font-size: 13px;
-  white-space: nowrap;
-}
-.isp-interval select {
-  min-height: 34px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  width: auto;
-}
-.isp-stats {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  background: var(--soft);
-  border-radius: 10px;
-  padding: 14px;
-  gap: 14px;
-}
-.isp-stats dl {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) repeat(2, minmax(0, 1fr));
-  margin: 0;
   gap: 12px;
 }
-.isp-stats dl + dl {
-  border-left: 1px solid var(--line);
-  padding-left: 18px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.proxy-empty > svg {
+  color: var(--action);
 }
-.isp-stats dt {
-  color: var(--body);
-  font-size: 12.5px;
+
+.proxy-detail-drawer .modal-inner {
+  gap: 16px;
 }
-.isp-stats dd {
-  margin: 3px 0 0;
-  font-weight: 650;
+.proxy-detail-drawer .modal-title h2 {
+  overflow-wrap: anywhere;
+}
+.line-detail-meta {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.line-detail-meta .muted {
+  font-size: 13px;
+}
+.line-detail-endpoint {
+  margin-top: -10px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.line-detail-note {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.line-detail-section {
+  min-width: 0;
+}
+.line-detail-section .sub {
+  margin-bottom: 10px;
+}
+
+dl.line-metrics {
+  margin: 0;
+  font-weight: 400;
+}
+.line-metrics > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.line-metrics dt {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--mut);
+}
+.line-metrics dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 590;
+  line-height: 1.35;
+  color: var(--fg);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.modal.drawer .line-top-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+.modal.drawer .line-metrics > div {
+  padding-inline: 12px;
+}
+.modal.drawer .line-metrics > :first-child {
+  padding-left: 1px;
+}
+.line-top-metrics > div:first-child dd {
+  font-size: 14px;
+  font-weight: 560;
+  font-family: var(--mono);
+  letter-spacing: 0;
+  line-height: 1.45;
+}
+.line-model-metrics dd {
   font-size: 15px;
 }
-.isp-checks {
-  gap: 4px 22px;
+.line-failed {
+  color: var(--red) !important;
 }
-.isp-checks span {
-  gap: 6px;
+
+.modal.drawer .record.pref {
+  padding: 13px 15px;
+  min-height: var(--row);
+  gap: 12px;
 }
-.isp-checks svg {
-  width: 14px;
-  height: 14px;
-  color: inherit;
+.modal.drawer .pref .pick {
+  min-width: 115px;
+  flex: none;
 }
-.isp-change {
-  color: var(--warn);
-  gap: 6px;
+.line-bound {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
 }
-@container (max-width: 850px) {
-  .isp-stats {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .isp-stats dl + dl {
-    border-left: none;
-    border-top: 1px solid var(--line);
-    padding: 12px 0 0;
-  }
+.line-detail-actions {
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 2px;
 }
-@container (max-width: 470px) {
-  .isp-stats dl,
-  .isp-stats dl + dl {
+.line-delete-confirm {
+  border: 1px solid color-mix(in srgb, var(--red) 30%, var(--border));
+  background: color-mix(in srgb, var(--red) 6%, var(--card));
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: grid;
+  gap: 12px;
+}
+.line-delete-confirm p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 480px) {
+  .line-model-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 16px;
   }
-  .isp-stats dl:first-child > div:first-child {
-    grid-column: 1 / -1;
+  .line-model-metrics > div:nth-child(3) {
+    border-left: 0;
+    padding-left: 1px;
   }
-  .isp-interval {
-    width: 100%;
+  .modal.drawer .record.pref {
+    padding: 13px 12px;
   }
 }

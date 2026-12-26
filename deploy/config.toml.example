@@ -1,0 +1,13 @@
+# 将本文件复制到数据目录（如 .routerapi/config.toml 或 /var/lib/routerapi/config.toml），
+# 或通过环境变量 ROUTER_CONFIG_FILE=/path/to/config.toml 指定。
+# 同名 ROUTER_SMTP_* 环境变量优先覆盖本文件中的字段。
+
+[smtp]
+enabled = false
+username = "mail@example.com"
+from_address = "mail@example.com"
+password = "replace-with-smtp-password"
+display_name = "routerapi"
+smtp_host = "smtp.example.com"
+smtp_port = 994
+encryption = "ssl"

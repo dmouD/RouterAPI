@@ -1,4 +1,4 @@
-import { test, expect, post, provision, state } from './fixture'
+import { test, expect, post, provision, state, chooseOption } from './fixture'
 const pages = [
   ['/', '工作台'],
   ['/guide', '接入指南'],
@@ -10,7 +10,7 @@ const pages = [
   ['/iq-test', '智商测试'],
   ['/settings', '个人设置'],
   ['/invite', '邀请注册'],
-  ['/changelog', 'Changelog'],
+  ['/changelog', '更新日志'],
   ['/tutorial', '教程视频'],
   ['/login', '登录私人工作空间'],
 ]
@@ -73,13 +73,14 @@ test('快速跳转支持关键字、键盘和焦点恢复，桌面折叠后仍�
   await expect(jump).toBeFocused()
   await page.keyboard.press('Control+k')
   await input.press('ArrowDown')
-  await expect(page.getByRole('option', { selected: true })).toHaveText('我的 ISP')
+  await expect(page.getByRole('option', { selected: true })).toContainText('我的 ISP')
   await input.press('Enter')
   await expect(page).toHaveURL(/\/proxy$/)
   await page.getByRole('button', { name: '隐藏侧栏' }).click()
   await page.reload()
   await expect(page.getByRole('button', { name: '显示侧栏' })).toBeVisible()
-  await expect(page.getByRole('navigation')).toBeHidden()
+  await expect(page.locator('.workspace')).toHaveAttribute('data-mini', 'y')
+  await expect(page.getByRole('navigation').getByText('使用记录', { exact: true })).toBeHidden()
   await page.keyboard.press('Meta+k')
   await input.fill('用量')
   await input.press('Enter')
@@ -112,7 +113,8 @@ test('教程支持播放、切换倍速、跳转和加载字幕', async ({ page 
 
 test('退出后需重新登录，回到原访问页面', async ({ page, member }) => {
   await page.goto('/guide')
-  await page.getByRole('button', { name: '退出' }).click()
+  await page.getByRole('button', { name: '用户菜单' }).click()
+  await page.getByRole('menuitem', { name: '退出' }).click()
   await expect(page).toHaveURL(/\/login$/)
   await page.goto('/accounts')
   await expect(page).toHaveURL(/\/login$/)
@@ -162,15 +164,17 @@ test('邀请重置、预览和更新日志筛选', async ({ page, browser }) => 
 test('模型测试与统计、筛选、导出及工作台联动', async ({ page }) => {
   const { key } = await provision(page.request)
   await page.goto('/iq-test')
-  await page.getByLabel('使用我的 API 密钥').selectOption(key.id)
-  await page.getByLabel('测试模型').selectOption('test-model')
+  await chooseOption(page.getByLabel('使用我的 API 密钥'), key.id)
+  await chooseOption(page.getByLabel('测试模型'), 'test-model')
   await page.getByRole('button', { name: '立即生成' }).click()
   await page.getByRole('button', { name: '确认调用' }).click()
   await expect(page.locator('figure')).toContainText('鹈鹕')
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
   await page.getByRole('button', { name: '糖果测试' }).click()
   await page.getByRole('button', { name: '立即生成' }).click()
   await page.getByRole('button', { name: '确认调用' }).click()
   await expect(page.locator('figure')).toContainText('35 颗糖果')
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
   await page.getByRole('checkbox').check()
   await page.getByRole('button', { name: '开启每小时测试' }).click()
   await expect(page.getByText(/下次运行/)).toBeVisible()
@@ -181,7 +185,7 @@ test('模型测试与统计、筛选、导出及工作台联动', async ({ page 
   await page.getByRole('link', { name: 'API 调用' }).click()
   await expect(page.locator('tbody tr')).toHaveCount(3)
   await expect(page.locator('.usage-stat').first().locator('strong')).toHaveText('3')
-  await page.getByLabel('请求类别').selectOption('糖果测试')
+  await chooseOption(page.getByLabel('请求类别'), '糖果测试')
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await page.getByRole('button', { name: '重置' }).click()
   await page.getByRole('button', { name: '列设置' }).click()

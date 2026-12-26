@@ -1,20 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  ChevronRight,
-  CircleUserRound,
-  ExternalLink,
-  Laptop,
-  Link2,
-  LogOut,
-  MessagesSquare,
-  ShieldCheck,
-  Trash2,
-  UserPlus,
-} from 'lucide-react'
+import { ArrowRight, CircleUserRound, ExternalLink, Laptop, MessagesSquare } from 'lucide-react'
 import { useWorkspace } from '../components/Workspace'
 import {
   Confirm,
@@ -22,6 +8,7 @@ import {
   LoadingBlock,
   Modal,
   PageTitle,
+  Select,
   type Confirmation,
 } from '../components/ui'
 import { ConnectChatGPT } from '../components/ConnectChatGPT'
@@ -40,7 +27,6 @@ import {
   type PlanProfile,
 } from '../lib/chatgpt'
 import { formatCheckTime } from '../lib/connection'
-import brand from '../mark.svg'
 import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/chatgpt.css'
 
@@ -80,75 +66,74 @@ function Intro({
   remote?: boolean
 }) {
   return (
-    <section className="panel plan-intro">
-      <div className="plan-bridge" aria-hidden="true">
-        <span>
-          <img src={brand} width="44" height="44" alt="" />
-        </span>
-        <i />
-        <i />
-        <i />
-        <span>
-          <img src={logo} width="40" height="40" alt="" />
-        </span>
+    <section className="plan-intro">
+      <div className="plan-intro-head">
+        <h2>
+          {profile?.status === 'identity'
+            ? '允许 RouterAPI 使用套餐额度'
+            : profile
+              ? '重新连接 ChatGPT'
+              : '将 RouterAPI 连接到 ChatGPT'}
+        </h2>
+        <p>
+          {profile?.status === 'identity'
+            ? '已确认你的身份。使用套餐对话还需要你在 OpenAI 授予套餐权限。'
+            : remote
+              ? '使用自己的 ChatGPT 账号进行网页对话或接入套餐号池，无需填写上游 API Key。'
+              : '使用自己的 ChatGPT 账号在本机对话，无需填写上游 API Key。'}
+        </p>
       </div>
-      <h2>
-        {profile?.status === 'identity'
-          ? '允许 RouterAPI 使用套餐额度'
-          : profile
-            ? '重新连接 ChatGPT'
-            : '将 RouterAPI 连接到 ChatGPT'}
-      </h2>
-      <p>
-        {profile?.status === 'identity'
-          ? '已确认你的身份。使用套餐对话还需要你在 OpenAI 授予套餐权限。'
-          : remote
-            ? '使用自己的 ChatGPT 账号进行网页对话或接入套餐号池，无需填写上游 API Key。'
-            : '使用自己的 ChatGPT 账号在本机对话，无需填写上游 API Key。'}
-      </p>
-      <div className="plan-permissions">
-        <div>
-          <CircleUserRound />
-          <div>
-            <h3>账号身份</h3>
-            <p>在 OpenAI 选择账号和工作区。RouterAPI 用邮箱和连接编号区分账号。</p>
+      <div className="list plan-permissions">
+        <div className="record pref">
+          <div className="identity">
+            <CircleUserRound aria-hidden="true" />
+            <div>
+              <b>账号身份</b>
+              <small>在 OpenAI 选择账号和工作区。RouterAPI 用邮箱和连接编号区分账号。</small>
+            </div>
           </div>
         </div>
-        <div>
-          <MessagesSquare />
-          <div>
-            <h3>ChatGPT 套餐</h3>
-            <p>发送消息会使用所选套餐的额度或点数。可用模型和限额由 OpenAI 决定。</p>
+        <div className="record pref">
+          <div className="identity">
+            <MessagesSquare aria-hidden="true" />
+            <div>
+              <b>ChatGPT 套餐</b>
+              <small>发送消息会使用所选套餐的额度或点数。可用模型和限额由 OpenAI 决定。</small>
+            </div>
           </div>
         </div>
-        <div>
-          <Laptop />
-          <div>
-            <h3>{remote ? '服务端加密保存' : '仅在本机使用'}</h3>
-            <p>
-              凭据加密保存在{remote ? '服务器数据目录' : '本机'}。
-              {profile?.lineId
-                ? '重新授权时请核对用于套餐请求的 ISP。'
-                : remote
-                  ? '此连接从服务器直连 OpenAI。如需固定独立出口，可在「我的号池」绑定 ISP。'
-                  : '此连接从本机直连 OpenAI。你也可以在「我的号池」绑定 ISP。'}
-            </p>
+        <div className="record pref">
+          <div className="identity">
+            <Laptop aria-hidden="true" />
+            <div>
+              <b>{remote ? '服务端加密保存' : '仅在本机使用'}</b>
+              <small>
+                凭据加密保存在{remote ? '服务器数据目录' : '本机'}。
+                {profile?.lineId
+                  ? '重新授权时请核对用于套餐请求的 ISP。'
+                  : remote
+                    ? '此连接从服务器直连 OpenAI。如需固定独立出口，可在「我的号池」绑定 ISP。'
+                    : '此连接从本机直连 OpenAI。你也可以在「我的号池」绑定 ISP。'}
+              </small>
+            </div>
           </div>
         </div>
       </div>
-      <SignIn click={connect} busy={busy} />
-      <small>
-        {remote ? (
-          <>
-            将生成 <strong>auth.openai.com</strong> 授权链接，完成后复制浏览器地址栏的{' '}
-            <code>http://127.0.0.1</code> 回调链接粘贴提交。
-          </>
-        ) : (
-          <>
-            将跳转至 <strong>auth.openai.com</strong>，确认后自动返回本页。
-          </>
-        )}
-      </small>
+      <div className="plan-intro-actions">
+        <SignIn click={connect} busy={busy} />
+        <small>
+          {remote ? (
+            <>
+              将生成 <strong>auth.openai.com</strong> 授权链接，完成后复制浏览器地址栏的{' '}
+              <code>http://127.0.0.1</code> 回调链接粘贴提交。
+            </>
+          ) : (
+            <>
+              将跳转至 <strong>auth.openai.com</strong>，确认后自动返回本页。
+            </>
+          )}
+        </small>
+      </div>
       <a
         href="https://learn.chatgpt.com/docs/sign-in-with-chatgpt"
         className="text-link"
@@ -317,24 +302,19 @@ export function ChatGPTPage() {
   const acknowledge = () => void act(() => submit('chatgpt/welcome'))
   const issue = error || (Object.hasOwn(notices, notice) ? notices[notice] : '')
   return (
-    <div className="plan-page page-sections">
-      <PageTitle
-        title="ChatGPT 套餐"
-        eyebrow="PERSONAL CONNECTION"
-        icon={Link2}
-        description={
-          remote
-            ? '用个人套餐直接对话。可在「我的号池」中管理额度和远程套餐 API 调度。'
-            : '用个人套餐在本机对话。可在「我的号池」中管理额度和本机 API 调度。'
-        }
-      >
+    <div className="plan-page">
+      <PageTitle title="ChatGPT 套餐">
         <Link className="btn" to="/accounts">
-          <ArrowLeft />
           我的号池
         </Link>
+        {state?.local && (
+          <button type="button" className="btn primary" disabled={busy} onClick={() => connect()}>
+            连接 ChatGPT 账号
+          </button>
+        )}
       </PageTitle>
       {issue && (
-        <div className="warning plan-warning row between wrap" role="alert">
+        <div className="warning plan-alert row between wrap" role="alert">
           <p>{issue}</p>
           {notice === 'retry' ? (
             <button className="text-link" disabled={busy} onClick={() => connect(undefined, true)}>
@@ -359,11 +339,8 @@ export function ChatGPTPage() {
       {!state ? (
         !issue && <LoadingBlock label="正在读取本机连接…" />
       ) : !state.local ? (
-        <section className="panel padded stack">
-          <h2 className="row">
-            <Laptop />
-            未开启远程个人套餐
-          </h2>
+        <section className="plan-unavailable">
+          <h2>未开启远程个人套餐</h2>
           <p>
             公网和反向代理模式默认关闭此入口。如需在远程服务器上使用 ChatGPT
             个人套餐，请在服务端环境变量中设置 <code>ROUTER_ALLOW_REMOTE_PLAN=1</code>{' '}
@@ -381,144 +358,192 @@ export function ChatGPTPage() {
       ) : !current ? (
         <Intro busy={busy} remote={remote} connect={() => connect()} />
       ) : (
-        <div className="two-col plan-layout">
-          {current.status === 'ready' ? (
-            <PlanChat key={current.id} id={current.id} checkAccount={load} />
-          ) : (
-            <Intro
-              profile={current}
-              remote={remote}
-              busy={busy}
-              connect={() => connect(current.id)}
-            />
-          )}
-          <aside className="stack plan-side">
-            <section className="panel padded stack">
-              <div className="row between wrap">
-                <h2 className="plan-account-title">当前账号</h2>
-                <span className={'badge' + (current.status === 'ready' ? ' green' : '')}>
-                  {current.status === 'ready' && <CheckCircle2 />}
-                  {statuses[current.status]}
-                </span>
+        <div className="plan-layout">
+          <div className="plan-main">
+            {current.status === 'ready' ? (
+              <PlanChat key={current.id} id={current.id} checkAccount={load} />
+            ) : (
+              <Intro
+                profile={current}
+                remote={remote}
+                busy={busy}
+                connect={() => connect(current.id)}
+              />
+            )}
+          </div>
+          <aside className="plan-side">
+            <section className="plan-account-section">
+              <div className="between sub">
+                <h2>当前账号</h2>
                 <button
                   type="button"
-                  className="text-link plan-toggle"
+                  className="btn small plan-toggle"
                   aria-controls="plan-management"
                   aria-expanded={expanded}
                   onClick={() => setExpanded(!expanded)}
                 >
-                  {expanded ? '收起管理' : '管理账号'} <ChevronRight />
+                  {expanded ? '收起管理' : '管理账号'}
                 </button>
               </div>
-              <small className="plan-identity">
-                {state.terminalUntil ? '终端已连接 · ' : ''}
-                {current.label} · {current.email || '未提供邮箱'}
-              </small>
-              <p className="muted">套餐出口 · {outlet?.label}</p>
-              {outlet?.summary && <p className="muted">{outlet.summary}</p>}
+              <div className="list">
+                <div className="record pref">
+                  <div>
+                    <b>{current.label}</b>
+                    <small>套餐出口 · {outlet?.label}</small>
+                    {outlet?.summary && <small>{outlet.summary}</small>}
+                    <small className="plan-identity">
+                      {current.email || '未提供邮箱'}
+                      {state.terminalUntil ? ' · 终端已连接' : ''}
+                    </small>
+                  </div>
+                  <span
+                    className={
+                      'status' +
+                      (current.status === 'ready'
+                        ? ''
+                        : current.status === 'identity'
+                          ? ' warn'
+                          : ' off')
+                    }
+                  >
+                    <i />
+                    {statuses[current.status]}
+                  </span>
+                </div>
+                <div id="plan-management" className={'plan-management' + (expanded ? ' open' : '')}>
+                  <div className="record pref">
+                    <div>
+                      <b>选择连接</b>
+                      <small>切换当前使用的套餐账号</small>
+                    </div>
+                    <Select
+                      className="plan-pref-select"
+                      label="选择连接"
+                      value={current.id}
+                      disabled={busy}
+                      onChange={(id) => void act(() => submit('chatgpt/select', { id }))}
+                      options={state.profiles.map((p) => ({
+                        value: p.id,
+                        label: `${p.label} · ${p.email || '未提供邮箱'}`,
+                      }))}
+                    />
+                  </div>
+                  <div className="record pref">
+                    <div>
+                      <b>OS OAuth 与套餐号池</b>
+                      <small>
+                        OS OAuth{' '}
+                        {current.management
+                          ? current.management.nextAt
+                            ? '已连接'
+                            : '需重连'
+                          : '待授权'}{' '}
+                        ·{' '}
+                        {current.pool
+                          ? current.pool.paused
+                            ? '调度暂停'
+                            : '已加入套餐号池'
+                          : '未加入号池'}
+                      </small>
+                    </div>
+                    <Link to="/accounts" className="btn small">
+                      管理号池
+                    </Link>
+                  </div>
+                  <div className="record pref">
+                    <div>
+                      <b>添加账号</b>
+                      <small>连接另一个 ChatGPT 账号或工作区</small>
+                    </div>
+                    <button className="btn small" disabled={busy} onClick={() => connect()}>
+                      连接其他账号
+                    </button>
+                  </div>
+                  {current.status === 'ready' && !remote && (
+                    <div className="record pref">
+                      <div>
+                        <b>本机终端</b>
+                        <small>配对本机命令行使用当前套餐额度</small>
+                      </div>
+                      <PlanTerminal
+                        key={current.id}
+                        id={current.id}
+                        until={state.terminalUntil}
+                        reload={load}
+                      />
+                    </div>
+                  )}
+                  {current.status === 'ready' && (
+                    <div className="record pref">
+                      <div>
+                        <b>重新授权</b>
+                        <small>更新当前账号的登录凭据与权限</small>
+                      </div>
+                      <button
+                        className="btn small"
+                        disabled={busy}
+                        onClick={() => connect(current.id)}
+                      >
+                        重新授权
+                      </button>
+                    </div>
+                  )}
+                  {current.status !== 'signed_out' && (
+                    <div className="record pref">
+                      <div>
+                        <b>退出登录</b>
+                        <small>停止请求并清除本机令牌，保留账号标识</small>
+                      </div>
+                      <button className="btn small" disabled={busy} onClick={() => remove(current)}>
+                        退出 ChatGPT
+                      </button>
+                    </div>
+                  )}
+                  <div className="record pref">
+                    <div>
+                      <b>移除连接</b>
+                      <small>删除本机保存的身份和注册信息</small>
+                    </div>
+                    <button
+                      className="btn small"
+                      disabled={busy}
+                      onClick={() => remove(current, true)}
+                    >
+                      移除连接
+                    </button>
+                  </div>
+                </div>
+              </div>
               {(outlet?.issue || outlet?.notice) && (
-                <div className="warning" role="status">
+                <div className="warning plan-outlet-warning" role="status">
                   {outlet.issue || outlet.notice} <Link to="/accounts">管理线路</Link>
                 </div>
               )}
-              <div
-                id="plan-management"
-                className={'stack plan-management' + (expanded ? ' open' : '')}
-              >
-                <label className="field">
-                  选择连接
-                  <select
-                    value={current.id}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const id = e.target.value
-                      void act(() => submit('chatgpt/select', { id }))
-                    }}
-                  >
-                    {state.profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label} · {p.email || '未提供邮箱'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="plan-profile">
-                  <CircleUserRound />
-                  <div>
-                    <strong>{current.email || '未提供邮箱'}</strong>
-                    <small>{current.label}</small>
-                  </div>
-                </div>
-                <Link to="/accounts" className="text-link">
-                  OS OAuth{' '}
-                  {current.management
-                    ? current.management.nextAt
-                      ? '已连接'
-                      : '需重连'
-                    : '待授权'}{' '}
-                  ·{' '}
-                  {current.pool
-                    ? current.pool.paused
-                      ? '调度暂停'
-                      : '已加入套餐号池'
-                    : '管理号池'}{' '}
-                  <ArrowRight />
-                </Link>
-                <button className="btn" disabled={busy} onClick={() => connect()}>
-                  <UserPlus />
-                  连接其他账号
-                </button>
-                {current.status === 'ready' && !remote && (
-                  <PlanTerminal
-                    key={current.id}
-                    id={current.id}
-                    until={state.terminalUntil}
-                    reload={load}
-                  />
-                )}
-                {current.status === 'ready' && remote && (
-                  <small className="muted">
-                    本机终端配对仅限服务器本机使用。远程命令行/SDK 请在「API 密钥」创建套餐密钥并按
-                    <Link to="/guide?scope=chatgpt">接入指南</Link>调用。
-                  </small>
-                )}
-                <div className="plan-links">
-                  {current.status === 'ready' && (
-                    <button disabled={busy} onClick={() => connect(current.id)}>
-                      <Link2 />
-                      重新授权
-                      <ChevronRight />
-                    </button>
-                  )}
-                  {current.status !== 'signed_out' && (
-                    <button disabled={busy} onClick={() => remove(current)}>
-                      <LogOut />
-                      退出 ChatGPT
-                      <ChevronRight />
-                    </button>
-                  )}
-                  <button disabled={busy} onClick={() => remove(current, true)}>
-                    <Trash2 />
-                    移除连接
-                    <ChevronRight />
-                  </button>
-                </div>
-              </div>
+              {current.status === 'ready' && remote && (
+                <small className="muted plan-remote-note">
+                  本机终端配对仅限服务器本机使用。远程命令行/SDK 请在「API 密钥」创建套餐密钥并按
+                  <Link to="/guide?scope=chatgpt">接入指南</Link>调用。
+                </small>
+              )}
             </section>
-            <section className="panel padded stack-sm">
-              <h3 className="row">
-                <ShieldCheck className="accent" />
-                个人套餐用量
-              </h3>
-              <p>
-                本机对话只使用你选择的账号。达到限额后会暂停发送，不自动切换其他账号或 API Key。
-              </p>
-              <div className="row between wrap">
+            <section className="plan-usage-section">
+              <div className="between sub">
+                <h2>个人套餐用量</h2>
                 <ManageUsage />
-                <Link className="text-link" to="/usage">
-                  使用记录
-                  <ArrowRight />
-                </Link>
+              </div>
+              <div className="list">
+                <div className="record pref">
+                  <div>
+                    <b>应用可用额度</b>
+                    <small>
+                      本机对话只使用当前账号的额度。达到限额后会暂停发送，不自动切换其他账号或 API
+                      Key。
+                    </small>
+                  </div>
+                  <Link className="btn small" to="/usage">
+                    使用记录
+                  </Link>
+                </div>
               </div>
             </section>
           </aside>
@@ -541,7 +566,7 @@ export function ChatGPTPage() {
           description={'授权窗口有效至 ' + formatCheckTime(manualAuth.until)}
           onClose={closeManual}
         >
-          <div className="stack">
+          <div className="stack plan-manual-auth">
             <p>
               点击下方按钮或复制链接在浏览器中登录 OpenAI，核对应用名为 <strong>RouterAPI</strong>
               。授权完成后浏览器会跳转到无法打开的 <code>http://127.0.0.1</code>{' '}

@@ -1,357 +1,495 @@
-.plan-side p,
-.plan-permissions p,
-.plan-log .center p {
-  font-size: 13px;
-  margin-top: 4px;
+.plan-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  min-width: 0;
+}
+.plan-page > *,
+.plan-layout > *,
+.plan-side section,
+.plan-intro,
+.plan-chat-section {
+  min-width: 0;
 }
 .plan-guide {
   margin-top: 22px;
   justify-content: center;
 }
-.plan-warning {
-  margin-bottom: 18px;
+.plan-alert {
+  margin: 0;
 }
-.plan-warning p {
-  color: inherit;
+.plan-alert p {
+  margin: 0;
   flex: 1 1 220px;
+  min-width: 0;
 }
+
+/* 未连接 / 仅身份引导 */
 .plan-intro {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: clamp(22px, 3.4vw, 48px);
-  text-align: center;
-}
-.plan-intro > h2 {
-  font-size: clamp(20px, 2vw, 26px);
-  letter-spacing: -0.025em;
-}
-.plan-intro > p {
-  margin-top: 10px;
-}
-.plan-bridge {
-  margin: 0 auto 26px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 6px;
-}
-.plan-bridge span {
-  display: grid;
-  place-items: center;
-  width: 72px;
-  height: 72px;
-  border-radius: 22px;
-  margin-inline: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  box-shadow: 0 6px 24px #0f172a0c;
-}
-.plan-bridge span:last-child {
-  background: #101010;
-}
-.plan-bridge i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--quiet);
-  opacity: 0.55;
-}
-.plan-permissions {
-  margin: 26px 0;
-  text-align: left;
-  padding-inline: 20px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.plan-permissions > div,
-.plan-profile {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 16px 0;
-}
-.plan-permissions > div + div {
-  border-top: 1px solid var(--divider);
-}
-.plan-permissions svg.lucide,
-.plan-profile svg.lucide {
-  width: 20px;
-  height: 20px;
-  color: var(--blue);
-}
-.btn.plan-sign-in {
   width: 100%;
-  background: #101010;
-  border: 1px solid #454545;
-  padding: 15px 18px;
-  color: white;
-  font-size: 15px;
-  gap: 12px;
-  border-radius: 30px;
+  max-width: 720px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+.plan-intro-head {
+  display: grid;
+  gap: 8px;
+}
+.plan-intro-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.plan-intro-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mut);
+  line-height: 1.65;
+}
+.plan-permissions .pref {
+  padding: 12px 21px;
+  align-items: flex-start;
+}
+.plan-permissions .identity {
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 100%;
+}
+.plan-permissions .identity > svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  color: var(--action);
+}
+.plan-permissions b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+}
+.plan-permissions small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.plan-intro-actions {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.plan-intro-actions small {
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.plan-intro code,
+.plan-unavailable code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.btn.plan-sign-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  min-height: 38px;
+  padding: 0 16px;
+  background: var(--button);
+  color: var(--primary-foreground);
+  border: 1px solid transparent;
+  border-radius: var(--control);
+  font-size: 13.5px;
+  font-weight: 600;
 }
 .btn.plan-sign-in:hover:not(:disabled) {
-  background: #2d2d2d;
+  background: color-mix(in srgb, var(--button) 90%, black);
+  color: var(--primary-foreground);
 }
-.plan-intro small {
-  font-size: 12px;
-  margin: 14px 0 8px;
+.btn.plan-sign-in img {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+:root[data-mode='dark'] .btn.plan-sign-in img {
+  filter: invert(1);
+}
+
+.plan-unavailable {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 20px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+}
+.plan-unavailable h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.plan-unavailable p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mut);
+  line-height: 1.7;
   overflow-wrap: anywhere;
 }
+
+/* 页面双栏与账号行列表 */
 .plan-layout {
-  grid-template-columns: minmax(0, 1fr) minmax(290px, 32%);
+  display: grid;
+  grid-template-columns: minmax(0, 1.58fr) minmax(0, 1fr);
+  gap: var(--gap);
+  align-items: start;
+}
+.plan-main,
+.plan-side {
+  display: grid;
+  gap: var(--gap);
+  align-content: start;
 }
 .plan-layout .plan-intro {
-  width: 100%;
   max-width: none;
 }
-.plan-profile {
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--soft);
-  align-items: center;
+.plan-side .sub {
+  margin-bottom: 12px;
+}
+.plan-side .sub h2 {
+  font-size: 15px;
+}
+.plan-side .record.pref {
+  padding: 12px 21px;
+  gap: 10px;
+}
+.plan-side .pref > div:first-child {
+  flex: 1 1 150px;
+}
+.plan-side .record b {
+  font-size: 13.5px;
+  font-weight: 570;
+}
+.plan-side .record small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.plan-side select {
-  width: 100%;
-  text-overflow: ellipsis;
+.plan-side .status {
+  flex: none;
 }
-.plan-links {
-  display: grid;
+.plan-management .record {
+  border-top: 1px solid var(--border);
 }
-.plan-links button {
+.plan-pref-select {
+  width: min(230px, 100%);
+  min-width: 0;
+  flex: none;
+}
+.plan-outlet-warning {
+  margin-top: 10px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.plan-outlet-warning a {
+  color: var(--action);
+  margin-left: 4px;
+}
+.plan-remote-note {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.plan-remote-note a {
+  color: var(--action);
+}
+
+.plan-terminal-control {
+  justify-content: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.plan-terminal-control small {
+  font-size: 11.5px;
+  color: var(--mut);
+}
+.plan-terminal-command {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  color: var(--body);
-  padding: 12px 0;
-  border-top: 1px solid var(--divider);
+  padding: 10px 12px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: var(--control);
+  min-width: 0;
 }
-.plan-links button:hover {
-  color: var(--blue);
+.plan-terminal-command code {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
-.plan-links button:last-child:hover {
-  color: var(--danger);
+
+/* 本机对话 */
+.plan-chat-section > .sub {
+  margin-bottom: 12px;
 }
-.plan-links button svg:last-child {
-  margin-left: auto;
-}
-.plan-chat {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+.plan-chat-section > .sub h2 {
+  font-size: 15px;
 }
 .plan-controls {
   max-width: 100%;
   gap: 6px;
 }
-.plan-controls select {
-  flex: 1;
-  max-width: 240px;
-  text-overflow: ellipsis;
+.plan-controls .pick {
+  width: 190px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 33px;
+  font-size: 13px;
+  background: var(--card);
+  border-color: var(--line);
 }
 .plan-controls .icon-button {
   flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+}
+.plan-controls .icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+.chat.plan-chat {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--rad);
+  padding: 20px;
+  min-width: 0;
+  overflow: hidden;
 }
 .plan-log {
-  height: clamp(320px, 45dvh, 640px);
+  height: clamp(280px, 44dvh, 560px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: var(--gap);
-  border-block: 1px solid var(--divider);
+  gap: 12px;
+  min-width: 0;
 }
 .plan-log.blank {
-  align-items: center;
   justify-content: center;
 }
-.plan-log .symbol {
-  margin: 0 auto 10px;
+.plan-log-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 12px;
+  text-align: center;
+}
+.plan-log-empty p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.plan-log-empty small {
+  font-size: 12px;
+  color: var(--mut);
 }
 .plan-bubble {
   flex: none;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.7;
   color: var(--fg);
-  max-width: 96%;
-  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .plan-bubble.user {
   align-self: flex-end;
-  background: var(--blue-bg);
-  border-radius: 14px 14px 4px 14px;
-  padding: 10px 16px;
-  max-width: 85%;
+  max-width: min(88%, 640px);
+  padding: 9px 13px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 10px 10px 3px 10px;
+}
+.plan-bubble.assistant {
+  align-self: stretch;
+  padding: 2px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.plan-bubble small {
+  display: block;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--mut);
+}
+.plan-bubble.pending {
+  opacity: 0.85;
 }
 .plan-form {
-  padding: 18px var(--gap);
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
 }
 .plan-form .warning {
   overflow-wrap: anywhere;
 }
-.plan-compose {
-  position: relative;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  overflow: hidden;
+.plan-form p[role='status'] {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mut);
 }
-.plan-compose:focus-within {
-  border-color: var(--blue);
+.plan-compose.row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 .plan-compose textarea {
-  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  min-height: 64px;
+  max-height: 240px;
   resize: vertical;
-  background: var(--panel);
-  padding: 14px 104px 14px 14px;
-  border: 0;
-  width: 100%;
-  max-height: 280px;
-  line-height: 1.6;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--control);
   box-shadow: none;
-  outline: none;
-  min-height: 96px;
 }
-.plan-compose button {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  padding: 9px 14px;
+.plan-compose .btn {
+  flex: none;
   min-height: 38px;
 }
-.plan-toggle,
-.plan-identity {
-  display: none;
+.plan-chat-foot small {
+  font-size: 12px;
+  color: var(--mut);
 }
-@media (max-width: 1100px) {
+.plan-manual-auth {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-manual-auth .connection-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+@media (min-width: 1101px) {
   .plan-toggle {
-    display: inline-flex;
-  }
-  .plan-toggle[aria-expanded='true'] svg {
-    transform: rotate(90deg);
-  }
-  .plan-identity {
-    display: block;
-    overflow-wrap: anywhere;
-  }
-  .plan-account-title,
-  .plan-management:not(.open) {
     display: none;
   }
-  .plan-side .padded {
-    gap: 8px;
-    padding-block: 14px;
-  }
-  .plan-management.open {
-    margin-top: 12px;
-  }
-  .plan-log {
-    height: clamp(220px, calc(100dvh - 575px), 520px);
-  }
+}
+@media (max-width: 1100px) {
   .plan-layout {
     grid-template-columns: minmax(0, 1fr);
   }
   .plan-side {
     grid-row: 1;
   }
-  .plan-side > section + section {
+  .plan-side > .plan-usage-section {
     display: none;
   }
-  .plan-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 24px;
-  }
-  .plan-links button {
-    border: 0;
-    padding: 2px 0;
-  }
-  .plan-links button svg:last-child {
+  .plan-management:not(.open) {
     display: none;
-  }
-  .plan-profile {
-    display: none;
-  }
-}
-@media (max-width: 600px) {
-  .plan-page .page-title {
-    display: flex;
-    align-items: center;
-    flex-direction: row;
-    margin-bottom: 18px;
-    gap: 6px;
-  }
-  .plan-page .page-title p {
-    display: none;
-  }
-  .plan-page .page-title h1 {
-    font-size: 21px;
-    margin: 0;
-  }
-  .plan-page .page-title .eyebrow {
-    display: none;
-  }
-  .plan-page .page-title .btn {
-    padding: 8px 11px;
-    font-size: 12px;
-    min-height: 36px;
-  }
-  .plan-page .title-actions {
-    width: auto;
-  }
-  .plan-intro > h2 {
-    font-size: 19px;
-  }
-  .plan-intro .plan-bridge {
-    margin-bottom: 16px;
   }
   .plan-intro {
-    padding: 24px 16px;
+    max-width: none;
   }
-  .plan-permissions {
-    padding-inline: 14px;
-    margin: 20px 0;
+  .plan-log {
+    height: clamp(130px, calc(100dvh - 640px), 360px);
   }
-  .plan-permissions > div {
+}
+@media (max-width: 620px) {
+  .plan-page .page-title {
+    flex-wrap: wrap;
     gap: 10px;
   }
-  .plan-bridge span {
-    width: 62px;
-    height: 62px;
-    border-radius: 18px;
+  .plan-page .page-heading p {
+    display: none;
   }
-  .plan-bridge img {
-    width: 36px;
-    height: 36px;
+  .plan-side .plan-identity {
+    display: none;
+  }
+  .plan-intro {
+    padding: 16px;
+    gap: 14px;
+  }
+  .plan-permissions .pref,
+  .plan-side .record.pref {
+    padding: 10px 12px;
+    font-size: 13px;
+    gap: 8px;
+  }
+  .plan-permissions small,
+  .plan-side .record small {
+    font-size: 12px;
   }
   .plan-controls {
     width: 100%;
   }
-  .plan-controls select {
-    max-width: none;
+  .plan-controls .pick {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
   }
-  .plan-links {
-    gap: 12px;
-    font-size: 13px;
+  .plan-pref-select {
+    width: 100%;
+    max-width: 100%;
   }
-  .plan-controls .icon-button {
-    width: 34px;
-    height: 34px;
+  .plan-terminal-control {
+    justify-content: flex-start;
   }
-  .plan-log {
-    height: clamp(166px, calc(100dvh - 565px), 440px);
+  .plan-compose.row {
+    gap: 8px;
   }
-  .plan-chat .panel-head {
-    padding-block: 12px;
+  .plan-compose .btn {
+    padding-inline: 12px;
   }
-  .plan-controls select {
-    min-height: 36px;
-    padding: 7px 10px;
+}
+@media (max-width: 370px) {
+  .plan-permissions .pref,
+  .plan-side .record.pref {
+    padding-inline: 7px;
   }
-  .plan-form {
-    padding-block: 12px;
-  }
-  .plan-compose textarea {
-    padding: 12px 12px 50px;
-    min-height: 106px;
-  }
+}
+
+.plan-intro {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.plan-intro-head h2 {
+  font-size: 15px;
 }

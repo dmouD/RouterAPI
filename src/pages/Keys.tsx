@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowRight, Copy, Key, KeyRound, Plus, SquareTerminal, Trash2 } from 'lucide-react'
+import { ArrowRight, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { message, post, secretValue } from '../lib/api'
 import { usePlans } from '../components/usePlans'
 import { poolModels } from '../lib/chatgpt'
 import { type ApiKey } from '../lib/workspace'
+import { clients, planClients } from '../lib/examples'
 import { useWorkspace } from '../components/Workspace'
 import {
+  Choices,
   Confirm,
   CopyButton,
   Empty,
@@ -14,9 +16,11 @@ import {
   Modal,
   PageTitle,
   Refresh,
+  Select,
   type Confirmation,
 } from '../components/ui'
 import '../styles/resources.css'
+import '../styles/keys.css'
 
 const perPage = 10
 function CreateKey({
@@ -128,19 +132,23 @@ function CreateKey({
         )}
         <label className="field">
           号池类型
-          <select
+          <Select
+            label="号池类型"
             value={plan ? 'chatgpt' : 'api'}
-            onChange={(e) => {
-              setPlan(e.target.value === 'chatgpt')
+            onChange={(v) => {
+              setPlan(v === 'chatgpt')
               setConsent(false)
             }}
             disabled={busy}
-          >
-            <option value="api">API Key 账号</option>
-            <option value="chatgpt" disabled={state?.local === false}>
-              {state?.remote ? 'ChatGPT 套餐号池 · 远程' : 'ChatGPT 套餐号池 · 本机'}
-            </option>
-          </select>
+            options={[
+              { value: 'api', label: 'API Key 账号' },
+              {
+                value: 'chatgpt',
+                label: state?.remote ? 'ChatGPT 套餐号池 · 远程' : 'ChatGPT 套餐号池 · 本机',
+                disabled: state?.local === false,
+              },
+            ]}
+          />
         </label>
         {plan ? (
           issue ? (
@@ -226,112 +234,115 @@ export function Keys() {
       创建密钥
     </button>
   )
+  const [clientScope, setClientScope] = useState('API Key')
+  const activeCount = w.keys.filter((k) => k.active).length
+  const clientRows =
+    clientScope === 'API Key'
+      ? clients.map((t, i) => ({
+          name: t,
+          desc: ['配置模型提供方并在终端启动', '一键导入或手动导入 JSON', '发送流式请求'][i] ?? '',
+        }))
+      : planClients.map((t, i) => ({
+          name: t,
+          desc: ['流式调用示例', 'OpenAI Python SDK', 'OpenAI Node.js SDK'][i] ?? '',
+        }))
   return (
-    <>
-      <PageTitle
-        icon={Key}
-        eyebrow="PRIVATE CREDENTIALS"
-        title="API 密钥"
-        description="为每个客户端选择一个号池。API Key 账号与 ChatGPT 套餐使用不同的密钥。"
-      >
+    <div className="keys-page">
+      <PageTitle title="API 密钥">
         <div data-tour="create">{createButton}</div>
       </PageTitle>
-      <section className="panel key-list" data-tour="keylist">
-        <div className="panel-head">
-          <h2>
-            我的密钥 <span className="badge count">{w.keys.length}</span>
-          </h2>
-          <Refresh />
+      <section className="key-block">
+        <div className="sub">
+          <h2>工作空间密钥</h2>
+          <div className="row wrap key-sub-actions">
+            <small>{activeCount} 把已启用</small>
+            <Refresh />
+          </div>
         </div>
-        {!list.length ? (
-          <div className="resource-start">
-            <Empty icon={KeyRound} title="创建你的第一把 API 密钥" action={createButton}>
+        <section className="list key-list" data-tour="keylist" aria-label="工作空间密钥列表">
+          {!list.length ? (
+            <Empty icon={KeyRound} title="创建你的第一把 API 密钥">
               为每台设备或每个工具单独创建密钥，便于查看用量和停用。
             </Empty>
-          </div>
-        ) : (
-          list.map((k) => (
-            <div className="resource-row" key={k.id}>
-              <div className="row key-identity">
-                <span className="symbol">
-                  <KeyRound />
-                </span>
-                <div>
-                  <b>{k.name}</b>
-                  <small>
-                    <code>rp-••••{k.hint}</code>
-                    <time dateTime={new Date(k.createdAt).toISOString()}>
-                      {new Date(k.createdAt).toLocaleString('zh-CN')}
-                    </time>
-                  </small>
+          ) : (
+            list.map((k) => (
+              <div className="record keyrow" key={k.id}>
+                <div className="identity">
+                  <KeyRound size={20} aria-hidden="true" />
+                  <div>
+                    <b>{k.name}</b>
+                    <small>
+                      <time dateTime={new Date(k.createdAt).toISOString()}>
+                        {new Date(k.createdAt).toLocaleString('zh-CN')}
+                      </time>
+                    </small>
+                  </div>
                 </div>
-              </div>
-              <div className="row wrap key-scope">
-                <span>{k.scope === 'chatgpt' ? 'ChatGPT 套餐' : 'API Key 账号'}</span>
-                <span className={'badge ' + (k.active ? 'green' : '')}>
+                <span className="key-code">
+                  <code>rp-••••{k.hint}</code>
+                  <small>{k.scope === 'chatgpt' ? 'ChatGPT 套餐' : 'API Key 账号'}</small>
+                </span>
+                <span className={'status' + (k.active ? '' : ' off')}>
+                  <i />
                   {k.active ? '已启用' : '已停用'}
                 </span>
-              </div>
-              <div className="row wrap key-actions">
-                {k.scope === 'chatgpt' && (
-                  <Link className="text-link" to="/guide?scope=chatgpt">
-                    接入指南
-                  </Link>
-                )}
-                <button
-                  className="btn small resource-open"
-                  disabled={!k.active}
-                  onClick={() => void reveal(k)}
-                >
-                  <Copy /> 查看并复制
-                </button>
-                {k.active ? (
+                <div className="row wrap key-actions">
+                  {k.scope === 'chatgpt' && (
+                    <Link className="text-link" to="/guide?scope=chatgpt">
+                      接入指南
+                    </Link>
+                  )}
+                  <button className="btn small" disabled={!k.active} onClick={() => void reveal(k)}>
+                    <Copy /> 查看并复制
+                  </button>
+                  {k.active ? (
+                    <button
+                      className="btn small"
+                      onClick={() =>
+                        setPending({
+                          title: '停用密钥',
+                          description:
+                            k.scope === 'chatgpt'
+                              ? '停用将中断此密钥正在进行的套餐 API 调用，并拒绝后续请求。'
+                              : `「${k.name}」停用后，新的 API 请求将被拒绝，相关定时测试也将取消。`,
+                          confirm: '停用',
+                          action: () => toggle(k),
+                        })
+                      }
+                    >
+                      停用
+                    </button>
+                  ) : (
+                    <button className="btn small" onClick={() => toggle(k)}>
+                      启用
+                    </button>
+                  )}
                   <button
-                    className="btn small"
+                    className="icon-button"
+                    aria-label={'删除密钥 ' + k.name}
                     onClick={() =>
                       setPending({
-                        title: '停用密钥',
+                        title: '删除密钥',
                         description:
                           k.scope === 'chatgpt'
-                            ? '停用将中断此密钥正在进行的套餐 API 调用，并拒绝后续请求。'
-                            : `「${k.name}」停用后，新的 API 请求将被拒绝，相关定时测试也将取消。`,
-                        confirm: '停用',
-                        action: () => toggle(k),
+                            ? '删除后会中断当前套餐 API 调用，已有使用记录将保留。'
+                            : `永久删除「${k.name}」？已有使用记录将保留，相关定时测试将取消。`,
+                        confirm: '删除',
+                        action: () => void perform('keys/delete', { id: k.id }, '已删除密钥'),
                       })
                     }
                   >
-                    停用
+                    <Trash2 />
                   </button>
-                ) : (
-                  <button className="btn small" onClick={() => toggle(k)}>
-                    启用
-                  </button>
-                )}
-                <button
-                  className="icon-button"
-                  aria-label={'删除密钥 ' + k.name}
-                  onClick={() =>
-                    setPending({
-                      title: '删除密钥',
-                      description:
-                        k.scope === 'chatgpt'
-                          ? '删除后会中断当前套餐 API 调用，已有使用记录将保留。'
-                          : `永久删除「${k.name}」？已有使用记录将保留，相关定时测试将取消。`,
-                      confirm: '删除',
-                      action: () => void perform('keys/delete', { id: k.id }, '已删除密钥'),
-                    })
-                  }
-                >
-                  <Trash2 />
-                </button>
+                </div>
               </div>
-            </div>
-          ))
-        )}
+            ))
+          )}
+        </section>
         {last > 1 && (
-          <div className="panel-foot">
-            共 {w.keys.length} 把密钥
-            <div className="row">
+          <div className="between key-pager">
+            <small>共 {w.keys.length} 把密钥</small>
+            <div className="row pager">
               <button
                 className="btn small"
                 disabled={current <= 1}
@@ -339,7 +350,9 @@ export function Keys() {
               >
                 上一页
               </button>
-              <b className="page-number">{current}</b>
+              <small>
+                {current} / {last}
+              </small>
               <button
                 className="btn small"
                 disabled={current >= last}
@@ -351,19 +364,48 @@ export function Keys() {
           </div>
         )}
       </section>
-      <div className="panel key-hint">
-        <span className="symbol">
-          <SquareTerminal />
-        </span>
-        <div>
-          <h3>配置客户端</h3>
-          <p>账号授权和模型质检完成后，到接入指南复制 Codex CLI 配置或 Responses API 示例。</p>
+      <section className="key-block key-clients">
+        <div className="sub">
+          <h2>配置客户端</h2>
+          <div className="row wrap">
+            <Choices
+              items={['API Key', '套餐 API']}
+              value={clientScope}
+              change={setClientScope}
+              label="客户端密钥类型"
+              variant="seg"
+            />
+            <Link
+              className="text-link"
+              to={clientScope === '套餐 API' ? '/guide?scope=chatgpt' : '/guide'}
+            >
+              打开接入指南
+            </Link>
+          </div>
         </div>
-        <Link to="/guide" className="btn">
-          打开接入指南
-          <ArrowRight />
-        </Link>
-      </div>
+        <div className="list">
+          {clientRows.map((row, i) => (
+            <div className="record pref" key={row.name}>
+              <div>
+                <b>{row.name}</b>
+                <small>{row.desc}</small>
+              </div>
+              <Link
+                className="text-link"
+                aria-label={'打开' + row.name + '接入指南'}
+                to={
+                  clientScope === '套餐 API'
+                    ? `/guide?scope=chatgpt&client=${i}`
+                    : `/guide?scope=api&client=${i}`
+                }
+              >
+                打开接入指南
+                <ArrowRight size={14} aria-hidden="true" />
+              </Link>
+            </div>
+          ))}
+        </div>
+      </section>
       {exported && w.keys.some((k) => k.id === exported.id && k.active) && (
         <Modal
           title="查看 API 密钥"
@@ -389,6 +431,6 @@ export function Keys() {
         />
       )}
       <Confirm value={pending} close={() => setPending(null)} />
-    </>
+    </div>
   )
 }

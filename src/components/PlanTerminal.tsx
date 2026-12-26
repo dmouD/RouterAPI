@@ -48,15 +48,15 @@ export function PlanTerminal({
   return (
     <>
       {until ? (
-        <div className="stack-sm">
-          <small>终端已连接 · {new Date(until).toLocaleTimeString('zh-CN')} 到期</small>
-          <button className="btn" onClick={() => void act(true)} disabled={busy}>
+        <div className="row wrap plan-terminal-control">
+          <small>已连接 · {new Date(until).toLocaleTimeString('zh-CN')} 到期</small>
+          <button className="btn small" onClick={() => void act(true)} disabled={busy}>
             <Unplug />
             断开本机终端
           </button>
         </div>
       ) : (
-        <button className="btn" onClick={() => setShow(true)}>
+        <button className="btn small" onClick={() => setShow(true)}>
           <SquareTerminal />
           本机终端
         </button>
@@ -71,9 +71,11 @@ export function PlanTerminal({
             }}
           >
             <p>在本机项目目录打开终端，运行以下命令。保持当前服务运行。</p>
-            <div className="row wrap between">
+            <div className="plan-terminal-command">
               <code>{command}</code>
-              <CopyButton value={command}>复制命令</CopyButton>
+              <CopyButton value={command} className="small">
+                复制命令
+              </CopyButton>
             </div>
             <label className="field">
               终端配对码

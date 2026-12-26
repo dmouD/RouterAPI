@@ -124,16 +124,17 @@ test('独立生产进程支持远程套餐模式与无域名 HTTP 源，展示�
     await page.getByRole('button', { name: '进入工作空间' }).click()
     await expect(page.getByRole('heading', { name: '工作空间就绪指引' })).toBeVisible()
     await page.goto(remoteOrigin + '/settings')
+    await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
     await expect(page.getByText('远程模式已启用')).toBeVisible()
     await page
       .getByRole('group', { name: /套餐号池异常策略/ })
-      .getByRole('radio', { name: /当次无感自动切换/ })
-      .check()
+      .getByRole('button', { name: /当次无感自动切换/ })
+      .click()
     await expect(
       page
         .getByRole('group', { name: /套餐号池异常策略/ })
-        .getByRole('radio', { name: /当次无感自动切换/ }),
-    ).toBeChecked()
+        .getByRole('button', { name: /当次无感自动切换/ }),
+    ).toHaveAttribute('aria-pressed', 'true')
 
     await page.goto(remoteOrigin + '/chatgpt')
     await page.getByRole('button', { name: /Continue with ChatGPT/ }).click()

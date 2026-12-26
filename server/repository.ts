@@ -13,6 +13,9 @@ import {
 import { requireThat, hour } from './config.ts'
 import { type User } from './auth.ts'
 import { lineInput, type Connection } from './transport.ts'
+import type { ProxyBackend, ProxyProtocol } from '../src/lib/line.ts'
+import type { ProxyCapabilities } from '../src/lib/workspace.ts'
+import { proxyInputSchema, type ResolvedProxySpec, type StoredProxyLine } from './proxy/types.ts'
 import type { Store } from './store.ts'
 
 export type Identity = { id: string; name: string; owner: string }
@@ -21,6 +24,9 @@ export type LineRow = {
   id: string
   owner: string
   name: string
+  protocol: ProxyProtocol
+  backend: ProxyBackend
+  summary: string
   healthy: number
   exitIp: string
   checkedAt: number
@@ -39,6 +45,28 @@ export function lineById(db: Store, owner: string, lineId: string, healthy = tru
 export function connection(db: Store, row: LineRow): Connection {
   const saved = db.open('line:' + row.owner + ':' + row.id, row.sealed)
   return lineInput.extend({ address: z.ipv4() }).parse(JSON.parse(saved))
+}
+export function storedLine(db: Store, row: LineRow): StoredProxyLine {
+  const raw = JSON.parse(db.open('line:' + row.owner + ':' + row.id, row.sealed)) as Record<
+    string,
+    unknown
+  >
+  const withProtocol = typeof raw.protocol === 'string' ? raw : { ...raw, protocol: 'socks5' }
+  const address = z.ipv4().parse(raw.address)
+  const parsed = proxyInputSchema.parse(withProtocol)
+  const spec: ResolvedProxySpec = { ...parsed, address }
+  return {
+    id: row.id,
+    owner: row.owner,
+    protocol: spec.protocol,
+    backend: (spec.protocol === 'socks5' ? 'auto' : spec.backend) ?? 'auto',
+    spec,
+  }
+}
+export function allStoredLines(db: Store): StoredProxyLine[] {
+  return db
+    .all<LineRow>('SELECT * FROM lines ORDER BY owner,rowid')
+    .map((row) => storedLine(db, row))
 }
 export function lineStates(db: Store, owner: string) {
   return db.all<Pick<LineRow, 'id' | 'healthy' | 'exitIp'>>(
@@ -115,6 +143,8 @@ export function publicState(
   user: User,
   provider: string,
   view: { history: 'all' | 'recent' | 'none'; results: boolean },
+  proxy?: ProxyCapabilities,
+  smtp = false,
 ) {
   const owner = user.id
   const start = new Date().setHours(0, 0, 0, 0)
@@ -149,7 +179,7 @@ export function publicState(
     .all<
       Workspace['lines'][number] & { requests: number; successes: number; averageMs: number | null }
     >(
-      `SELECT id,name,host,port,note,exitIp,country,checkedAt,latency,healthy,
+      `SELECT id,name,host,port,protocol,backend,summary,note,exitIp,country,checkedAt,latency,healthy,
        intervalMinutes,previousIp,changedAt,failures,
        CASE WHEN intervalMinutes>0 THEN checkedAt+intervalMinutes*60000 ELSE 0 END AS nextCheckAt,
        (SELECT COUNT(*) FROM chatgpt_lines b WHERE b.owner=l.owner AND b.lineId=l.id) AS planBindings,
@@ -234,6 +264,8 @@ export function publicState(
   return session.parse({
     first: false,
     provider,
+    smtp,
+    ...(proxy ? { proxy } : {}),
     workspace: {
       ...stats(db, owner),
       user: {

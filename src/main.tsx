@@ -1,4 +1,6 @@
+import './styles/themes.css'
 import './styles/base.css'
+import './styles/demo.css'
 import './styles/shell.css'
 import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -67,7 +69,7 @@ function App() {
           element={
             <div className="empty">
               <h1>页面不存在</h1>
-              <Link className="btn" to="/guide">
+              <Link className="btn primary" to="/guide">
                 查看接入指南
               </Link>
             </div>

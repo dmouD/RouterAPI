@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ExternalLink, MessageSquareText, RefreshCw, Square, Trash2 } from 'lucide-react'
+import { ArrowUp, ExternalLink, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { ApiError, message } from '../lib/api'
 import { planModels, sendChat, usageUrl, type Model, type Turn } from '../lib/chatgpt'
+import { Select } from './ui'
 import { useWorkspace } from './Workspace'
 
 export function ManageUsage({ primary = false }: { primary?: boolean }) {
@@ -107,25 +108,21 @@ export function PlanChat({ id, checkAccount }: { id: string; checkAccount: () =>
     if (!problem?.limit && models.length) setProblem(undefined)
   }
   return (
-    <section className="panel plan-chat">
-      <div className="panel-head">
-        <h2>
-          <MessageSquareText className="accent" /> 本机对话
-        </h2>
+    <section className="plan-chat-section">
+      <div className="between sub">
+        <h2>本机对话</h2>
         <div className="row plan-controls">
-          <select
+          <Select
             aria-label="套餐模型"
             value={model ?? ''}
             disabled={loading || busy || !models.length}
-            onChange={(e) => setChosen(e.target.value)}
-          >
-            {!models.length && <option value="">{loading ? '读取中…' : '暂无可用模型'}</option>}
-            {models.map((m) => (
-              <option key={m.slug} value={m.slug}>
-                {m.name}
-              </option>
-            ))}
-          </select>
+            onChange={setChosen}
+            options={
+              models.length
+                ? models.map((m) => ({ value: m.slug, label: m.name }))
+                : [{ value: '', label: loading ? '读取中…' : '暂无可用模型' }]
+            }
+          />
           <button
             className="icon-button"
             aria-label="刷新套餐模型"
@@ -146,112 +143,111 @@ export function PlanChat({ id, checkAccount }: { id: string; checkAccount: () =>
           </button>
         </div>
       </div>
-      <div
-        className={'plan-log' + (!turns.length && !busy && !reply ? ' blank' : '')}
-        role="log"
-        aria-label="对话内容"
-        ref={log}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
-        }}
-      >
-        {!turns.length && !busy && !reply && (
-          <div className="stack-sm center">
-            <span className="symbol large">
-              <MessageSquareText />
-            </span>
-            <h3 aria-busy={loading}>
-              {loading ? '正在读取可用模型' : models.length ? '从一条消息开始' : '等待可用模型'}
-            </h3>
-            <p>本页保留当前对话，刷新或切换账号会清空内容。</p>
-          </div>
-        )}
-        {turns.map((turn, i) => (
-          <p className={'plan-bubble ' + turn.role} key={i}>
-            {turn.content}
-          </p>
-        ))}
-        {pending && <p className="plan-bubble user pending">{pending}</p>}
-        {(reply || pending) && (
-          <p className="plan-bubble assistant">
-            {reply || (
-              <span role="status" className="loading-label">
-                正在回答…
-              </span>
-            )}
-            {!busy && reply && <small>未完成 · 不计入后续上下文</small>}
-          </p>
-        )}
-      </div>
-      <form
-        className="plan-form stack-sm"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void send()
-        }}
-      >
-        {problem && (
-          <div className="stack-sm warning" role="alert">
-            {problem.reason}
-            {problem.limit && (
-              <div className="row wrap">
-                <ManageUsage primary />
-                <button type="button" className="btn" onClick={() => setReload((n) => n + 1)}>
-                  重新检查
+      <div className="chat plan-chat">
+        <div
+          className={'plan-log' + (!turns.length && !busy && !reply ? ' blank' : '')}
+          role="log"
+          aria-label="对话内容"
+          ref={log}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
+          }}
+        >
+          {!turns.length && !busy && !reply && (
+            <div className="plan-log-empty">
+              <p aria-busy={loading}>
+                {loading ? '正在读取可用模型' : models.length ? '从一条消息开始' : '等待可用模型'}
+              </p>
+              <small>本页保留当前对话，刷新或切换账号会清空内容。</small>
+            </div>
+          )}
+          {turns.map((turn, i) => (
+            <p className={'plan-bubble ' + turn.role} key={i}>
+              {turn.content}
+            </p>
+          ))}
+          {pending && <p className="plan-bubble user pending">{pending}</p>}
+          {(reply || pending) && (
+            <p className="plan-bubble assistant">
+              {reply || (
+                <span role="status" className="loading-label">
+                  正在回答…
+                </span>
+              )}
+              {!busy && reply && <small>未完成 · 不计入后续上下文</small>}
+            </p>
+          )}
+        </div>
+        <form
+          className="plan-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void send()
+          }}
+        >
+          {problem && (
+            <div className="stack-sm warning" role="alert">
+              {problem.reason}
+              {problem.limit && (
+                <div className="row wrap">
+                  <ManageUsage primary />
+                  <button type="button" className="btn" onClick={() => setReload((n) => n + 1)}>
+                    重新检查
+                  </button>
+                </div>
+              )}
+              {!problem.limit && !models.length && (
+                <button className="text-link" type="button" onClick={() => setReload((n) => n + 1)}>
+                  重新读取模型
                 </button>
-              </div>
-            )}
-            {!problem.limit && !models.length && (
-              <button className="text-link" type="button" onClick={() => setReload((n) => n + 1)}>
-                重新读取模型
+              )}
+            </div>
+          )}
+          {stopped && <p role="status">已停止回答。已生成的内容仍可能计入套餐用量。</p>}
+          {maxTurns && <p className="warning">请先清空对话，再开始新的会话。</p>}
+          <div className="row plan-compose">
+            <textarea
+              aria-label="发送给 ChatGPT 的消息"
+              rows={2}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              maxLength={24000}
+              disabled={busy || maxTurns}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void send()
+                }
+              }}
+              placeholder="输入消息，Shift + Enter 换行"
+            />
+            {busy ? (
+              <button
+                key="stop"
+                type="button"
+                className="btn primary"
+                onClick={(e) => {
+                  e.preventDefault()
+                  controller.current?.abort()
+                }}
+              >
+                <Square />
+                停止
+              </button>
+            ) : (
+              <button key="send" type="submit" className="btn primary" disabled={!canSend}>
+                <ArrowUp />
+                发送
               </button>
             )}
           </div>
-        )}
-        {stopped && <p role="status">已停止回答。已生成的内容仍可能计入套餐用量。</p>}
-        {maxTurns && <p className="warning">请先清空对话，再开始新的会话。</p>}
-        <div className="plan-compose">
-          <textarea
-            aria-label="发送给 ChatGPT 的消息"
-            rows={3}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            maxLength={24000}
-            disabled={busy || maxTurns}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-            placeholder="输入消息，Shift + Enter 换行"
-          />
-          {busy ? (
-            <button
-              key="stop"
-              type="button"
-              className="btn primary"
-              onClick={(e) => {
-                e.preventDefault()
-                controller.current?.abort()
-              }}
-            >
-              <Square />
-              停止
-            </button>
-          ) : (
-            <button key="send" type="submit" className="btn primary" disabled={!canSend}>
-              <ArrowUp />
-              发送
-            </button>
-          )}
-        </div>
-        <div className="row wrap between">
-          <small>正在使用 ChatGPT 套餐 · 发送会消耗额度</small>
-          <ManageUsage />
-        </div>
-      </form>
+          <div className="row wrap between plan-chat-foot">
+            <small>正在使用 ChatGPT 套餐 · 发送会消耗额度</small>
+            <ManageUsage />
+          </div>
+        </form>
+      </div>
     </section>
   )
 }

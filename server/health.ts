@@ -1,5 +1,6 @@
 import { requireThat, type Config } from './config.ts'
-import { connection, type LineRow } from './repository.ts'
+import type { EgressRuntime } from './proxy/types.ts'
+import { storedLine, type LineRow } from './repository.ts'
 import type { Store } from './store.ts'
 import { checkExit } from './transport.ts'
 
@@ -10,13 +11,15 @@ const superseded = '该出口的检测已取消或更新，请刷新后重试'
 export class LineHealth {
   private db: Store
   private config: Config
+  private egress: EgressRuntime
   private active = new Map<string, { automatic: boolean; controller: AbortController }>()
   private round?: Promise<void>
   private closed = false
 
-  constructor(db: Store, config: Config) {
+  constructor(db: Store, config: Config, egress: EgressRuntime) {
     this.db = db
     this.config = config
+    this.egress = egress
   }
 
   cancel(id: string) {
@@ -45,8 +48,12 @@ export class LineHealth {
     const version = [owner, id, checkedAt, automatic ? intervalMinutes : null] as const
     try {
       let check
+      let lease
       try {
-        check = await checkExit(this.config, connection(this.db, line), controller.signal)
+        lease = await this.egress.acquire(storedLine(this.db, line), {
+          signal: controller.signal,
+        })
+        check = await checkExit(this.config, lease, controller.signal)
       } catch (error) {
         requireThat(!controller.signal.aborted, 409, superseded)
         this.db.run(
@@ -55,6 +62,8 @@ export class LineHealth {
           ...version,
         )
         throw error
+      } finally {
+        lease?.release()
       }
       requireThat(!controller.signal.aborted, 409, superseded)
       const changed = this.db.run(
