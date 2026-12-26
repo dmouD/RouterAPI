@@ -47,6 +47,8 @@ const emailOnly = z.object({
 })
 const sendCodeInput = emailOnly.extend({
   purpose: z.enum(['register', 'reset']),
+  cdk: z.string().trim().max(128).default(''),
+  invite: z.string().trim().max(128).default(''),
 })
 const resetPasswordInput = emailOnly.extend({
   code: z
@@ -137,6 +139,24 @@ export class Auth {
     const ip = clientIp(this.config, req)
     this.limiter.allow('mail-ip:' + ip, 20)
     const input = sendCodeInput.parse(body)
+    if (input.purpose === 'register') {
+      requireThat(!this.first(), 400, '首次初始化无需邮箱验证码')
+      if (input.invite) {
+        const inviter = this.db.one<{ id: string }>(
+          'SELECT id FROM users WHERE invite=?',
+          input.invite,
+        )
+        requireThat(inviter, 400, '邀请链接已失效')
+      } else if (input.cdk) {
+        const codeRow = this.db.one<{ hash: string }>(
+          'SELECT hash FROM codes WHERE hash=? AND usedBy IS NULL',
+          digest(input.cdk),
+        )
+        requireThat(codeRow, 400, 'CDK 无效或已使用')
+      } else {
+        throw new Problem(400, '请先填写有效的邀请链接或 CDK 激活码')
+      }
+    }
     this.limiter.allow('mail:' + input.email, 5)
     const now = Date.now()
     const emailKey = digest(input.email)

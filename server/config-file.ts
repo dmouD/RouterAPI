@@ -23,12 +23,9 @@ function unquoteTomlString(raw: string): string {
   if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
     const inner = s.slice(1, -1)
     return s.startsWith('"')
-      ? inner
-          .replace(/\\"/g, '"')
-          .replace(/\\n/g, '\n')
-          .replace(/\\r/g, '\r')
-          .replace(/\\t/g, '\t')
-          .replace(/\\\\/g, '\\')
+      ? inner.replace(/\\(["\\nrt])/g, (_, ch: string) =>
+          ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch,
+        )
       : inner
   }
   return s

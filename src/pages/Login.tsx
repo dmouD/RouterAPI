@@ -72,6 +72,7 @@ export function Login() {
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({})
   const [nowTick, setNowTick] = useState(() => Date.now())
   const [email, setEmail] = useState('')
+  const [cdk, setCdk] = useState('')
   const register = view === 'register'
   const resetting = view === 'reset'
   const codePurpose = resetting ? 'reset' : 'register'
@@ -110,6 +111,10 @@ export function Login() {
       setError('请先填写邮箱地址')
       return
     }
+    if (codePurpose === 'register' && !invited && !cdk.trim()) {
+      setError('请先填写 CDK 激活码')
+      return
+    }
     setSending(true)
     setError('')
     setInfo('')
@@ -117,6 +122,9 @@ export function Login() {
       await submit('auth/send-code', {
         email: trimmed,
         purpose: codePurpose,
+        ...(codePurpose === 'register'
+          ? { cdk: invited ? '' : cdk.trim(), invite: invited ? code : '' }
+          : {}),
       })
       const until = Date.now() + 60000
       setNowTick(Date.now())
@@ -208,6 +216,8 @@ export function Login() {
                   <Key />
                   <input
                     name="cdk"
+                    value={cdk}
+                    onChange={(e) => setCdk(e.target.value)}
                     required
                     maxLength={128}
                     autoComplete="off"
@@ -252,7 +262,12 @@ export function Login() {
                   <button
                     type="button"
                     className="btn"
-                    disabled={sending || cooldown > 0 || !email.trim()}
+                    disabled={
+                      sending ||
+                      cooldown > 0 ||
+                      !email.trim() ||
+                      (register && !invited && !cdk.trim())
+                    }
                     onClick={() => void sendCode()}
                   >
                     {cooldown > 0 ? `${cooldown}s` : sending ? '发送中…' : '获取验证码'}
