@@ -28,7 +28,9 @@ export function codexFixture() {
   }
   const provider: CodexProvider = {
     async open(slot, create, proxy) {
-      stats.proxies.push(proxy)
+      stats.proxies.push(
+        proxy && 'connection' in proxy && 'release' in proxy ? proxy.connection : proxy,
+      )
       if (stats.unavailable) throw new Error('private-codex-error')
       const loginId = randomUUID()
       if (create) sessions.add(slot)
