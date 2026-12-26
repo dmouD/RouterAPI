@@ -144,9 +144,11 @@ export async function resolveProxySpec(config: Config, raw: unknown): Promise<Re
     const publicAll = answers.every(({ address }) => ipaddr.process(address).range() === 'unicast')
     if (!publicAll) {
       // 非公网地址必须对多端口范围里的端口逐一获得管理员许可。
+      let total = 0
       for (const range of ranges) {
+        total += range.end - range.start + 1
         requireThat(
-          range.end - range.start <= 16,
+          range.end - range.start <= 16 && total <= 32,
           403,
           '非公网代理地址的端口跳跃范围过大，请改用公网 IPv4 或单端口白名单',
         )

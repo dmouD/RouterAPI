@@ -255,6 +255,7 @@ export class ExternalCoreProvider {
   async sync(lines: StoredProxyLine[]): Promise<void> {
     if (this.options.mode !== 'config') return
     await this.runSerialized(async () => {
+      const previous = new Map(this.entries)
       const activeIds = new Set<string>()
       let changed = false
       for (const line of lines) {
@@ -282,7 +283,15 @@ export class ExternalCoreProvider {
           changed = true
         }
       }
-      if (changed) await this.flushConfig()
+      if (changed) {
+        try {
+          await this.flushConfig()
+        } catch (error) {
+          this.entries.clear()
+          for (const [k, v] of previous) this.entries.set(k, v)
+          throw error
+        }
+      }
     })
   }
 

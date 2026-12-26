@@ -21,6 +21,9 @@ function engineSupports(engine: CoreEngine, spec: ProxySpecLike): boolean {
   if (spec.protocol === 'anytls' && spec.reality) {
     return false
   }
+  if (engine === 'mihomo' && (spec.tls?.pinSHA256 || spec.tls?.ech)) {
+    return false
+  }
   return true
 }
 
@@ -43,8 +46,10 @@ function assertPolicy(config: Config, spec: ResolvedProxySpec) {
     if (!isPublic) {
       const ranges = parsePortRanges(spec.serverPorts)
       requireThat(ranges, 400, '端口跳跃格式无效')
+      let total = 0
       for (const range of ranges) {
-        requireThat(range.end - range.start <= 16, 403, '非公网代理端口跳跃范围过大')
+        total += range.end - range.start + 1
+        requireThat(range.end - range.start <= 16 && total <= 32, 403, '非公网代理端口跳跃范围过大')
         for (let p = range.start; p <= range.end; p++) {
           requireThat(
             isAllowedProxy(config, spec.address, p),

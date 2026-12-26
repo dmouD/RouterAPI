@@ -260,4 +260,5 @@ export type ProxySpecLike = {
   backend?: ProxyBackend
   transport?: string
   reality?: unknown
+  tls?: { pinSHA256?: string; ech?: string }
 }

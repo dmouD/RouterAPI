@@ -160,6 +160,7 @@ export class LocalCoreProvider {
   >()
   private readonly probes = new Set<Promise<unknown>>()
   private readonly generations = new Map<string, number>()
+  private reservedStarts = 0
   private closed = false
 
   constructor(options: LocalCoreOptions) {
@@ -208,12 +209,17 @@ export class LocalCoreProvider {
     })
   }
 
-  private checkCapacity() {
+  private reserveCapacity() {
     const max = this.options.maxProcesses ?? 16
-    if (this.live.size >= max) {
+    if (this.live.size + this.reservedStarts >= max) {
       this.clean()
     }
-    requireThat(this.live.size < max, 503, '本地代理核心并发进程数已达上限，请稍后重试')
+    requireThat(
+      this.live.size + this.reservedStarts < max,
+      503,
+      '本地代理核心并发进程数已达上限，请稍后重试',
+    )
+    this.reservedStarts++
   }
 
   private async launchOnce(
@@ -223,30 +229,45 @@ export class LocalCoreProvider {
     spec: Exclude<ResolvedProxySpec, { protocol: 'socks5' }>,
   ): Promise<ManagedProcess> {
     requireThat(!this.closed, 503, '代理运行时正在关闭')
-    this.checkCapacity()
-    const port = await allocateLoopbackPort()
-    const auth = { username: 'ra-' + random().slice(0, 16), password: random() }
-    const configText = renderSingleCoreConfig(
-      this.options.type,
-      spec,
-      port,
-      auth,
-      this.options.allowInsecure,
-    )
-    const homeDir = mkdtempSync(join(tmpdir(), 'routerapi-core-'))
-    const args = this.options.type === 'sing-box' ? ['run', '-c', 'stdin'] : ['-f', '-']
+    this.reserveCapacity()
+    let reserved = true
+    const releaseReservation = () => {
+      if (!reserved) return
+      reserved = false
+      this.reservedStarts = Math.max(0, this.reservedStarts - 1)
+    }
+    let port: number
+    let auth: { username: string; password: string }
+    let configText: string
+    let homeDir: string
     let child: ChildProcessByStdio<Writable, null, null>
     try {
-      child = spawn(this.options.bin, args, {
-        shell: false,
-        cwd: homeDir,
-        env: safeCoreEnv(homeDir),
-        windowsHide: true,
-        stdio: ['pipe', 'ignore', 'ignore'],
-      })
-    } catch {
-      cleanupHome(homeDir)
-      throw new Problem(503, '无法启动本地代理核心，请检查 ROUTER_PROXY_CORE_BIN 配置')
+      port = await allocateLoopbackPort()
+      auth = { username: 'ra-' + random().slice(0, 16), password: random() }
+      configText = renderSingleCoreConfig(
+        this.options.type,
+        spec,
+        port,
+        auth,
+        this.options.allowInsecure,
+      )
+      homeDir = mkdtempSync(join(tmpdir(), 'routerapi-core-'))
+      const args = this.options.type === 'sing-box' ? ['run', '-c', 'stdin'] : ['-f', '-']
+      try {
+        child = spawn(this.options.bin, args, {
+          shell: false,
+          cwd: homeDir,
+          env: safeCoreEnv(homeDir),
+          windowsHide: true,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        })
+      } catch {
+        cleanupHome(homeDir)
+        throw new Problem(503, '无法启动本地代理核心，请检查 ROUTER_PROXY_CORE_BIN 配置')
+      }
+    } catch (error) {
+      releaseReservation()
+      throw error
     }
     let resolveExit!: () => void
     const exited = new Promise<void>((resolve) => {
@@ -283,6 +304,7 @@ export class LocalCoreProvider {
     child.once('exit', finish)
     child.once('error', finish)
     this.live.add(proc)
+    releaseReservation()
     child.stdin.on('error', () => {
       /* 启动失败时可能提前关闭管道，由 waitForReady 捕获 */
     })
@@ -404,10 +426,15 @@ export class LocalCoreProvider {
     requireThat(!this.closed, 503, '代理运行时正在关闭')
     const probeTask = (async () => {
       const generation = this.nextGeneration('probe')
-      const proc = await raceAbort(
-        this.launch('probe', digest(JSON.stringify(spec)), generation, spec),
-        signal,
-      )
+      const launchTask = this.launch('probe', digest(JSON.stringify(spec)), generation, spec)
+      let proc: ManagedProcess
+      try {
+        proc = await raceAbort(launchTask, signal)
+      } catch (error) {
+        // 取消时回收后台仍在启动的探针进程，避免泄漏。
+        void launchTask.then((late) => this.stopProcess(late)).catch(() => {})
+        throw error
+      }
       const lease = registerManagedLease({
         connection: proc.connection,
         managed: true,

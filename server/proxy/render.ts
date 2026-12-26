@@ -32,10 +32,6 @@ function mihomoPorts(raw: string): string {
   return ranges.map((r) => (r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`)).join(',')
 }
 
-function base64ToHex(base64: string): string {
-  return Buffer.from(base64, 'base64').toString('hex')
-}
-
 function secondsFromDuration(raw: string | undefined): number | undefined {
   if (!raw) return undefined
   const match = /^([1-9]\d{0,4})(s|m|h)$/.exec(raw.trim())
@@ -196,6 +192,12 @@ function mihomoProxy(
       '当前实例禁止跳过 TLS 证书校验（insecure），请改用 pinSHA256 锁定证书或联系管理员显式放开',
     )
   }
+  requireThat(
+    !tls.pinSHA256,
+    400,
+    'mihomo 暂不支持按 SPKI 公钥 pinSHA256 锁定（其 fingerprint 为整张证书指纹），请改用 sing-box 内核',
+  )
+  requireThat(!tls.ech, 400, 'mihomo 渲染暂不支持 ECH，请改用 sing-box 内核')
   const sni = tls.sni || spec.host
   if (spec.protocol === 'hysteria2') {
     const hy = spec as Hysteria2Input & { address: string }
@@ -220,10 +222,7 @@ function mihomoProxy(
       out.obfs = 'salamander'
       out['obfs-password'] = hy.obfsPassword
     }
-    // sing-box 的 certificate_public_key_sha256 使用 SPKI 公钥 SHA-256 Base64；
-    // mihomo 的 fingerprint 字段使用证书指纹 64 位十六进制，两者哈希对象不同，调用方应提供对应指纹。
     if (tls.alpn?.length) out.alpn = tls.alpn
-    if (tls.pinSHA256) out.fingerprint = base64ToHex(tls.pinSHA256)
     return out
   }
   if (spec.protocol === 'vless') {
@@ -244,7 +243,6 @@ function mihomoProxy(
       out['skip-cert-verify'] = Boolean(tls.insecure)
       if (tls.alpn?.length) out.alpn = tls.alpn
       if (tls.fp) out['client-fingerprint'] = tls.fp
-      if (tls.pinSHA256) out.fingerprint = base64ToHex(tls.pinSHA256)
     }
     if (vless.security === 'reality') {
       requireThat(vless.reality?.publicKey, 400, 'REALITY 缺少 publicKey（pbk）')
@@ -288,7 +286,6 @@ function mihomoProxy(
     }
     if (tls.alpn?.length) out.alpn = tls.alpn
     if (tls.fp) out['client-fingerprint'] = tls.fp
-    if (tls.pinSHA256) out.fingerprint = base64ToHex(tls.pinSHA256)
     if (trojan.security === 'reality') {
       requireThat(trojan.reality?.publicKey, 400, 'REALITY 缺少 publicKey（pbk）')
       out['client-fingerprint'] = tls.fp || 'chrome'
@@ -321,7 +318,6 @@ function mihomoProxy(
   }
   if (tls.alpn?.length) out.alpn = tls.alpn
   if (tls.fp) out['client-fingerprint'] = tls.fp
-  if (tls.pinSHA256) out.fingerprint = base64ToHex(tls.pinSHA256)
   const checkSec = secondsFromDuration(anytls.idleSessionCheckInterval)
   const timeoutSec = secondsFromDuration(anytls.idleSessionTimeout)
   if (checkSec) out['idle-session-check-interval'] = checkSec

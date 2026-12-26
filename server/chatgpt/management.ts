@@ -215,10 +215,10 @@ export class Management {
   private async signOut(slot: string, owner?: string, profileId?: string) {
     await this.reads.get(slot)?.catch(() => {})
     let client: CodexClient | undefined
+    let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
     let revoked = false
     try {
       let skipRemote = false
-      let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
       if (owner && profileId) {
         try {
           proxy = await this.resolveProxy(owner, profileId)
@@ -228,19 +228,15 @@ export class Management {
         }
       }
       if (!skipRemote) {
-        try {
-          client = await this.provider.open(slot, false, proxy)
-          await client.call('account/logout')
-          revoked = true
-        } catch (err) {
-          proxy?.release()
-          throw err
-        }
+        client = await this.provider.open(slot, false, proxy)
+        await client.call('account/logout')
+        revoked = true
       }
     } catch {
       /* 本机登录目录仍须清理 */
     } finally {
       await client?.close()
+      proxy?.release()
     }
     const removed = await this.clear(slot)
     return { revoked, removed }
@@ -495,15 +491,11 @@ export class Management {
   private async query(row: Row) {
     const { slot, owner, profileId } = row
     let client: CodexClient | undefined
+    let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
     try {
       const email = this.email(owner, profileId)
-      const proxy = await this.resolveProxy(owner, profileId)
-      try {
-        client = await this.provider.open(slot, false, proxy)
-      } catch (err) {
-        proxy?.release()
-        throw err
-      }
+      proxy = await this.resolveProxy(owner, profileId)
+      client = await this.provider.open(slot, false, proxy)
       const plan = await verifyAccount(client, email)
       if (this.closed || this.row(owner, profileId)?.slot !== slot) return
       const snapshot = await readQuota(client, plan)
@@ -535,6 +527,7 @@ export class Management {
       )
     } finally {
       await client?.close()
+      proxy?.release()
     }
   }
   async refresh(owner: string, profileId: string) {

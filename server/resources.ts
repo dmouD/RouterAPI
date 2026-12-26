@@ -114,10 +114,15 @@ export class Resources {
           check.country,
         )
       })
-      this.tickets.delete(input.ticket)
       if (protocol !== 'socks5' && this.egress.syncExternal) {
-        await this.egress.syncExternal(allStoredLines(db)).catch(() => {})
+        try {
+          await this.egress.syncExternal(allStoredLines(db))
+        } catch (error) {
+          db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, lineId)
+          throw error
+        }
       }
+      this.tickets.delete(input.ticket)
       return { id: lineId }
     }
     const input = ref.parse(body)
@@ -149,9 +154,9 @@ export class Resources {
           409,
           '此线路已绑定 ChatGPT 账号，请先重新授权更换出口或移除连接',
         )
-        db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, line.id)
         this.health.cancel(line.id)
         await this.egress.invalidate(line.id)
+        db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, line.id)
         return {}
       default:
         throw new Problem(404, '未找到线路操作')

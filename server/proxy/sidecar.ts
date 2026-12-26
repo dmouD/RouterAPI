@@ -1,7 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { pathToFileURL } from 'node:url'
+import ipaddr from 'ipaddr.js'
 import { z } from 'zod'
+import { parsePortRanges } from '../../src/lib/line.ts'
 import { Problem, requireThat } from '../config.ts'
+import { isAllowedProxy } from '../transport.ts'
 import { LocalCoreProvider } from './local-core.ts'
 import { proxyInputSchema, type CoreEngine, type ResolvedProxySpec } from './types.ts'
 
@@ -44,14 +48,52 @@ export type SidecarServerOptions = {
   token: string
   engine: CoreEngine
   bin: string
+  trustedProxies?: string[]
   allowInsecure?: boolean
   idleMs?: number
   probeTtlMs?: number
 }
 
+function assertSidecarTarget(
+  spec: ResolvedProxySpec,
+  trustedProxies: string[],
+): asserts spec is Exclude<ResolvedProxySpec, { protocol: 'socks5' }> {
+  requireThat(spec.protocol !== 'socks5', 400, 'Sidecar 不托管 SOCKS5 线路')
+  requireThat(
+    isAllowedProxy({ trustedProxies }, spec.address, spec.port),
+    403,
+    '代理目标地址未获许可',
+  )
+  if (spec.protocol === 'hysteria2' && spec.serverPorts) {
+    const isPublic = ipaddr.process(spec.address).range() === 'unicast'
+    if (!isPublic) {
+      const ranges = parsePortRanges(spec.serverPorts)
+      requireThat(ranges, 400, '端口跳跃格式无效')
+      let total = 0
+      for (const range of ranges) {
+        total += range.end - range.start + 1
+        requireThat(range.end - range.start <= 16 && total <= 32, 403, '非公网代理端口跳跃范围过大')
+        for (let p = range.start; p <= range.end; p++) {
+          requireThat(
+            isAllowedProxy({ trustedProxies }, spec.address, p),
+            403,
+            '非公网代理端口跳跃范围包含未获许可的端口',
+          )
+        }
+      }
+    }
+  }
+}
+
 // 独立的 RouterAPI 代理 Sidecar 服务：供模式 3（Docker Compose 或独立 systemd 服务）调用。
 export function createSidecarServer(options: SidecarServerOptions) {
   requireThat(options.token.length >= 16, 500, 'Sidecar token 长度至少 16 位')
+  requireThat(
+    Number.isInteger(options.port) && options.port >= 0 && options.port <= 65535,
+    500,
+    'Sidecar 端口无效',
+  )
+  const trustedProxies = options.trustedProxies ?? []
   const expected = Buffer.from('Bearer ' + options.token, 'utf8')
   const provider = new LocalCoreProvider({
     type: options.engine,
@@ -85,16 +127,17 @@ export function createSidecarServer(options: SidecarServerOptions) {
       if (req.method === 'POST' && path === '/v1/lines/probe') {
         const parsed = probeBody.parse(await readJsonBody(req))
         const spec = parsed.spec as ResolvedProxySpec
-        requireThat(spec.protocol !== 'socks5', 400, 'Sidecar 不托管 SOCKS5 线路')
-        const lease = await provider.acquire(parsed.id, spec)
+        assertSidecarTarget(spec, trustedProxies)
+        const probeKey = 'probe:' + parsed.id
+        const lease = await provider.acquire(probeKey, spec)
         lease.release()
-        clearProbeTimer(parsed.id)
+        clearProbeTimer(probeKey)
         const timer = setTimeout(() => {
-          probeTimers.delete(parsed.id)
-          void provider.invalidate(parsed.id)
+          probeTimers.delete(probeKey)
+          void provider.invalidate(probeKey)
         }, probeTtlMs)
         timer.unref()
-        probeTimers.set(parsed.id, timer)
+        probeTimers.set(probeKey, timer)
         return sendJson(res, 200, lease.connection)
       }
 
@@ -105,16 +148,16 @@ export function createSidecarServer(options: SidecarServerOptions) {
       if (req.method === 'PUT') {
         const parsed = lineBody.parse(await readJsonBody(req))
         const spec = parsed.spec as ResolvedProxySpec
-        requireThat(spec.protocol !== 'socks5', 400, 'Sidecar 不托管 SOCKS5 线路')
-        clearProbeTimer(lineId)
+        assertSidecarTarget(spec, trustedProxies)
+        clearProbeTimer('probe:' + lineId)
         const lease = await provider.acquire(lineId, spec)
         lease.release()
         return sendJson(res, 200, lease.connection)
       }
 
       if (req.method === 'DELETE') {
-        clearProbeTimer(lineId)
-        await provider.invalidate(lineId)
+        clearProbeTimer('probe:' + lineId)
+        await Promise.all([provider.invalidate(lineId), provider.invalidate('probe:' + lineId)])
         res.writeHead(204).end()
         return
       }
@@ -150,20 +193,30 @@ export function createSidecarServer(options: SidecarServerOptions) {
   }
 }
 
-// 直接通过 `node --experimental-strip-types server/proxy/sidecar.ts` 启动时作为独立进程运行。
-if (process.argv[1]?.endsWith('sidecar.ts')) {
+// 直接通过 Node 启动时作为独立进程运行。
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const host = (process.env.SIDECAR_HOST || '127.0.0.1').trim()
   const port = Number(process.env.SIDECAR_PORT || 10900)
   const token = (process.env.SIDECAR_TOKEN || '').trim()
   const engineRaw = (process.env.SIDECAR_ENGINE || 'sing-box').trim().toLowerCase()
-  const engine: CoreEngine = engineRaw === 'mihomo' ? 'mihomo' : 'sing-box'
+  requireThat(
+    engineRaw === 'sing-box' || engineRaw === 'mihomo',
+    500,
+    'SIDECAR_ENGINE 仅支持 sing-box 或 mihomo',
+  )
+  const engine: CoreEngine = engineRaw
   const bin = (process.env.SIDECAR_BIN || engine).trim()
+  const trustedProxies = (process.env.SIDECAR_TRUSTED_PROXIES || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean)
   const sidecar = createSidecarServer({
     host,
     port,
     token,
     engine,
     bin,
+    trustedProxies,
     allowInsecure: process.env.SIDECAR_ALLOW_INSECURE === '1',
     idleMs: Number(process.env.SIDECAR_IDLE_MS || 600000),
     probeTtlMs: Number(process.env.SIDECAR_PROBE_TTL_MS || 60000),
