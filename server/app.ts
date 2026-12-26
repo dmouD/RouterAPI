@@ -43,13 +43,19 @@ export function router(
     db.run('DELETE FROM sessions WHERE expires<=?', now)
     db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
     db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
-    db.run('DELETE FROM email_codes WHERE expires<=? OR used=1', now)
+    db.run(
+      'DELETE FROM email_codes WHERE expires<=? OR (used=1 AND createdAt<=?)',
+      now,
+      now - 60000,
+    )
     resources.clean()
     egress.clean()
     chatgpt.authorization.clean()
     chatgpt.terminals.clean()
     auth.limiter.clean()
     for (const [key, item] of auth.pending) if (item.expires <= now) auth.pending.delete(key)
+    for (const [key, at] of auth.resetCooldown)
+      if (now - at >= 60000) auth.resetCooldown.delete(key)
     if (!jobs)
       jobs = due(gateway, now)
         .catch(() => console.error('定时测试未完成，请检查数据库状态'))

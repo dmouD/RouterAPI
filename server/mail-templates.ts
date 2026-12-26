@@ -1,4 +1,4 @@
-import { mailIcons, type MailIconName } from './mail-assets.ts'
+import { mailIconBuffers, type MailIconName } from './mail-assets.ts'
 import type { MailAttachment } from './mail.ts'
 
 export type RenderedEmail = {
@@ -62,7 +62,7 @@ function escapeHtml(value: string): string {
 function iconAttachment(name: MailIconName): MailAttachment {
   return {
     filename: `ra-${name}.png`,
-    content: Buffer.from(mailIcons[name], 'base64'),
+    content: mailIconBuffers[name],
     contentType: 'image/png',
     cid: `ra-${name}`,
     contentDisposition: 'inline',

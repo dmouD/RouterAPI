@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto'
+import { randomInt, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { TOTP, Secret } from 'otpauth'
@@ -90,6 +90,7 @@ export class Auth {
   db: Store
   limiter = new Limiter()
   pending = new Map<string, { secret: string; expires: number }>()
+  resetCooldown = new Map<string, number>()
   config: Config
   mailer?: MailSender
   constructor(db: Store, config: Config, mailer?: MailSender) {
@@ -100,7 +101,8 @@ export class Auth {
   get smtpEnabled() {
     return Boolean(this.mailer?.enabled)
   }
-  private consumeEmailCode(email: string, purpose: 'register' | 'reset', code: string) {
+  // 先在事务外核验并持久化失败计数，避免外层 db.atomic 抛错回滚导致防爆破失效。
+  private verifyEmailCode(email: string, purpose: 'register' | 'reset', code: string): string {
     requireThat(/^\d{6}$/.test(code), 400, '请输入 6 位邮箱验证码')
     const now = Date.now()
     const row = this.db.one<{ id: string; codeHash: string; attempts: number }>(
@@ -113,13 +115,22 @@ export class Auth {
     )
     requireThat(row, 400, '邮箱验证码已过期或未发送，请重新获取')
     requireThat(row.attempts < 5, 429, '验证码错误次数过多，请重新获取')
-    const match = row.codeHash === digest(email + ':' + purpose + ':' + code)
+    const expected = Buffer.from(row.codeHash, 'hex')
+    const actual = Buffer.from(digest(email + ':' + purpose + ':' + code), 'hex')
+    const match = expected.length === actual.length && timingSafeEqual(expected, actual)
     if (!match) {
       this.db.run('UPDATE email_codes SET attempts=attempts+1 WHERE id=?', row.id)
       throw new Problem(400, '邮箱验证码不正确')
     }
-    const changed = this.db.run('UPDATE email_codes SET used=1 WHERE id=? AND used=0', row.id)
-    requireThat(changed, 400, '邮箱验证码已使用，请重新获取')
+    return row.id
+  }
+  private markEmailCodeUsed(codeId: string) {
+    const changed = this.db.run(
+      'UPDATE email_codes SET used=1 WHERE id=? AND used=0 AND expires>? AND attempts<5',
+      codeId,
+      Date.now(),
+    )
+    requireThat(changed, 400, '邮箱验证码已失效，请重新获取')
   }
   async sendEmailCode(body: unknown, req: IncomingMessage) {
     requireThat(this.mailer?.enabled, 503, '当前实例未启用 SMTP 邮件服务')
@@ -128,17 +139,24 @@ export class Auth {
     const input = sendCodeInput.parse(body)
     this.limiter.allow('mail:' + input.email, 5)
     const now = Date.now()
-    const recent = this.db.one<{ createdAt: number }>(
-      'SELECT createdAt FROM email_codes WHERE email=? AND purpose=? ORDER BY createdAt DESC LIMIT 1',
-      input.email,
-      input.purpose,
-    )
-    requireThat(!recent || now - recent.createdAt >= 60000, 429, '发送过于频繁，请 60 秒后重试')
+    const emailKey = digest(input.email)
+    if (input.purpose === 'reset') {
+      const last = this.resetCooldown.get(emailKey) ?? 0
+      requireThat(now - last >= 60000, 429, '发送过于频繁，请 60 秒后重试')
+      this.resetCooldown.set(emailKey, now)
+    } else {
+      const recent = this.db.one<{ createdAt: number }>(
+        'SELECT createdAt FROM email_codes WHERE email=? AND purpose=? ORDER BY createdAt DESC LIMIT 1',
+        input.email,
+        input.purpose,
+      )
+      requireThat(!recent || now - recent.createdAt >= 60000, 429, '发送过于频繁，请 60 秒后重试')
+    }
     const exists = Boolean(this.db.one('SELECT 1 FROM users WHERE email=?', input.email))
     if (input.purpose === 'register') {
       requireThat(!exists, 409, '该邮箱已经注册')
     } else if (!exists) {
-      // 防止通过密码找回接口探测已注册邮箱。
+      // 与已注册邮箱保持一致的 60 秒冷却与返回体，避免通过 429 探测邮箱。
       return { sent: true }
     }
     const code = String(randomInt(0, 1000000)).padStart(6, '0')
@@ -167,6 +185,7 @@ export class Auth {
       })
     } catch (error) {
       this.db.run('DELETE FROM email_codes WHERE id=?', recordId)
+      if (input.purpose === 'reset') this.resetCooldown.delete(emailKey)
       throw error
     }
     return { sent: true }
@@ -177,10 +196,11 @@ export class Auth {
     this.limiter.allow('reset-ip:' + ip, 20)
     const input = resetPasswordInput.parse(body)
     this.limiter.allow('reset:' + input.email, 10)
+    const codeId = this.verifyEmailCode(input.email, 'reset', input.code)
     const user = this.db.one<User>('SELECT * FROM users WHERE email=?', input.email)
     const password = await hashPassword(input.next)
     this.db.atomic(() => {
-      this.consumeEmailCode(input.email, 'reset', input.code)
+      this.markEmailCodeUsed(codeId)
       requireThat(user, 400, '邮箱验证码不正确或已过期')
       this.db.run('UPDATE users SET password=? WHERE id=?', password, user.id)
       this.db.run('DELETE FROM sessions WHERE owner=?', user.id)
@@ -241,6 +261,11 @@ export class Auth {
     let owner: string
     if (path === '/api/register') {
       const reg = registration.parse(body)
+      const isFirst = this.first()
+      const codeId =
+        !isFirst && this.smtpEnabled
+          ? this.verifyEmailCode(reg.email, 'register', reg.emailCode)
+          : undefined
       const password = await hashPassword(reg.password)
       owner = id()
       this.db.atomic(() => {
@@ -250,7 +275,8 @@ export class Auth {
           requireThat(!external, 403, '首次初始化请在服务器本机通过回环地址完成')
         } else {
           if (this.smtpEnabled) {
-            this.consumeEmailCode(reg.email, 'register', reg.emailCode)
+            requireThat(codeId, 400, '请输入 6 位邮箱验证码')
+            this.markEmailCodeUsed(codeId)
           }
           if (reg.invite) {
             const user = this.db.one<{ id: string }>(

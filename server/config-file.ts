@@ -34,6 +34,21 @@ function unquoteTomlString(raw: string): string {
   return s
 }
 
+function stripInlineComment(raw: string): string {
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quote) {
+      if (quote === '"' && ch === '\\') i++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '#') return raw.slice(0, i).trim()
+  }
+  return raw.trim()
+}
+
 // 轻量解析扁平或 [smtp] 分区下的 TOML 键值（避免为简单配置引入额外 TOML 依赖）。
 export function parseSmtpToml(text: string): SmtpRawConfig {
   const data: Record<string, unknown> = {}
@@ -50,12 +65,7 @@ export function parseSmtpToml(text: string): SmtpRawConfig {
     const eq = line.indexOf('=')
     if (eq === -1) continue
     const key = line.slice(0, eq).trim()
-    // 去掉行尾未加引号的 # 注释
-    let valueText = line.slice(eq + 1).trim()
-    if (!valueText.startsWith('"') && !valueText.startsWith("'")) {
-      const comment = valueText.indexOf('#')
-      if (comment !== -1) valueText = valueText.slice(0, comment).trim()
-    }
+    const valueText = stripInlineComment(line.slice(eq + 1))
     if (key === 'enabled') {
       if (valueText === 'true' || valueText === 'false') data[key] = valueText === 'true'
       else data[key] = valueText

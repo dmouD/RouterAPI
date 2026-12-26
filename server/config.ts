@@ -182,12 +182,10 @@ function parseSmtp(env: NodeJS.ProcessEnv, directory: string): SmtpConfig | unde
     fileRaw.from_address ||
     username
   ).trim()
-  const password = env.ROUTER_SMTP_PASSWORD ?? fileRaw.password ?? ''
-  const displayName = (
-    env.ROUTER_SMTP_DISPLAY_NAME?.trim() ||
-    fileRaw.display_name ||
-    'RouterAPI'
-  ).trim()
+  const password = env.ROUTER_SMTP_PASSWORD ? env.ROUTER_SMTP_PASSWORD : (fileRaw.password ?? '')
+  const displayName = (env.ROUTER_SMTP_DISPLAY_NAME?.trim() || fileRaw.display_name || 'RouterAPI')
+    .replace(/[\r\n\0]/g, '')
+    .trim()
   requireThat(host && fromAddress, 500, '启用 SMTP 时必须填写 smtp_host 与 from_address')
   requireThat(z.email().safeParse(fromAddress).success, 500, 'SMTP from_address 邮箱格式无效')
   return {
