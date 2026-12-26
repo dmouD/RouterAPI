@@ -325,6 +325,22 @@ function mihomoProxy(
   return out
 }
 
+export const mihomoPrivateRejectRules = [
+  'IP-CIDR,0.0.0.0/8,REJECT,no-resolve',
+  'IP-CIDR,10.0.0.0/8,REJECT,no-resolve',
+  'IP-CIDR,100.64.0.0/10,REJECT,no-resolve',
+  'IP-CIDR,127.0.0.0/8,REJECT,no-resolve',
+  'IP-CIDR,169.254.0.0/16,REJECT,no-resolve',
+  'IP-CIDR,172.16.0.0/12,REJECT,no-resolve',
+  'IP-CIDR,192.168.0.0/16,REJECT,no-resolve',
+  'IP-CIDR,224.0.0.0/4,REJECT,no-resolve',
+  'IP-CIDR6,::/128,REJECT,no-resolve',
+  'IP-CIDR6,::1/128,REJECT,no-resolve',
+  'IP-CIDR6,fc00::/7,REJECT,no-resolve',
+  'IP-CIDR6,fe80::/10,REJECT,no-resolve',
+  'IP-CIDR6,ff00::/8,REJECT,no-resolve',
+] as const
+
 // 渲染单个节点配置（绝不包含 direct outbound，严禁回退直连）。
 export function renderSingleCoreConfig(
   engine: CoreEngine,
@@ -364,7 +380,7 @@ export function renderSingleCoreConfig(
     authentication: [`${auth.username}:${auth.password}`],
     'skip-auth-prefixes': [],
     proxies: [mihomoProxy('proxy-out', spec, allowInsecure)],
-    rules: ['MATCH,proxy-out'],
+    rules: [...mihomoPrivateRejectRules, 'MATCH,proxy-out'],
   }
   return JSON.stringify(config)
 }
@@ -411,7 +427,9 @@ export function renderSharedCoreConfig(
     400,
     '外置共享单端口配置模式暂仅支持 sing-box 多用户分流（auth_user），mihomo 请使用本地核心或 Sidecar 模式',
   )
-  const rules = entries.length ? [`MATCH,${entries[0].tag}`] : ['MATCH,REJECT']
+  const rules = entries.length
+    ? [...mihomoPrivateRejectRules, `MATCH,${entries[0].tag}`]
+    : ['MATCH,REJECT']
   return JSON.stringify({
     'socks-port': listenPort,
     'allow-lan': false,

@@ -1,4 +1,4 @@
-import { chmod, mkdir, open, rename, unlink } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { Problem, requireThat } from '../config.ts'
@@ -212,8 +212,35 @@ export class ExternalCoreProvider {
       this.options.allowInsecure,
     )
     const target = this.options.configPath
+    const reloadUrl = this.options.reloadUrl
     const tmp = `${target}.${id().slice(0, 8)}.tmp`
     await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+    const previousContent = reloadUrl
+      ? await readFile(target).catch((error: NodeJS.ErrnoException) => {
+          if (error?.code === 'ENOENT') return null
+          throw error
+        })
+      : null
+    const rollbackDisk = async () => {
+      if (!reloadUrl) return
+      if (previousContent === null) {
+        await unlink(target).catch(() => {})
+        return
+      }
+      const restoreTmp = `${target}.${id().slice(0, 8)}.restore.tmp`
+      const restoreHandle = await open(restoreTmp, 'wx', 0o600)
+      let restored = false
+      try {
+        await restoreHandle.writeFile(previousContent)
+        await restoreHandle.close()
+        await chmod(restoreTmp, 0o600)
+        await rename(restoreTmp, target)
+        restored = true
+      } finally {
+        await restoreHandle.close().catch(() => {})
+        if (!restored) await unlink(restoreTmp).catch(() => {})
+      }
+    }
     const handle = await open(tmp, 'wx', 0o600)
     let renamed = false
     try {
@@ -245,10 +272,14 @@ export class ExternalCoreProvider {
           signal: AbortSignal.timeout(10000),
         })
       } catch {
-        throw new Problem(502, '外置代理配置已写入，但触发热重载失败')
+        await rollbackDisk().catch(() => {})
+        throw new Problem(502, '外置代理热重载失败，已回滚配置')
       }
       await res.body?.cancel().catch(() => {})
-      if (!res.ok) throw new Problem(502, '外置代理热重载返回错误状态')
+      if (!res.ok) {
+        await rollbackDisk().catch(() => {})
+        throw new Problem(502, '外置代理热重载返回错误状态，已回滚配置')
+      }
     }
   }
 
