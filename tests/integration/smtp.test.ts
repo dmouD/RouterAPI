@@ -44,10 +44,11 @@ encryption = "ssl"
 `,
   )
   const parsed = parseSmtpToml(
-    'enabled = true # 启用\ndisplay_name = "routerapi" # 名称\nsmtp_host = "smtp.example.com"\nsmtp_port = 994\nencryption = "ssl"\n',
+    'enabled = true # 启用\ndisplay_name = "routerapi" # 名称\npassword = "a\\\\n\\t\\\\\\"b\\\\\\\\"\nsmtp_host = "smtp.example.com"\nsmtp_port = 994\nencryption = "ssl"\n',
   )
   expect(parsed.enabled).toBe(true)
   expect(parsed.display_name).toBe('routerapi')
+  expect(parsed.password).toBe('a\\n\t\\"b\\\\')
   expect(parsed.smtp_port).toBe(994)
   expect(loadSmtpConfigFile(dir)).toMatchObject({
     enabled: true,
@@ -129,8 +130,28 @@ test('SMTP 启用后：首任管理员免验证、普通注册强制验证码、
     400,
   )
 
-  // 发送注册验证码并完成注册
-  await user.call('/api/auth/send-code', { email: 'alice@example.org', purpose: 'register' })
+  // 注册验证码未携带有效邀请码或 CDK 时拒绝发信，且对已注册邮箱也返回 400（防枚举与 SMTP 滥用）
+  const beforeRegDenied = sent.length
+  await user.call('/api/auth/send-code', { email: 'admin@example.org', purpose: 'register' }, 400)
+  await user.call(
+    '/api/auth/send-code',
+    { email: 'alice@example.org', purpose: 'register', cdk: 'invalid-cdk' },
+    400,
+  )
+  await user.call(
+    '/api/auth/send-code',
+    { email: 'alice@example.org', purpose: 'register', invite: 'invalid-invite' },
+    400,
+  )
+  expect(sent.length).toBe(beforeRegDenied)
+
+  // 发送注册验证码并完成注册（携带有效 CDK）
+  await user.call(
+    '/api/auth/send-code',
+    { email: 'admin@example.org', purpose: 'register', cdk },
+    409,
+  )
+  await user.call('/api/auth/send-code', { email: 'alice@example.org', purpose: 'register', cdk })
   const regCode = /(\d{6})/.exec(sent.at(-1)!.text)![1]
   await user.call('/api/register', {
     email: 'alice@example.org',
@@ -163,9 +184,14 @@ test('SMTP 启用后：首任管理员免验证、普通注册强制验证码、
     429,
   )
 
-  // 用新邮箱验证正常重置并注销旧会话
+  // 用新邮箱验证正常重置并注销旧会话（也验证邀请码发信路径）
   const { value: cdk2 } = await admin.call('/api/cdk', {})
-  await user.call('/api/auth/send-code', { email: 'bob@example.org', purpose: 'register' })
+  const adminInvite = (await admin.call('/api/session')).workspace.invite
+  await user.call('/api/auth/send-code', {
+    email: 'bob@example.org',
+    purpose: 'register',
+    invite: adminInvite,
+  })
   const bobRegCode = /(\d{6})/.exec(sent.at(-1)!.text)![1]
   await user.call('/api/register', {
     email: 'bob@example.org',

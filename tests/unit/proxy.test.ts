@@ -6,7 +6,11 @@ import {
   parseProxyUri,
   proxySummary,
 } from '../../src/lib/line'
-import { renderSharedCoreConfig, renderSingleCoreConfig } from '../../server/proxy/render'
+import {
+  mihomoPrivateRejectRules,
+  renderSharedCoreConfig,
+  renderSingleCoreConfig,
+} from '../../server/proxy/render'
 import { createEgressRuntime } from '../../server/proxy/runtime'
 import { settings } from '../../server/config'
 
@@ -189,7 +193,7 @@ test('渲染 sing-box 1.12+ 与 mihomo 配置：锁定 IPv4、禁 direct 回退�
     network: 'xhttp',
     'xhttp-opts': { path: '/xh', mode: 'stream-up', headers: { Host: 'cdn.example.com' } },
   })
-  expect(mh.rules).toEqual(['MATCH,proxy-out'])
+  expect(mh.rules).toEqual([...mihomoPrivateRejectRules, 'MATCH,proxy-out'])
 
   // mihomo 不支持 SPKI pinSHA256 与 ECH，明确拒绝而非静默丢弃或误转证书指纹
   expect(() => renderSingleCoreConfig('mihomo', hy, 18082, auth, false)).toThrow(/pinSHA256/)
@@ -244,6 +248,16 @@ test('渲染 sing-box 1.12+ 与 mihomo 配置：锁定 IPv4、禁 direct 回退�
     { inbound: ['socks-in'], auth_user: ['u-b'], outbound: 'line-b' },
     { inbound: ['socks-in'], action: 'reject' },
   ])
+  const sharedMihomo = JSON.parse(
+    renderSharedCoreConfig(
+      'mihomo',
+      [{ tag: 'line-a', auth: { username: 'u-a', password: 'p-a' }, spec: hyPlain }],
+      '127.0.0.1',
+      10800,
+      false,
+    ),
+  )
+  expect(sharedMihomo.rules).toEqual([...mihomoPrivateRejectRules, 'MATCH,line-a'])
   expect(() =>
     renderSharedCoreConfig(
       'mihomo',

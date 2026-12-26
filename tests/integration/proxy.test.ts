@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttp } from 'node:http'
 import { createServer as createTcp, connect } from 'node:net'
 import { once } from 'node:events'
@@ -370,6 +370,66 @@ test('模式 3B（external sidecar 与共享配置热重载）及 Codex 桥接�
   const afterDelete = JSON.parse(readFileSync(sharedPath, 'utf8'))
   expect(afterDelete.outbounds).toEqual([])
   await sharedRuntime.close()
+
+  // 3) 共享配置热重载失败时，内存与磁盘配置均应回滚（覆盖新建与更新两种场景）
+  let failReload = true
+  const flakyReload = createHttp((_req, res) => {
+    res.writeHead(failReload ? 500 : 204).end()
+  })
+  flakyReload.listen(0, '127.0.0.1')
+  await once(flakyReload, 'listening')
+  const frAddr = flakyReload.address()
+  if (!frAddr || typeof frAddr === 'string') throw Error('flaky reload 监听失败')
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        flakyReload.close(() => resolve())
+      }),
+  )
+  const rollbackPath = join(dir, 'rollback-shared.json')
+  const rollbackCfg = settings({
+    ROUTER_DATA_DIR: join(dir, 'rollback-data'),
+    ROUTER_TRUSTED_PROXIES: '203.0.113.30:443',
+    ROUTER_PROXY_CORE_MODE: 'external',
+    ROUTER_PROXY_EXTERNAL_CONFIG_PATH: rollbackPath,
+    ROUTER_PROXY_EXTERNAL_ENGINE: 'sing-box',
+    ROUTER_PROXY_EXTERNAL_SOCKS_HOST: '127.0.0.1',
+    ROUTER_PROXY_EXTERNAL_SOCKS_PORT: String(mockSocks.port),
+    ROUTER_PROXY_EXTERNAL_RELOAD_URL: `http://127.0.0.1:${frAddr.port}/reload`,
+  })
+  const rollbackRuntime = createEgressRuntime(rollbackCfg)
+  await expect(
+    rollbackRuntime.acquire({
+      id: '1'.repeat(32),
+      owner: 'd'.repeat(32),
+      protocol: 'anytls',
+      backend: 'external',
+      spec: anytlsSpec,
+    }),
+  ).rejects.toThrow(/回滚/)
+  expect(existsSync(rollbackPath)).toBe(false)
+
+  failReload = false
+  await rollbackRuntime.acquire({
+    id: '1'.repeat(32),
+    owner: 'd'.repeat(32),
+    protocol: 'anytls',
+    backend: 'external',
+    spec: anytlsSpec,
+  })
+  const goodDisk = readFileSync(rollbackPath, 'utf8')
+  failReload = true
+  await expect(
+    rollbackRuntime.acquire({
+      id: '2'.repeat(32),
+      owner: 'd'.repeat(32),
+      protocol: 'anytls',
+      backend: 'external',
+      spec: { ...anytlsSpec, password: 'bad-update-password' },
+    }),
+  ).rejects.toThrow(/回滚/)
+  expect(readFileSync(rollbackPath, 'utf8')).toBe(goodDisk)
+  await rollbackRuntime.close()
 })
 
 test('老数据库无 protocol/backend/summary 列数据迁移兼容性', async () => {
