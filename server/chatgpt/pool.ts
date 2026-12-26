@@ -5,7 +5,12 @@ import { idField, modelField, Problem, requireThat, type Config } from '../confi
 import { clientIp, json, planAccess, readJson } from '../http.ts'
 import { measure, type LineAttempt } from '../meter.ts'
 import { lineStates, routedLine, type APIKey } from '../repository.ts'
-import { selectOutlet, type OutletBinding, type PlanPoolPolicy } from '../../src/lib/workspace.ts'
+import {
+  selectOutlet,
+  type OutletBinding,
+  type PlanPoolOrder,
+  type PlanPoolPolicy,
+} from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, type PlanEvent } from './inference.ts'
 import { enabled } from './oauth.ts'
@@ -193,6 +198,37 @@ export class PlanPool {
     this.db.run('UPDATE users SET planPolicy=? WHERE id=?', policy, owner)
     return { policy }
   }
+  order(owner: string): PlanPoolOrder {
+    const row = this.db.one<{ planOrder: PlanPoolOrder }>(
+      'SELECT planOrder FROM users WHERE id=?',
+      owner,
+    )
+    return row?.planOrder ?? 'round_robin'
+  }
+  setOrder(owner: string, order: PlanPoolOrder) {
+    this.db.run('UPDATE users SET planOrder=? WHERE id=?', order, owner)
+    return { order }
+  }
+  prioritize(owner: string, profileId: string) {
+    this.db.atomic(() => {
+      const member = this.db.one<{ profileId: string }>(
+        'SELECT profileId FROM chatgpt_pool WHERE owner=? AND profileId=?',
+        owner,
+        profileId,
+      )
+      requireThat(member, 409, '请先将该账号加入套餐号池')
+      const top = this.db.one<{ max: number | null }>(
+        'SELECT MAX(priority) AS max FROM chatgpt_pool WHERE owner=?',
+        owner,
+      )
+      this.db.run(
+        'UPDATE chatgpt_pool SET priority=? WHERE owner=? AND profileId=?',
+        (top?.max ?? 0) + 1,
+        owner,
+        profileId,
+      )
+    })
+  }
   private members(owner: string, policy = this.policy(owner)) {
     // 整池熔断模式下，任一账号触发限制后停止自动分配，等用户主动处理。
     if (policy === 'pool_pause') {
@@ -214,12 +250,18 @@ export class PlanPool {
       JOIN chatgpt_checks c ON c.profileId=p.profileId AND c.status=200
       LEFT JOIN chatgpt_lines b ON b.owner=p.owner AND b.profileId=p.profileId
       WHERE p.owner=? AND p.paused=0
-      ORDER BY p.rowid,c.checkedAt DESC`,
+      ORDER BY p.priority DESC,p.rowid,c.checkedAt DESC`,
         owner,
       )
       .filter((m) => m.lineId == null || selectOutlet(m, lines))
   }
-  private select(owner: string, model: string, pin: string | undefined, policy: PlanPoolPolicy) {
+  private select(
+    owner: string,
+    model: string,
+    pin: string | undefined,
+    policy: PlanPoolPolicy,
+    order: PlanPoolOrder,
+  ) {
     const eligible = this.members(owner, policy).filter(
       (m) => m.model === model && (!pin || m.profileId === pin),
     )
@@ -251,10 +293,13 @@ export class PlanPool {
       }
       throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
     }
+    if (pin || order === 'priority') {
+      return policy === 'failover' && !pin ? eligible : [eligible[0]]
+    }
     const key = owner + ':' + model
-    const index = pin ? 0 : (this.cursor.get(key) ?? 0) % eligible.length
-    if (!pin) this.cursor.set(key, (index + 1) % eligible.length)
-    if (policy === 'failover' && !pin) {
+    const index = (this.cursor.get(key) ?? 0) % eligible.length
+    this.cursor.set(key, (index + 1) % eligible.length)
+    if (policy === 'failover') {
       return eligible.slice(index).concat(eligible.slice(0, index))
     }
     return [eligible[index]]
@@ -296,7 +341,7 @@ export class PlanPool {
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
     this.checkKey(key)
     const { model, stream } = payload
-    const candidates = this.select(owner, model, pin, policy)
+    const candidates = this.select(owner, model, pin, policy, this.order(owner))
     const deadline = AbortSignal.timeout(this.config.timeout)
     const ip = clientIp(this.config, req)
     let clientClosed = false

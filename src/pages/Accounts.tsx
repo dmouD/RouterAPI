@@ -40,8 +40,14 @@ import {
 import * as z from 'zod/mini'
 import { message, post, submit } from '../lib/api'
 import { usePlans } from '../components/usePlans'
-import { planOutlet, planPoolPolicyMeta, poolModels, type PlanProfile } from '../lib/chatgpt'
-import { plans, type Account, type Line } from '../lib/workspace'
+import {
+  planOutlet,
+  planPoolOrderMeta,
+  planPoolPolicyMeta,
+  poolModels,
+  type PlanProfile,
+} from '../lib/chatgpt'
+import { plans, type Account, type Line, type PlanPoolOrder } from '../lib/workspace'
 import '../styles/resources.css'
 import '../styles/accounts.css'
 
@@ -313,23 +319,27 @@ function PlanDetailDrawer({
   profile: p,
   remote,
   switching,
+  poolOrder,
   close,
   onChat,
   onRoute,
   onQuality,
   onManagement,
   onPool,
+  onPrioritize,
   onReauthorize,
 }: {
   profile: PlanProfile
   remote: boolean
   switching: boolean
+  poolOrder: PlanPoolOrder
   close: () => void
   onChat: (profile: PlanProfile) => void
   onRoute: (id: string) => void
   onQuality: (id: string) => void
   onManagement: (id: string) => void
   onPool: (change: { id: string; join: boolean }) => void
+  onPrioritize: (profile: PlanProfile) => void
   onReauthorize: (profile: PlanProfile) => void
 }) {
   const {
@@ -445,8 +455,12 @@ function PlanDetailDrawer({
             <small>
               {p.pool
                 ? p.pool.paused
-                  ? '调度暂停 · 已加入套餐号池'
-                  : '已加入套餐号池'
+                  ? poolOrder === 'priority' && p.pool.rank === 1
+                    ? '调度暂停 · 优先主号'
+                    : '调度暂停 · 已加入套餐号池'
+                  : poolOrder === 'priority' && p.pool.rank === 1
+                    ? '优先主号 · 已加入套餐号池'
+                    : '已加入套餐号池'
                 : '未加入套餐号池'}
             </small>
           </div>
@@ -459,6 +473,16 @@ function PlanDetailDrawer({
                 onClick={() => onPool({ id: p.id, join: true })}
               >
                 {p.pool ? '恢复调度' : '加入套餐号池'}
+              </button>
+            )}
+            {p.pool && poolOrder === 'priority' && (p.pool.rank ?? 1) > 1 && (
+              <button
+                type="button"
+                className="btn small"
+                disabled={switching}
+                onClick={() => onPrioritize(p)}
+              >
+                设为优先
               </button>
             )}
             {p.pool && (
@@ -531,6 +555,7 @@ export function Accounts() {
       (!line || p.lineId === line || p.backupLineId === line),
   )
   const poolPolicy = personal?.poolPolicy ?? w.user.planPolicy
+  const poolOrder = personal?.poolOrder ?? w.user.planOrder
   const poolMembers = profiles.filter((p) => p.pool)
   const pausedMembers = poolMembers.filter((p) => p.pool?.paused)
   const poolStopped = poolPolicy === 'pool_pause' && pausedMembers.length > 0
@@ -557,6 +582,11 @@ export function Accounts() {
     } finally {
       setSwitching(false)
     }
+  }
+  async function prioritize(profile: PlanProfile) {
+    setSwitching(true)
+    await perform('chatgpt/pool/prioritize', { id: profile.id }, '已设为优先主号')
+    setSwitching(false)
   }
   function reset() {
     setQuery('')
@@ -651,7 +681,7 @@ export function Accounts() {
               </span>
               <small>
                 {poolMembers.length} 个入池账号 · {poolModelList.length} 个可用模型 ·{' '}
-                {poolKeys.length} 把套餐密钥 · 异常策略：
+                {poolKeys.length} 把套餐密钥 · 分配：{planPoolOrderMeta[poolOrder].label} · 异常：
                 {planPoolPolicyMeta[poolPolicy].label}（<Link to="/settings">调整</Link>）
               </small>
             </div>
@@ -820,8 +850,12 @@ export function Accounts() {
               const osText = p.management ? (p.management.nextAt ? '已连接' : '需重连') : '待授权'
               const poolText = p.pool
                 ? p.pool.paused
-                  ? '调度暂停 · 已加入套餐号池'
-                  : '已加入套餐号池'
+                  ? poolOrder === 'priority' && p.pool.rank === 1
+                    ? '调度暂停 · 优先主号'
+                    : '调度暂停 · 已加入套餐号池'
+                  : poolOrder === 'priority' && p.pool.rank === 1
+                    ? '优先主号 · 已加入套餐号池'
+                    : '已加入套餐号池'
                 : '未加入套餐号池'
               const checkText = check
                 ? `${check.model} · ${checkLabel(check)} · ${formatCheckTime(check.checkedAt)} · ${check.duration} ms` +
@@ -904,6 +938,16 @@ export function Accounts() {
                         onClick={() => setChangePool({ id: p.id, join: true })}
                       >
                         {p.pool ? '恢复调度' : '加入套餐号池'}
+                      </button>
+                    )}
+                    {p.pool && poolOrder === 'priority' && (p.pool.rank ?? 1) > 1 && (
+                      <button
+                        type="button"
+                        className="acct-action"
+                        disabled={switching}
+                        onClick={() => void prioritize(p)}
+                      >
+                        设为优先
                       </button>
                     )}
                     {p.pool && (
@@ -1156,12 +1200,14 @@ export function Accounts() {
           profile={detailProfile}
           remote={!!personal?.remote}
           switching={switching}
+          poolOrder={poolOrder}
           close={() => setPlanDetail('')}
           onChat={(p) => void chat(p)}
           onRoute={(id) => setRouteId(id)}
           onQuality={(id) => setQualityId(id)}
           onManagement={(id) => setManagementId(id)}
           onPool={setChangePool}
+          onPrioritize={(p) => void prioritize(p)}
           onReauthorize={(p) => setConnecting({ profile: p })}
         />
       )}

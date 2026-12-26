@@ -1,7 +1,14 @@
 import * as z from 'zod/mini'
 import { management } from './quota.ts'
 import { apiRequest, ApiError, post } from './api.ts'
-import { planPoolPolicies, routeFields, type Line, type PlanPoolPolicy } from './workspace.ts'
+import {
+  planPoolOrders,
+  planPoolPolicies,
+  routeFields,
+  type Line,
+  type PlanPoolOrder,
+  type PlanPoolPolicy,
+} from './workspace.ts'
 import { describeOutlet } from './outlet.ts'
 
 const str = z.string()
@@ -19,7 +26,13 @@ const profile = z.object({
   exitIp: z.optional(str),
   ...routeFields,
   checks: z.optional(z.array(check)),
-  pool: z.optional(z.object({ paused: z.number() })),
+  pool: z.optional(
+    z.object({
+      paused: z.number(),
+      priority: z.optional(z.number()),
+      rank: z.optional(z.number()),
+    }),
+  ),
   management: z.optional(management),
   label: str,
   active: z.boolean(),
@@ -29,6 +42,7 @@ const state = z.object({
   local: z.boolean(),
   remote: z.optional(z.boolean()),
   poolPolicy: z.optional(z.enum(planPoolPolicies)),
+  poolOrder: z.optional(z.enum(planPoolOrders)),
   terminalUntil: z.optional(z.nullable(z.number())),
   profiles: z.array(profile),
   welcome: z.boolean(),
@@ -84,6 +98,29 @@ export async function authorize(id?: string, retry = false) {
 
 export const updatePlanPoolPolicy = (policy: PlanPoolPolicy) =>
   post('chatgpt/pool/policy', { policy }, z.object({ policy: z.enum(planPoolPolicies) }))
+
+export const updatePlanPoolOrder = (order: PlanPoolOrder) =>
+  post('chatgpt/pool/order', { order }, z.object({ order: z.enum(planPoolOrders) }))
+
+export const prioritizePlanProfile = (id: string) =>
+  post('chatgpt/pool/prioritize', { id }, z.object({}))
+
+export const planPoolOrderMeta: Record<
+  PlanPoolOrder,
+  { label: string; summary: string; detail: string }
+> = {
+  round_robin: {
+    label: '逐次轮流（默认）',
+    summary: '在可用账号间依次轮换',
+    detail: '每次新请求按顺序在所有已入池且可用的账号之间依次轮流分配。',
+  },
+  priority: {
+    label: '主号优先',
+    summary: '优先固定调用主账号，异常或不可用时再顺延',
+    detail:
+      '始终优先调用排在最前的可用账号（可在「我的号池」点击「设为优先」置顶主号），有利于保持 Prompt Cache 命中率；仅在该账号暂停、移出或线路不可用时，按异常策略顺延至下一个可用账号。',
+  },
+}
 
 export const planPoolPolicyMeta: Record<
   PlanPoolPolicy,

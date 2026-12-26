@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
  invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
  totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
- planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')));
+ planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')),
+ planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority')));
 CREATE TABLE IF NOT EXISTS votes(
  owner TEXT NOT NULL REFERENCES users(id),version TEXT NOT NULL,reaction TEXT NOT NULL,PRIMARY KEY(owner,version,reaction));
 CREATE TABLE IF NOT EXISTS views(
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS chatgpt_checks (
  checkedAt INTEGER NOT NULL, status INTEGER NOT NULL, duration INTEGER NOT NULL, PRIMARY KEY(profileId,model));
 CREATE TABLE IF NOT EXISTS chatgpt_pool (
  profileId TEXT PRIMARY KEY, owner TEXT NOT NULL, membership TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+ priority INTEGER NOT NULL DEFAULT 0,
  FOREIGN KEY(owner,profileId) REFERENCES chatgpt_profiles(owner,id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS pool_by_owner ON chatgpt_pool(owner,paused);
 CREATE TABLE IF NOT EXISTS chatgpt_management (
@@ -163,7 +165,10 @@ export class Store {
       addColumns('users', {
         planPolicy:
           "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",
+        planOrder:
+          "TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority'))",
       })
+      addColumns('chatgpt_pool', { priority: 'INTEGER NOT NULL DEFAULT 0' })
       this.run(
         'CREATE INDEX IF NOT EXISTS usage_lines ON usage(owner,lineId,status,lineDuration) WHERE lineId IS NOT NULL',
       )

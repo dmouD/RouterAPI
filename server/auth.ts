@@ -11,7 +11,7 @@ import {
   renderResetPasswordEmail,
   renderSmtpTestEmail,
 } from './mail-templates.ts'
-import type { PlanPoolPolicy } from '../src/lib/workspace.ts'
+import type { PlanPoolOrder, PlanPoolPolicy } from '../src/lib/workspace.ts'
 
 export type User = {
   id: string
@@ -22,6 +22,7 @@ export type User = {
   totp: string | null
   counter: number
   planPolicy: PlanPoolPolicy
+  planOrder: PlanPoolOrder
 }
 const login = z.object({
   email: z

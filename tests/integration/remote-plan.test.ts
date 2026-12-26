@@ -142,6 +142,7 @@ it('远程三步弹窗支持粘贴 127.0.0.1 回调完成 ISP 绑定主授权，
     local: true,
     remote: true,
     poolPolicy: 'pool_pause',
+    poolOrder: 'round_robin',
     terminalUntil: null,
   })
   await owner.call('/api/chatgpt/pair', { id: 'a'.repeat(32), code: '12345678' }, 403)
@@ -721,4 +722,111 @@ it('远程 Codex 管理授权跟进同源回环 302 /success 收尾、拒绝 400
     codexServer.close()
     trapServer.close()
   }
+})
+
+it('支持套餐号池「主号优先」分配与置顶主号，结合单账号暂停与无感切换顺延并兼容旧库迁移', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const invite = (await local.state()).invite
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.21' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+  const other = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.22' })
+  await other.call('/api/register', {
+    email: 'guest@example.org',
+    password: 'guest-password',
+    invite,
+  })
+
+  async function joinDirect(mode: string) {
+    const started = await owner.call('/api/chatgpt/start', {})
+    const cb = simulatedCallback(new URL(started.url), mode).href
+    await owner.call('/api/chatgpt/callback', { flow: started.flow, callbackUrl: cb })
+    const status = await owner.call('/api/chatgpt/status', {})
+    const id = String(status.profiles.find((p: { active: boolean }) => p.active).id)
+    await owner.call('/api/chatgpt/check', { id, model, confirm: true })
+    await owner.call('/api/chatgpt/pool', { id, join: true, confirm: true })
+    return id
+  }
+
+  const a = await joinDirect('success')
+  const b = await joinDirect('second')
+  const key = await owner.call('/api/keys/create', {
+    name: 'priority-plan-key',
+    scope: 'chatgpt',
+    confirm: true,
+  })
+  const callPool = (input: string, headers: Record<string, string> = {}) =>
+    rawRequest(app.base, '/v1/responses', {
+      method: 'POST',
+      headers: {
+        Host: 'workspace.test',
+        'X-Forwarded-For': '203.0.113.21',
+        Authorization: 'Bearer ' + key.value,
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ model, input }),
+    })
+
+  // 默认仍为逐次轮流
+  expect((await owner.state()).user.planOrder).toBe('round_robin')
+  expect((await callPool('rr-1')).headers['x-routerapi-profile']).toBe(a)
+  expect((await callPool('rr-2')).headers['x-routerapi-profile']).toBe(b)
+
+  // 切换为主号优先：连续请求固定命中排第一的账号 a
+  await owner.call('/api/chatgpt/pool/order', { order: 'priority' })
+  expect((await owner.state()).user.planOrder).toBe('priority')
+  for (let i = 0; i < 3; i++) {
+    expect((await callPool('prio-a-' + i)).headers['x-routerapi-profile']).toBe(a)
+  }
+
+  // 跨用户置顶拒绝；将 b 置顶后重启仍持久化优先调用 b
+  await other.call('/api/chatgpt/pool/prioritize', { id: b }, 409)
+  await owner.call('/api/chatgpt/pool/prioritize', { id: b })
+  await app.restart()
+  const statusAfter = await owner.call('/api/chatgpt/status', {})
+  expect(statusAfter.poolOrder).toBe('priority')
+  expect(statusAfter.profiles.find((p: { id: string }) => p.id === b).pool.rank).toBe(1)
+  expect(statusAfter.profiles.find((p: { id: string }) => p.id === a).pool.rank).toBe(2)
+  for (let i = 0; i < 3; i++) {
+    expect((await callPool('prio-b-' + i)).headers['x-routerapi-profile']).toBe(b)
+  }
+
+  // 搭配单账号暂停：主号 b 触发 429 后暂停，后续固定顺延至 a；恢复 b 后重新优先回到 b
+  await owner.call('/api/chatgpt/pool/policy', { policy: 'account_pause' })
+  const limited = await callPool('limited')
+  expect(limited.status).toBe(429)
+  expect(limited.headers['x-routerapi-profile']).toBe(b)
+  for (let i = 0; i < 2; i++) {
+    expect((await callPool('fallback-a-' + i)).headers['x-routerapi-profile']).toBe(a)
+  }
+  await owner.call('/api/chatgpt/pool', { id: b, join: true, confirm: true })
+  expect((await callPool('back-to-b')).headers['x-routerapi-profile']).toBe(b)
+
+  // 搭配无感切换：主号 b 首次 429 且未输出前自动切到 a 完成，后续也留在 a
+  await owner.call('/api/chatgpt/pool/policy', { policy: 'failover' })
+  app.plan.limitCount = 1
+  const failoverRes = await callPool('prio-failover')
+  expect(failoverRes.status).toBe(200)
+  expect(failoverRes.headers['x-routerapi-profile']).toBe(a)
+  expect((await callPool('stay-on-a')).headers['x-routerapi-profile']).toBe(a)
+
+  // 移出号池后禁止置顶
+  await owner.call('/api/chatgpt/pool', { id: b, join: false, confirm: true })
+  await owner.call('/api/chatgpt/pool/prioritize', { id: b }, 409)
+
+  // 旧库迁移兼容：缺少 planOrder 与 priority 列时重启自动回填默认值
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.exec('ALTER TABLE users DROP COLUMN planOrder')
+    db.exec('ALTER TABLE chatgpt_pool DROP COLUMN priority')
+  } finally {
+    db.close()
+  }
+  await app.restart()
+  expect((await owner.state()).user.planOrder).toBe('round_robin')
+  expect((await owner.call('/api/chatgpt/status', {})).poolOrder).toBe('round_robin')
 })

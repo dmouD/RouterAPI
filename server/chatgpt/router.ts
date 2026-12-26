@@ -5,7 +5,7 @@ import { getSid, type Auth } from '../auth.ts'
 import { idField, Problem, requireThat, type Config } from '../config.ts'
 import { clientIp, json, readJson, personalAccess, requestOrigin } from '../http.ts'
 import { measure } from '../meter.ts'
-import { planPoolPolicies } from '../../src/lib/workspace.ts'
+import { planPoolOrders, planPoolPolicies } from '../../src/lib/workspace.ts'
 import { id as randomId, type Store } from '../store.ts'
 import type { Resources } from '../resources.ts'
 import type { EgressRuntime } from '../proxy/types.ts'
@@ -34,6 +34,7 @@ const ticket = z.strictObject({ flow: idField })
 const callbackPayload = ticket.extend({ callbackUrl: z.string().trim().min(1).max(16384) })
 const optionalFlow = z.strictObject({ flow: idField.optional() })
 const poolPolicy = z.strictObject({ policy: z.enum(planPoolPolicies) })
+const poolOrder = z.strictObject({ order: z.enum(planPoolOrders) })
 const confirmed = ticket.extend({ confirm: z.literal(true) })
 const generate = confirmed.extend({ newAccount: z.literal(true).optional() })
 
@@ -122,6 +123,7 @@ export class ChatGPT {
               local: true,
               remote: !directLocal,
               poolPolicy: this.pool.policy(owner),
+              poolOrder: this.pool.order(owner),
               terminalUntil: directLocal ? this.terminals.status(owner) : null,
               ...this.status(owner),
             }
@@ -271,6 +273,15 @@ export class ChatGPT {
     if (path === '/api/chatgpt/pool/policy') {
       const { policy } = poolPolicy.parse(body)
       return json(res, this.pool.setPolicy(owner, policy))
+    }
+    if (path === '/api/chatgpt/pool/order') {
+      const { order } = poolOrder.parse(body)
+      return json(res, this.pool.setOrder(owner, order))
+    }
+    if (path === '/api/chatgpt/pool/prioritize') {
+      const { id } = picked.parse(body)
+      this.pool.prioritize(owner, id)
+      return json(res, {})
     }
     if (path === '/api/chatgpt/check') {
       const { id, model } = check.parse(body)

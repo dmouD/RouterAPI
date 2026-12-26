@@ -9,6 +9,8 @@ export const routePolicies = ['primary', 'auto', 'backup'] as const
 export type RoutePolicy = (typeof routePolicies)[number]
 export const planPoolPolicies = ['pool_pause', 'account_pause', 'failover'] as const
 export type PlanPoolPolicy = (typeof planPoolPolicies)[number]
+export const planPoolOrders = ['round_robin', 'priority'] as const
+export type PlanPoolOrder = (typeof planPoolOrders)[number]
 const str = z.string(),
   num = z.number(),
   bool = z.boolean()
@@ -127,6 +129,7 @@ const data = z.object({
     id: str,
     limit: num,
     planPolicy: z.enum(planPoolPolicies),
+    planOrder: z.enum(planPoolOrders),
   }),
   lines: z.array(line),
   accounts: z.array(account),

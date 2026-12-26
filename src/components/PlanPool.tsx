@@ -1,8 +1,14 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowRight, KeyRound, Layers } from 'lucide-react'
-import { planOutlet, planPoolPolicyMeta, poolModels, type PlanProfile } from '../lib/chatgpt'
-import type { PlanPoolPolicy } from '../lib/workspace'
+import {
+  planOutlet,
+  planPoolOrderMeta,
+  planPoolPolicyMeta,
+  poolModels,
+  type PlanProfile,
+} from '../lib/chatgpt'
+import type { PlanPoolOrder, PlanPoolPolicy } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
 import { Modal } from './ui'
 import { ManageUsage } from './PlanChat'
@@ -12,13 +18,16 @@ export function PoolSummary({
   profiles,
   remote = false,
   policy,
+  order,
 }: {
   profiles: PlanProfile[]
   remote?: boolean
   policy?: PlanPoolPolicy
+  order?: PlanPoolOrder
 }) {
   const { workspace } = useWorkspace()
   const activePolicy = policy ?? workspace.user.planPolicy
+  const activeOrder = order ?? workspace.user.planOrder
   const members = profiles.filter((p) => p.pool)
   const pausedList = members.filter((p) => p.pool?.paused)
   const paused = pausedList[0]
@@ -54,7 +63,8 @@ export function PoolSummary({
         </div>
         <small>
           {members.length} 个账号 · {models.length} 个可用模型 · {keys.length} 把已启用的套餐密钥 ·
-          异常策略：{planPoolPolicyMeta[activePolicy].label}（<Link to="/settings">调整</Link>）
+          分配：{planPoolOrderMeta[activeOrder].label} · 异常：
+          {planPoolPolicyMeta[activePolicy].label}（<Link to="/settings">调整</Link>）
         </small>
       </div>
       <div className="row wrap plan-pool-actions">
@@ -127,7 +137,7 @@ export function PoolChange({
         {join ? (
           <>
             <p>
-              你签发的所有套餐密钥都可以调用这个账号。新请求将在符合条件的账号间轮流分配，消耗所选账号的
+              你签发的所有套餐密钥都可以调用这个账号。新请求将按当前分配方式在符合条件的账号中调度，消耗所选账号的
               ChatGPT 额度或点数。
             </p>
             <div className="note">

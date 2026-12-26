@@ -121,10 +121,23 @@ test('管理员签发一次性 CDK，用户注册后能通过自己的邀请链�
   await expect(page.getByText('n***@example.org', { exact: true })).toBeVisible()
 })
 
-test('个人设置支持切换套餐号池三档异常策略并在刷新和窄屏下保持正常', async ({ page, member }) => {
+test('个人设置支持切换套餐号池分配方式与三档异常策略并在刷新和窄屏下保持正常', async ({
+  page,
+  member,
+}) => {
   expect(member.email).toContain('@')
   await page.goto('/settings')
   await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
+  const orderGroup = page.getByRole('group', { name: /套餐号池分配方式/ })
+  await expect(orderGroup.getByRole('button', { name: /逐次轮流/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await orderGroup.getByRole('button', { name: /主号优先/ }).click()
+  await expect(orderGroup.getByRole('button', { name: /主号优先/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   const group = page.getByRole('group', { name: /套餐号池异常策略/ })
   await expect(group.getByRole('button', { name: /整池熔断/ })).toHaveAttribute(
     'aria-pressed',
@@ -137,6 +150,10 @@ test('个人设置支持切换套餐号池三档异常策略并在刷新和窄�
   )
   await page.reload()
   await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
+  await expect(orderGroup.getByRole('button', { name: /主号优先/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await expect(group.getByRole('button', { name: /单账号隔离暂停/ })).toHaveAttribute(
     'aria-pressed',
     'true',

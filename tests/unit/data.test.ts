@@ -28,6 +28,7 @@ function workspace(): Workspace {
       totp: false,
       limit: 10,
       planPolicy: 'pool_pause',
+      planOrder: 'round_robin',
     },
     totals: { requests: 0, tokens: 0, todayRequests: 0, todayTokens: 0 },
     invite: 'example',

@@ -275,6 +275,7 @@ export function publicState(
         totp: !!user.totp,
         limit: limitFor(db, owner),
         planPolicy: user.planPolicy,
+        planOrder: user.planOrder,
       },
       lines,
       keys,

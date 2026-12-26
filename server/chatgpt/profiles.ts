@@ -66,6 +66,21 @@ export class Profiles {
     return this.unpack(row)
   }
   status(owner: string) {
+    const poolMap = new Map(
+      this.db
+        .all<{
+          profileId: string
+          paused: number
+          priority: number
+        }>(
+          'SELECT profileId, paused, priority FROM chatgpt_pool WHERE owner=? ORDER BY priority DESC, rowid ASC',
+          owner,
+        )
+        .map((row, index) => [
+          row.profileId,
+          { paused: row.paused, priority: row.priority, rank: index + 1 },
+        ]),
+    )
     const profiles = this.db
       .all<Row>(profileQuery + ' WHERE p.owner=? ORDER BY p.rowid', owner)
       .map((row) => {
@@ -76,11 +91,7 @@ export class Profiles {
               id,
             )
           : []
-        const member = this.db.one<{ paused: number }>(
-          'SELECT paused FROM chatgpt_pool WHERE owner=? AND profileId=?',
-          owner,
-          id,
-        )
+        const member = poolMap.get(id)
         return {
           id,
           ...(member ? { pool: member } : {}),

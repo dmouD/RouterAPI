@@ -8,8 +8,18 @@ import { Choices, CopyButton, Modal, PageTitle } from '../components/ui'
 import { usePlans } from '../components/usePlans'
 import { useWorkspace } from '../components/Workspace'
 import { message, post, secretValue, submit } from '../lib/api'
-import { planPoolPolicyMeta, updatePlanPoolPolicy } from '../lib/chatgpt'
-import { planPoolPolicies, type PlanPoolPolicy } from '../lib/workspace'
+import {
+  planPoolOrderMeta,
+  planPoolPolicyMeta,
+  updatePlanPoolOrder,
+  updatePlanPoolPolicy,
+} from '../lib/chatgpt'
+import {
+  planPoolOrders,
+  planPoolPolicies,
+  type PlanPoolOrder,
+  type PlanPoolPolicy,
+} from '../lib/workspace'
 import '../styles/settings.css'
 
 const settingsNames = [
@@ -148,8 +158,11 @@ export function Settings() {
   const [busy, setBusy] = useState(false)
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [pendingPolicy, setPendingPolicy] = useState<PlanPoolPolicy>()
+  const [savingOrder, setSavingOrder] = useState(false)
+  const [pendingOrder, setPendingOrder] = useState<PlanPoolOrder>()
   const [error, setError] = useState('')
   const activePolicy = pendingPolicy ?? user.planPolicy
+  const activeOrder = pendingOrder ?? user.planOrder
   async function changePlanPolicy(next: PlanPoolPolicy) {
     if (savingPolicy || next === activePolicy) return
     setPendingPolicy(next)
@@ -163,6 +176,21 @@ export function Settings() {
     } finally {
       setPendingPolicy(undefined)
       setSavingPolicy(false)
+    }
+  }
+  async function changePlanOrder(next: PlanPoolOrder) {
+    if (savingOrder || next === activeOrder) return
+    setPendingOrder(next)
+    setSavingOrder(true)
+    try {
+      await updatePlanPoolOrder(next)
+      await refresh(true)
+      notify('已更新套餐号池分配方式：' + planPoolOrderMeta[next].label)
+    } catch (e) {
+      notify(message(e), true)
+    } finally {
+      setPendingOrder(undefined)
+      setSavingOrder(false)
     }
   }
   async function password(e: FormEvent<HTMLFormElement>) {
@@ -316,7 +344,7 @@ export function Settings() {
                   <div>
                     <b>ChatGPT 套餐</b>
                     <small className="settings-desc">
-                      连接个人 ChatGPT 账号，管理授权、额度与套餐号池异常调度策略。
+                      连接个人 ChatGPT 账号，管理授权、额度与套餐号池调度策略。
                     </small>
                   </div>
                   <div className="pref-actions">
@@ -331,6 +359,43 @@ export function Settings() {
                   </div>
                 </div>
               </div>
+              <section className="stack settings-section" aria-labelledby="plan-order-title">
+                <div className="stack-sm">
+                  <h3 className="settings-subtitle" id="plan-order-title">
+                    套餐号池分配方式
+                  </h3>
+                  <small className="settings-muted">
+                    选择多账号入池时的默认调度顺序，选择后立即保存。
+                  </small>
+                </div>
+                <div className="policies" role="group" aria-label="套餐号池分配方式">
+                  {planPoolOrders.map((value) => {
+                    const meta = planPoolOrderMeta[value]
+                    const active = activeOrder === value
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        className="policy-option"
+                        aria-pressed={active}
+                        disabled={savingOrder || personal?.local === false}
+                        onClick={() => void changePlanOrder(value)}
+                      >
+                        {active ? (
+                          <CircleCheck size={17} aria-hidden="true" />
+                        ) : (
+                          <CircleDot size={17} aria-hidden="true" />
+                        )}
+                        <div>
+                          <strong>{meta.label}</strong>
+                          <small>{meta.detail}</small>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+                {savingOrder && <small className="settings-muted">正在保存分配方式…</small>}
+              </section>
               <section className="stack settings-section" aria-labelledby="plan-policy-title">
                 <div className="stack-sm">
                   <h3 className="settings-subtitle" id="plan-policy-title">
