@@ -57,20 +57,18 @@ if [[ "$CORE" == "sing-box" ]]; then
   BASE_URL="https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}"
   echo "正在下载 sing-box v${SING_BOX_VERSION} (${ARCH}) ..."
   curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "$TMP_DIR/$ARCHIVE"
-  # 支持通过环境变量传入已验收 SHA-256，未传入时自动下载官方 checksums 文件并核验。
+  # 默认使用已验收的官方 Release SHA-256；可通过 SING_BOX_SHA256 覆盖。
   if [[ -n "${SING_BOX_SHA256:-}" ]]; then
-    echo "${SING_BOX_SHA256}  $TMP_DIR/$ARCHIVE" | sha256sum -c -
-  elif curl -fsSL "${BASE_URL}/checksums.txt" -o "$TMP_DIR/checksums.txt" 2>/dev/null; then
-    EXPECTED="$(grep " ${ARCHIVE}\$" "$TMP_DIR/checksums.txt" | awk '{print $1}' | head -n 1)"
-    if [[ -z "$EXPECTED" ]]; then
-      echo "未在官方 checksums.txt 中找到 ${ARCHIVE} 的校验和" >&2
-      exit 1
-    fi
-    echo "${EXPECTED}  $TMP_DIR/$ARCHIVE" | sha256sum -c -
+    EXPECTED="$SING_BOX_SHA256"
+  elif [[ "$ARCH" == "amd64" ]]; then
+    EXPECTED="4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec"
+  elif [[ "$ARCH" == "arm64" ]]; then
+    EXPECTED="ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182"
   else
-    echo "无法获取校验和，请设置 SING_BOX_SHA256 后重试" >&2
+    echo "缺少 ${ARCHIVE} 的内置校验和，请设置 SING_BOX_SHA256 后重试" >&2
     exit 1
   fi
+  echo "${EXPECTED}  $TMP_DIR/$ARCHIVE" | sha256sum -c -
   tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
   RAW="$TMP_DIR/sing-box-${SING_BOX_VERSION}-linux-${ARCH}/sing-box"
   chmod 0755 "$RAW"
@@ -97,15 +95,18 @@ else
   BASE_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}"
   echo "正在下载 mihomo ${MIHOMO_VERSION} (${ARCH}) ..."
   curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "$TMP_DIR/$ARCHIVE"
+  # 默认使用已验收的官方 Release SHA-256；可通过 MIHOMO_SHA256 覆盖。
   if [[ -n "${MIHOMO_SHA256:-}" ]]; then
-    echo "${MIHOMO_SHA256}  $TMP_DIR/$ARCHIVE" | sha256sum -c -
+    EXPECTED="$MIHOMO_SHA256"
+  elif [[ "$ARCH" == "amd64" ]]; then
+    EXPECTED="fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+  elif [[ "$ARCH" == "arm64" ]]; then
+    EXPECTED="8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925"
   else
-    echo "提示：未设置 MIHOMO_SHA256；生产环境建议先从官方 Release 核验 SHA-256 并通过 MIHOMO_SHA256 传入。" >&2
-    echo "为避免未经校验的安装，已中止。若确认本地测试需要跳过，请显式传入 ALLOW_UNVERIFIED_DOWNLOAD=1。" >&2
-    if [[ "${ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]]; then
-      exit 1
-    fi
+    echo "缺少 ${ARCHIVE} 的内置校验和，请设置 MIHOMO_SHA256 后重试" >&2
+    exit 1
   fi
+  echo "${EXPECTED}  $TMP_DIR/$ARCHIVE" | sha256sum -c -
   gunzip -f "$TMP_DIR/$ARCHIVE"
   RAW="${TMP_DIR}/${ARCHIVE%.gz}"
   chmod 0755 "$RAW"
