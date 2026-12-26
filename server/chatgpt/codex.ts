@@ -142,7 +142,7 @@ class CodexProcess implements CodexClient {
   }
   async initialize() {
     await this.request('initialize', {
-      clientInfo: { name: 'routerapi', title: 'RouterAPI', version: '0.2.0' },
+      clientInfo: { name: 'routerapi', title: 'RouterAPI', version: '0.3.0' },
       capabilities: { experimentalApi: false },
     })
     this.child.stdin.write('{"method":"initialized"}\n')

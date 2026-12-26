@@ -9,6 +9,22 @@ const categories = ['All', 'Release', 'Feature', 'Improvement', 'Fix', 'Pre-rele
 type Category = (typeof categories)[number]
 const releases = [
   {
+    version: '0.3.0',
+    title: '全站 UI 与多主题外观系统升级、多协议代理三模式、SMTP 邮件与 Compose 部署上线',
+    tags: ['Release', 'Feature', 'Improvement', 'Fix'],
+    summary:
+      '全面重构工作空间视觉与交互（默认 Linear 主题，内置 8 套明暗配色），新增 Hysteria2 / VLESS / Trojan / AnyTLS 多协议代理与三种出站模式、SMTP 注册/重置邮件及 Docker Compose Sidecar 部署支持。',
+    details: [
+      '外观与主题系统：内置 8 套明暗主题（Linear 默认、Shadcn Default、Vercel、Supabase、Claude、Amber Minimal、Sage Green、Japan Blues），支持跟随系统/亮色/暗色、界面密度（舒适/紧凑）与减少动态效果；偏好保存在本机并跨标签页同步，兼容迁移旧主题设置。',
+      '全局外壳与共享组件：侧栏改为 216px 分组导航、68px 图标折叠栏与移动端抽屉，顶栏改为 53px 吸顶栏并新增外观弹窗；用户菜单收纳操作引导、系统公告与退出；升级 PageTitle、带滑动指示器的分段标签 Choices、可搜索与键盘导航的自定义 Select，以及宽屏/右侧抽屉 Modal。',
+      '全站业务页面改版：工作台（无框 hero 与横向就绪步骤）、我的 ISP（监控行列表、三模式切换标签与检测/保存抽屉）、我的号池与账号详情抽屉、个人设置（左侧分组与外观面板）、ChatGPT 套餐与三步授权弹窗、API 密钥、使用记录、接入指南、智商测试、邀请注册、登录页双列主题插画、教程与更新日志统一对齐扁平版式；Logo 与插画随主题变量自适应着色，移除多余装饰渐变与悬停浮起。',
+      '多协议代理三模式：在原有 SOCKS5H 直连（模式 1）基础上，新增本地托管 sing-box / mihomo 核心（模式 2）与外置 Sidecar / 共享配置热重载核心（模式 3）；支持 Hysteria2（含端口跳跃、salamander 混淆、pinSHA256）、VLESS（TLS / REALITY / WS / gRPC / HTTPUpgrade / XHTTP）、Trojan 与 AnyTLS 分享链接解析并自动切换对应标签页；默认禁止直连回退与 insecure 跳过校验。',
+      'SMTP 邮件收发与配置加载：支持通过 config.toml / config.json（或 ROUTER_CONFIG_FILE）与 ROUTER_SMTP_* 环境变量配置（环境变量优先）；启用后普通注册强制校验 6 位邮箱验证码（首任管理员初始化免验证），新增忘记密码重置（重置后注销全部旧会话）与管理员 SMTP 测试发信；邮件采用 Linear 配色、暗黑模式与内联 CID 图标模板。',
+      '部署与运维模板：新增 Dockerfile、docker compose 基础版与 --profile proxy 增强版 Sidecar（共享本机回环网络命名空间，无默认弱令牌）、.env.example 全中文注释模板、systemd 服务单元模板与带 SHA-256 校验的核心安装脚本 install-proxy-core.sh。',
+      '历史问题修复：修复远程 ChatGPT 个人套餐粘贴回调及 Codex 管理授权/额度同步未跟进同源 /success 跳转或未走绑定 ISP 桥接的问题；修复 Firefox 同源登录校验、无 Content-Type 流式响应与客户端字段兼容问题；修复旧版样式规则泄漏影响邀请页的问题。',
+    ],
+  },
+  {
     version: '0.2.0',
     title: '自托管工作空间、SOCKS5H 出口与 Responses 调度上线',
     tags: ['Release', 'Feature', 'Improvement'],
