@@ -1,9 +1,16 @@
+import { randomInt } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { TOTP, Secret } from 'otpauth'
 import { digest, hashPassword, id, random, type Store, verifyPassword } from './store.ts'
 import { type Config, hour, requireThat, Problem } from './config.ts'
 import { clientIp, Limiter } from './http.ts'
+import type { MailSender } from './mail.ts'
+import {
+  renderRegisterCodeEmail,
+  renderResetPasswordEmail,
+  renderSmtpTestEmail,
+} from './mail-templates.ts'
 import type { PlanPoolPolicy } from '../src/lib/workspace.ts'
 
 export type User = {
@@ -30,6 +37,23 @@ const registration = login.extend({
   password: newPassword,
   cdk: z.string().max(128).default(''),
   invite: z.string().max(128).default(''),
+  emailCode: z.string().trim().max(6).default(''),
+})
+const emailOnly = z.object({
+  email: z
+    .email()
+    .max(254)
+    .transform((e) => e.toLowerCase()),
+})
+const sendCodeInput = emailOnly.extend({
+  purpose: z.enum(['register', 'reset']),
+})
+const resetPasswordInput = emailOnly.extend({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/),
+  next: newPassword,
 })
 const proof = z.object({ password: z.string().max(256), otp: z.string().max(6).default('') })
 const cookie = 'routerapi_sid'
@@ -67,9 +91,101 @@ export class Auth {
   limiter = new Limiter()
   pending = new Map<string, { secret: string; expires: number }>()
   config: Config
-  constructor(db: Store, config: Config) {
+  mailer?: MailSender
+  constructor(db: Store, config: Config, mailer?: MailSender) {
     this.db = db
     this.config = config
+    this.mailer = mailer
+  }
+  get smtpEnabled() {
+    return Boolean(this.mailer?.enabled)
+  }
+  private consumeEmailCode(email: string, purpose: 'register' | 'reset', code: string) {
+    requireThat(/^\d{6}$/.test(code), 400, '请输入 6 位邮箱验证码')
+    const now = Date.now()
+    const row = this.db.one<{ id: string; codeHash: string; attempts: number }>(
+      `SELECT id,codeHash,attempts FROM email_codes
+       WHERE email=? AND purpose=? AND used=0 AND expires>?
+       ORDER BY createdAt DESC LIMIT 1`,
+      email,
+      purpose,
+      now,
+    )
+    requireThat(row, 400, '邮箱验证码已过期或未发送，请重新获取')
+    requireThat(row.attempts < 5, 429, '验证码错误次数过多，请重新获取')
+    const match = row.codeHash === digest(email + ':' + purpose + ':' + code)
+    if (!match) {
+      this.db.run('UPDATE email_codes SET attempts=attempts+1 WHERE id=?', row.id)
+      throw new Problem(400, '邮箱验证码不正确')
+    }
+    const changed = this.db.run('UPDATE email_codes SET used=1 WHERE id=? AND used=0', row.id)
+    requireThat(changed, 400, '邮箱验证码已使用，请重新获取')
+  }
+  async sendEmailCode(body: unknown, req: IncomingMessage) {
+    requireThat(this.mailer?.enabled, 503, '当前实例未启用 SMTP 邮件服务')
+    const ip = clientIp(this.config, req)
+    this.limiter.allow('mail-ip:' + ip, 20)
+    const input = sendCodeInput.parse(body)
+    this.limiter.allow('mail:' + input.email, 5)
+    const now = Date.now()
+    const recent = this.db.one<{ createdAt: number }>(
+      'SELECT createdAt FROM email_codes WHERE email=? AND purpose=? ORDER BY createdAt DESC LIMIT 1',
+      input.email,
+      input.purpose,
+    )
+    requireThat(!recent || now - recent.createdAt >= 60000, 429, '发送过于频繁，请 60 秒后重试')
+    const exists = Boolean(this.db.one('SELECT 1 FROM users WHERE email=?', input.email))
+    if (input.purpose === 'register') {
+      requireThat(!exists, 409, '该邮箱已经注册')
+    } else if (!exists) {
+      // 防止通过密码找回接口探测已注册邮箱。
+      return { sent: true }
+    }
+    const code = String(randomInt(0, 1000000)).padStart(6, '0')
+    const recordId = id()
+    this.db.run(
+      'INSERT INTO email_codes(id,email,purpose,codeHash,expires,used,attempts,createdAt) VALUES(?,?,?,?,?,0,0,?)',
+      recordId,
+      input.email,
+      input.purpose,
+      digest(input.email + ':' + input.purpose + ':' + code),
+      now + 600000,
+      now,
+    )
+    try {
+      const brandName = this.config.smtp?.displayName || 'RouterAPI'
+      const rendered =
+        input.purpose === 'register'
+          ? renderRegisterCodeEmail({ code, email: input.email, brandName })
+          : renderResetPasswordEmail({ code, email: input.email, brandName })
+      await this.mailer.send({
+        to: input.email,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        attachments: rendered.attachments,
+      })
+    } catch (error) {
+      this.db.run('DELETE FROM email_codes WHERE id=?', recordId)
+      throw error
+    }
+    return { sent: true }
+  }
+  async resetPassword(body: unknown, req: IncomingMessage) {
+    requireThat(this.mailer?.enabled, 503, '当前实例未启用 SMTP 邮件服务')
+    const ip = clientIp(this.config, req)
+    this.limiter.allow('reset-ip:' + ip, 20)
+    const input = resetPasswordInput.parse(body)
+    this.limiter.allow('reset:' + input.email, 10)
+    const user = this.db.one<User>('SELECT * FROM users WHERE email=?', input.email)
+    const password = await hashPassword(input.next)
+    this.db.atomic(() => {
+      this.consumeEmailCode(input.email, 'reset', input.code)
+      requireThat(user, 400, '邮箱验证码不正确或已过期')
+      this.db.run('UPDATE users SET password=? WHERE id=?', password, user.id)
+      this.db.run('DELETE FROM sessions WHERE owner=?', user.id)
+    })
+    return { reset: true }
   }
   first() {
     return !this.db.one('SELECT 1 FROM users LIMIT 1')
@@ -132,20 +248,25 @@ export class Auth {
         const first = this.first()
         if (first) {
           requireThat(!external, 403, '首次初始化请在服务器本机通过回环地址完成')
-        } else if (reg.invite) {
-          const user = this.db.one<{ id: string }>(
-            'SELECT id FROM users WHERE invite=?',
-            reg.invite,
-          )
-          requireThat(user, 400, '邀请链接已失效')
-          inviter = user.id
         } else {
-          const changed = this.db.run(
-            'UPDATE codes SET usedBy=? WHERE hash=? AND usedBy IS NULL',
-            owner,
-            digest(reg.cdk),
-          )
-          requireThat(changed, 400, 'CDK 无效或已使用')
+          if (this.smtpEnabled) {
+            this.consumeEmailCode(reg.email, 'register', reg.emailCode)
+          }
+          if (reg.invite) {
+            const user = this.db.one<{ id: string }>(
+              'SELECT id FROM users WHERE invite=?',
+              reg.invite,
+            )
+            requireThat(user, 400, '邀请链接已失效')
+            inviter = user.id
+          } else {
+            const changed = this.db.run(
+              'UPDATE codes SET usedBy=? WHERE hash=? AND usedBy IS NULL',
+              owner,
+              digest(reg.cdk),
+            )
+            requireThat(changed, 400, 'CDK 无效或已使用')
+          }
         }
         requireThat(
           !this.db.one('SELECT id FROM users WHERE email=?', reg.email),
@@ -207,6 +328,32 @@ export class Auth {
         Date.now(),
       )
       return { value }
+    }
+    if (path === '/api/smtp/test') {
+      requireThat(user.admin, 403, '仅管理员可测试 SMTP 发信')
+      requireThat(this.mailer?.enabled, 503, '当前实例未启用 SMTP 邮件服务')
+      this.limiter.allow('smtp-test:' + user.id, 5)
+      const target =
+        z
+          .object({
+            to: z.email().max(254).optional(),
+          })
+          .parse(body).to ?? user.email
+      const rendered = renderSmtpTestEmail({
+        recipient: target,
+        host: this.config.smtp?.host,
+        port: this.config.smtp?.port,
+        encryption: this.config.smtp?.encryption,
+        brandName: this.config.smtp?.displayName || 'RouterAPI',
+      })
+      await this.mailer.send({
+        to: target,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        attachments: rendered.attachments,
+      })
+      return { sent: true, to: target }
     }
     this.limiter.allow('proof:' + user.id, 10)
     if (path === '/api/totp/confirm') {
