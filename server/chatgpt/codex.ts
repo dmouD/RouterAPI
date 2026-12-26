@@ -3,7 +3,7 @@ import { mkdir, rm, lstat } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { z } from 'zod'
-import { idField, Problem, requireThat, type Config } from '../config.ts'
+import { idField, Problem, type Config } from '../config.ts'
 import type { ProxyTarget } from '../transport.ts'
 import { startSocksBridge, type SocksBridge } from './bridge.ts'
 
@@ -13,11 +13,20 @@ type Method =
   | 'account/read'
   | 'account/rateLimits/read'
   | 'account/logout'
+export class CodexError extends Problem {
+  readonly diagnostic: string
+  constructor(status: number, message: string, diagnostic: string) {
+    super(status, message)
+    this.diagnostic = diagnostic
+  }
+}
+
 export interface CodexClient {
   call(method: Method, params?: object): Promise<unknown>
   completed(loginId: string, signal: AbortSignal): Promise<boolean>
   readonly proxied?: boolean
   readonly proxyHits?: number
+  readonly proxyFailures?: number
   readonly blockedHosts?: readonly string[]
   close(): Promise<void>
 }
@@ -26,11 +35,61 @@ export interface CodexProvider {
   clear(slot: string): Promise<void>
 }
 
-const unavailable = () =>
-  new Problem(503, '无法启动本机 Codex，请检查已安装的 Codex CLI 是否支持 app-server')
-const rpcError = () => new Problem(502, 'Codex 未完成管理操作，请检查本机网络和管理授权')
+const allowedHttpStatuses = new Set([400, 401, 403, 404, 407, 408, 429, 500, 502, 503, 504])
+const allowedErrnoCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOMEM', 'EAGAIN', 'EPIPE'])
+const allowedSignals = new Set(['SIGKILL', 'SIGTERM', 'SIGABRT', 'SIGSEGV', 'SIGINT', 'SIGBUS'])
+
+function extractHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const rec = error as Record<string, unknown>
+  const data =
+    rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : undefined
+  for (const candidate of [data?.httpStatusCode, data?.status, data?.statusCode, rec.status]) {
+    if (typeof candidate === 'number' && allowedHttpStatuses.has(candidate)) return candidate
+  }
+  const msg = typeof rec.message === 'string' ? rec.message : ''
+  const match = /\b(400|401|403|404|407|408|429|500|502|503|504)\b/.exec(msg)
+  return match ? Number(match[1]) : undefined
+}
+
+// 仅提取白名单 RPC 方法、整数错误码与 HTTP 状态码，绝不暴露原始上游错误描述。
+export function rpcDiagnostic(method: Method | 'initialize', error: unknown): string {
+  const parts = ['codex_rpc', method]
+  if (error && typeof error === 'object') {
+    const code = (error as Record<string, unknown>).code
+    if (typeof code === 'number' && Number.isInteger(code) && code >= -99999 && code <= 99999) {
+      parts.push(String(code))
+    }
+    const http = extractHttpStatus(error)
+    if (http !== undefined) parts.push('http_' + http)
+  }
+  return parts.join(':')
+}
+
+function spawnDiagnostic(error: unknown): string {
+  const code =
+    error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
+  return code && allowedErrnoCodes.has(code) ? 'codex_spawn:' + code : 'codex_spawn'
+}
+
+function closeDiagnostic(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 255) {
+    return 'codex_exited:code_' + code
+  }
+  if (signal && allowedSignals.has(signal)) return 'codex_exited:' + signal
+  return 'codex_closed'
+}
+
+const unavailable = (diagnostic = 'codex_unavailable') =>
+  new CodexError(
+    503,
+    '无法启动本机 Codex，请检查已安装的 Codex CLI 是否支持 app-server',
+    diagnostic,
+  )
+const rpcError = (diagnostic = 'codex_rpc_failed') =>
+  new CodexError(502, 'Codex 未完成管理操作，请检查本机网络和管理授权', diagnostic)
 const envelope = z.object({
-  id: z.union([z.number(), z.string()]).optional(),
+  id: z.union([z.number(), z.string()]).nullish(),
   result: z.unknown().optional(),
   error: z.unknown().optional(),
   method: z.string().optional(),
@@ -38,6 +97,7 @@ const envelope = z.object({
 })
 const loginNotice = z.object({ loginId: z.string(), success: z.boolean() })
 type Pending = {
+  method: Method | 'initialize'
   resolve: (data: unknown) => void
   reject: (reason: Problem) => void
   timer: NodeJS.Timeout
@@ -100,21 +160,21 @@ class CodexProcess implements CodexClient {
       },
     )
     this.ended = new Promise((resolve) => {
-      this.child.once('close', () => {
-        this.stop()
+      this.child.once('close', (code, signal) => {
+        this.stop(rpcError(closeDiagnostic(code, signal)))
         resolve()
       })
     })
-    this.child.once('error', () => this.stop(unavailable()))
-    this.child.stdin.on('error', () => this.stop())
-    this.child.stdout.on('error', () => this.stop())
+    this.child.once('error', (error) => this.stop(unavailable(spawnDiagnostic(error))))
+    this.child.stdin.on('error', () => this.stop(rpcError('codex_stdin_error')))
+    this.child.stdout.on('error', () => this.stop(rpcError('codex_stdout_error')))
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.receive(chunk))
   }
   private receive(chunk: string) {
     if (this.stopped) return
     this.buffer += chunk
-    if (this.buffer.length > 2 * 1024 * 1024) return this.stop()
+    if (this.buffer.length > 2 * 1024 * 1024) return this.stop(rpcError('codex_frame_overflow'))
     try {
       for (let i = this.buffer.indexOf('\n'); i !== -1; i = this.buffer.indexOf('\n')) {
         const line = this.buffer.slice(0, i).trim()
@@ -132,12 +192,14 @@ class CodexProcess implements CodexClient {
           if (!pending) continue
           clearTimeout(pending.timer)
           this.pending.delete(message.id)
-          if (message.error || !('result' in message)) pending.reject(rpcError())
+          if (message.error) pending.reject(rpcError(rpcDiagnostic(pending.method, message.error)))
+          else if (!('result' in message))
+            pending.reject(rpcError('codex_empty_result:' + pending.method))
           else pending.resolve(message.result)
         }
       }
     } catch {
-      this.stop()
+      this.stop(rpcError('codex_bad_frame'))
     }
   }
   async initialize() {
@@ -148,14 +210,17 @@ class CodexProcess implements CodexClient {
     this.child.stdin.write('{"method":"initialized"}\n')
   }
   private request(method: Method | 'initialize', params?: object) {
-    if (this.stopped) return Promise.reject<unknown>(rpcError())
+    if (this.stopped) return Promise.reject<unknown>(rpcError('codex_closed:' + method))
     const id = ++this.sequence
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(
-        () => this.stop(new Problem(504, 'Codex 管理操作超时，请稍后重试')),
+        () =>
+          this.stop(
+            new CodexError(504, 'Codex 管理操作超时，请稍后重试', 'codex_timeout:' + method),
+          ),
         method === 'account/logout' || method === 'account/login/cancel' ? 3500 : 20000,
       )
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { method, resolve, reject, timer })
       this.child.stdin.write(JSON.stringify({ id, method, params }) + '\n')
     })
   }
@@ -180,13 +245,17 @@ class CodexProcess implements CodexClient {
       check()
     })
   }
-  private stop(error = rpcError()) {
+  private stop(error = rpcError('codex_closed')) {
     if (this.stopped) return
     this.stopped = true
     this.notify?.()
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
-      p.reject(error)
+      const reason =
+        error instanceof CodexError && !error.diagnostic.includes(p.method)
+          ? new CodexError(error.status, error.message, `${error.diagnostic}:${p.method}`)
+          : error
+      p.reject(reason)
     }
     this.pending.clear()
     this.child.stdin.end()
@@ -196,6 +265,9 @@ class CodexProcess implements CodexClient {
   }
   get proxyHits() {
     return this.bridge?.hits ?? 0
+  }
+  get proxyFailures() {
+    return this.bridge?.failures ?? 0
   }
   get blockedHosts() {
     return this.bridge?.blocked ?? []
@@ -222,11 +294,9 @@ export function localCodex(
   const path = (slot: string) => join(root, idField.parse(slot))
   async function guard(dir: string) {
     const stat = await lstat(dir)
-    requireThat(
-      stat.isDirectory() && (process.platform === 'win32' || (stat.mode & 0o077) === 0),
-      503,
-      'Codex 管理目录必须仅限当前系统用户访问',
-    )
+    if (!(stat.isDirectory() && (process.platform === 'win32' || (stat.mode & 0o077) === 0))) {
+      throw new CodexError(503, 'Codex 管理目录必须仅限当前系统用户访问', 'codex_dir_mode')
+    }
   }
   return {
     async open(slot, create, proxy) {
@@ -238,10 +308,9 @@ export function localCodex(
         await guard(home)
       } catch (e) {
         if (e instanceof Problem) throw e
-        throw new Problem(
-          create ? 503 : 409,
-          create ? '无法创建独立的 Codex 登录目录' : '管理登录已丢失，请重新授权',
-        )
+        throw create
+          ? new CodexError(503, '无法创建独立的 Codex 登录目录', 'codex_dir_create')
+          : new Problem(409, '管理登录已丢失，请重新授权')
       }
       const bridge = proxy ? await startSocksBridge(proxyConfig, proxy) : undefined
       let client: CodexProcess

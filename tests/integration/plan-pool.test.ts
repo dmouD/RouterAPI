@@ -439,25 +439,36 @@ it('同步失败保留旧值并退避，并发请求合并。断开时迟到的�
   app.codex.failure = true
   const stale = await owner.call(manage + 'refresh', { id })
   expect(stale.error).toContain('自动重试')
+  expect(stale.error).toContain('unexpected_error')
+  expect(stale.error).not.toContain('private-codex-error')
   expect(stale.snapshot).toEqual(first.snapshot)
   expect(stale.checkedAt).toBe(first.checkedAt)
   expect(stale.nextAt).toBeGreaterThan(Date.now())
+  app.codex.failure = 'codex_rpc:account/rateLimits/read:-32603:http_429'
+  const rpcStale = await owner.call(manage + 'refresh', { id })
+  expect(rpcStale.error).toBe(
+    '未能读取 Codex 额度，将自动重试（codex_rpc:account/rateLimits/read:-32603:http_429）',
+  )
+  app.codex.blockedHost = 'blocked.example.com'
+  const blockedStale = await owner.call(manage + 'refresh', { id })
+  expect(blockedStale.error).toContain('白名单之外的目标地址（blocked.example.com）')
+  app.codex.blockedHost = ''
   app.codex.failure = false
   app.codex.used = 53
   const wait = gate()
   app.codex.wait = wait.promise
   forceDue()
   const tick = app.tick()
-  await vi.waitFor(() => expect(app.codex.reads).toBe(3))
+  await vi.waitFor(() => expect(app.codex.reads).toBe(5))
   const concurrent = app.tick()
   wait.resolve()
   await Promise.all([tick, concurrent])
-  expect(app.codex.reads).toBe(3)
+  expect(app.codex.reads).toBe(5)
   expect((await current()).error).toBe('')
   const late = gate()
   app.codex.wait = late.promise
   const reading = owner.call(manage + 'refresh', { id }, 409)
-  await vi.waitFor(() => expect(app.codex.reads).toBe(4))
+  await vi.waitFor(() => expect(app.codex.reads).toBe(6))
   const disconnect = owner.call(manage + 'disconnect', { id, confirm: true })
   await vi.waitFor(async () => expect(await current()).toBeUndefined())
   late.resolve()

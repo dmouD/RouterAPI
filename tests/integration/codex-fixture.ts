@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { CodexProvider } from '../../server/chatgpt/codex.ts'
+import { CodexError, type CodexProvider } from '../../server/chatgpt/codex.ts'
 import type { Connection } from '../../server/transport.ts'
 
 export function codexFixture() {
@@ -22,7 +22,7 @@ export function codexFixture() {
     nullReads: 0,
     staleLoginCache: false,
     wait: undefined as Promise<void> | undefined,
-    failure: false,
+    failure: false as boolean | string,
     used: 27,
     finish: (ok = true) => reply?.(ok),
   }
@@ -69,7 +69,12 @@ export function codexFixture() {
           if (method === 'account/rateLimits/read') {
             stats.reads++
             await stats.wait
-            if (stats.failure) throw new Error('private-codex-error')
+            if (stats.failure) {
+              if (typeof stats.failure === 'string') {
+                throw new CodexError(502, 'private-codex-error', stats.failure)
+              }
+              throw new Error('private-codex-error')
+            }
             const bucket = {
               limitId: 'codex',
               primary: {

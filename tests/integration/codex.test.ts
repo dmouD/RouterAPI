@@ -66,9 +66,13 @@ describe.skipIf(process.platform === 'win32')('Codex 本机 stdio 适配器', ()
     })
     await expect(client.call('account/rateLimits/read')).rejects.toMatchObject({
       status: 502,
+      diagnostic: 'codex_rpc:account/rateLimits/read:-1',
       message: expect.not.stringContaining('private-error'),
     })
-    await expect(client.call('account/logout')).rejects.toMatchObject({ status: 502 })
+    await expect(client.call('account/logout')).rejects.toMatchObject({
+      status: 502,
+      diagnostic: 'codex_exited:code_1:account/logout',
+    })
     await client.close()
     client = await provider.open(slot, false)
     const abort = new AbortController()
@@ -81,11 +85,20 @@ describe.skipIf(process.platform === 'win32')('Codex 本机 stdio 适配器', ()
   })
   it('缺少 CLI、错误输出和权限过宽时拒绝继续，无法选择其他目录', async () => {
     const provider = localCodex(dir)
-    await expect(provider.open(slot, true)).rejects.toMatchObject({ status: 503 })
+    await expect(provider.open(slot, true)).rejects.toMatchObject({
+      status: 503,
+      diagnostic: 'codex_spawn:ENOENT:initialize',
+    })
     cli("console.log('malformed private-output')")
-    await expect(provider.open(slot, false)).rejects.toMatchObject({ status: 502 })
+    await expect(provider.open(slot, false)).rejects.toMatchObject({
+      status: 502,
+      diagnostic: 'codex_bad_frame:initialize',
+    })
     chmodSync(join(dir, 'codex-sessions', slot), 0o755)
-    await expect(provider.open(slot, false)).rejects.toMatchObject({ status: 503 })
+    await expect(provider.open(slot, false)).rejects.toMatchObject({
+      status: 503,
+      diagnostic: 'codex_dir_mode',
+    })
     await expect(provider.clear('..')).rejects.toThrow()
     expect(existsSync(dir)).toBe(true)
   })
