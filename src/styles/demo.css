@@ -49,6 +49,7 @@
 }
 .railTabs button {
   position: relative;
+  z-index: 1;
   flex: none;
   min-height: 29px;
   color: var(--mut);
@@ -71,7 +72,7 @@
   font-weight: 600;
 }
 .railTabs button:hover:enabled {
-  background: var(--hover);
+  background: transparent;
   color: var(--fg);
 }
 .railTabs button:focus-visible {
@@ -88,7 +89,7 @@
   position: absolute;
   left: 0;
   pointer-events: none;
-  z-index: -1;
+  z-index: 0;
   transition:
     transform var(--slide),
     width var(--slide),
@@ -741,7 +742,7 @@ tbody tr:hover {
   height: 40px;
   top: 0;
   bottom: auto;
-  background: var(--hover);
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
   border-radius: 8px;
   box-shadow: none;
 }

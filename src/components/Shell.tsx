@@ -32,7 +32,7 @@ import { useWorkspace } from './Workspace'
 import { readLocal, saveLocal } from '../lib/browser'
 import { AppearancePanel } from './Appearance'
 import { Modal, Wordmark } from './ui'
-import { animateNavIcon } from '../lib/nav-icon-motion'
+import { animateNavIcon, animateSettingsGear } from '../lib/nav-icon-motion'
 import { Tour } from './Tour'
 
 type Destination = [path: string, title: string, icon: LucideIcon, keywords: string]
@@ -68,25 +68,34 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
   const {
     workspace: { user },
   } = useWorkspace()
+  const asideRef = useRef<HTMLElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const highlightRef = useRef<HTMLElement>(null)
   const animated = useRef(false)
 
   useLayoutEffect(() => {
+    const root = asideRef.current
     const nav = navRef.current
     const bar = highlightRef.current
-    if (!nav || !bar) return
+    if (!root || !nav || !bar) return
     const align = (animate: boolean) => {
-      const active = nav.querySelector<HTMLElement>('[aria-current="page"]')
+      const active = root.querySelector<HTMLElement>('.navlink[aria-current="page"]')
       if (!active) {
         bar.hidden = true
         return
       }
       bar.hidden = false
+      const target = active.getBoundingClientRect()
+      const origin = root.getBoundingClientRect()
+      const x = target.left - origin.left
+      const y = target.top - origin.top
+      const key = `${x},${y},${target.width},${target.height}`
+      if (bar.dataset.pos === key) return
+      bar.dataset.pos = key
       if (!animate) bar.style.transition = 'none'
-      bar.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`
-      bar.style.width = active.offsetWidth + 'px'
-      bar.style.height = active.offsetHeight + 'px'
+      bar.style.transform = `translate3d(${x}px, ${y}px, 0)`
+      bar.style.width = target.width + 'px'
+      bar.style.height = target.height + 'px'
       if (!animate) {
         bar.getBoundingClientRect()
         bar.style.transition = ''
@@ -94,15 +103,24 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
     }
     align(animated.current)
     animated.current = true
-    const ro = new ResizeObserver(() => align(false))
+    const realign = () => align(false)
+    const ro = new ResizeObserver(realign)
+    ro.observe(root)
     ro.observe(nav)
-    return () => ro.disconnect()
+    window.addEventListener('resize', realign)
+    nav.addEventListener('scroll', realign, { passive: true })
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', realign)
+      nav.removeEventListener('scroll', realign)
+    }
   }, [pathname, mini])
 
   const linkFor = (path: string) => destinations.find(([p]) => p === path)!
 
   return (
-    <aside className={'side' + (close ? ' in-drawer' : '')}>
+    <aside ref={asideRef} className={'side' + (close ? ' in-drawer' : '')}>
+      <i ref={highlightRef} className="nav-highlight highlight" aria-hidden="true" />
       <div className="brand-row logorow">
         <Link to="/" className="brand" onClick={close}>
           <Wordmark />
@@ -120,7 +138,6 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
         onPointerOver={animateNavIcon}
         onFocus={animateNavIcon}
       >
-        <i ref={highlightRef} className="nav-highlight highlight" aria-hidden="true" />
         {groups.map((group) => (
           <div key={group.label ?? 'root'} className="rail-group">
             {group.label && <small>{group.label}</small>}
@@ -151,7 +168,11 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
           aria-current={pathname === '/settings' ? 'page' : undefined}
           title={mini ? '个人设置' : undefined}
           aria-label={mini ? '个人设置' : undefined}
-          onClick={close}
+          onPointerEnter={(e) => animateSettingsGear(e.currentTarget, 'hover')}
+          onClick={(e) => {
+            animateSettingsGear(e.currentTarget, 'click')
+            close?.()
+          }}
         >
           <Settings size={18} />
           <span>个人设置</span>

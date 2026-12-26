@@ -12,6 +12,7 @@ import { ArrowRight, Check, Copy, RefreshCw, X, type LucideIcon } from 'lucide-r
 import { Link } from 'react-router'
 import { useWorkspace } from './Workspace'
 import markSvg from '../mark.svg?raw'
+import { animateBrandIcon } from '../lib/brand-motion'
 import routerSvg from '../router.svg?raw'
 import { colorizeLogo, colorizeRouter } from '../lib/art'
 
@@ -20,9 +21,28 @@ export { Select, type SelectOption } from './Select'
 export function Wordmark() {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')
   const html = useMemo(() => colorizeLogo(markSvg, 'logo' + id), [id])
+  const markRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const el = markRef.current
+    const host = el?.closest('a') ?? el
+    if (!el || !host) return
+    const onEnter = () => animateBrandIcon('hover', el)
+    const onClick = () => animateBrandIcon('click', el)
+    host.addEventListener('pointerenter', onEnter)
+    host.addEventListener('click', onClick)
+    return () => {
+      host.removeEventListener('pointerenter', onEnter)
+      host.removeEventListener('click', onClick)
+    }
+  }, [])
   return (
     <>
-      <span className="brand-mark" aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />
+      <span
+        ref={markRef}
+        className="brand-mark"
+        aria-hidden="true"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
       <b>RouterAPI</b>
     </>
   )

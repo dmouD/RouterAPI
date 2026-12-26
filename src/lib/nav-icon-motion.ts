@@ -68,9 +68,34 @@ export function animateNavIcon(event: {
     }
     if (!frames) return
     part.animate(frames, {
-      duration: kind === 'draw' ? 400 : 310,
-      delay: Math.min(index * 28, 105),
-      easing: 'cubic-bezier(.25,.7,.25,1)',
+      duration: kind === 'draw' ? 620 : 520,
+      delay: Math.min(index * 40, 140),
+      easing: 'cubic-bezier(.22,.7,.25,1)',
     })
+  })
+}
+
+export function animateSettingsGear(link: HTMLElement, mode: 'hover' | 'click') {
+  if (document.documentElement.dataset.still === 'yes') return
+  const svg = link.querySelector('svg')
+  if (!svg) return
+  svg.getAnimations().forEach((a) => a.cancel())
+  svg.style.transformBox = 'fill-box'
+  svg.style.transformOrigin = 'center'
+  const frames =
+    mode === 'hover'
+      ? [
+          { transform: 'rotate(0deg)' },
+          { transform: 'rotate(55deg)' },
+          { transform: 'rotate(0deg)' },
+        ]
+      : [
+          { transform: 'rotate(0deg)' },
+          { transform: 'rotate(375deg)' },
+          { transform: 'rotate(360deg)' },
+        ]
+  svg.animate(frames, {
+    duration: mode === 'hover' ? 480 : 560,
+    easing: 'cubic-bezier(.22,.7,.25,1)',
   })
 }
