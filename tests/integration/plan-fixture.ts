@@ -186,6 +186,26 @@ export function planFixture() {
     if (url === api + '/responses') {
       const payload = JSON.parse(String(init.body))
       stats.inputs.push(payload)
+      const unsupportedItem = Array.isArray(payload.input)
+        ? payload.input.find(
+            (item: { type?: string }) =>
+              item?.type === 'agent_message' ||
+              item?.type === 'local_shell_call' ||
+              item?.type === 'configuration_update',
+          )
+        : undefined
+      if (unsupportedItem) {
+        return Response.json(
+          {
+            error: {
+              code: 'subscription_sharing_unsupported_capability',
+              param: 'input',
+              message: 'private-upstream-capability-detail',
+            },
+          },
+          { status: 400, headers: { 'x-request-id': 'req-cap' } },
+        )
+      }
       const last = payload.input.at(-1).content
       const error = {
         code: 'subscription_sharing_usage_limit_exceeded',

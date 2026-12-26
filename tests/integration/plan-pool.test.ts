@@ -152,6 +152,52 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
     prompt_cache_retention: '24h',
     tools: [{ type: 'tool_search' }, { type: 'apply_patch' }],
   })
+  const subagentReply = await api(
+    key.value,
+    [
+      {
+        type: 'agent_message',
+        author: '/root/photo_sheet',
+        recipient: '/root',
+        content: [{ type: 'input_text', text: '子代理任务已完成' }],
+        internal_chat_message_metadata_passthrough: { debug: 'internal' },
+      },
+      { type: 'configuration_update', reasoning: { effort: 'xhigh' } },
+      { type: 'compaction_trigger' },
+    ],
+    {},
+    { reasoning: { effort: 'low' } },
+  )
+  expect(subagentReply.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    reasoning: { effort: 'xhigh' },
+    input: [
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '[agent_message from /root/photo_sheet to /root]\n子代理任务已完成',
+          },
+        ],
+      },
+    ],
+  })
+  const encryptedAgentReply = await api(key.value, [
+    {
+      type: 'agent_message',
+      author: '/root/worker',
+      recipient: '/root',
+      content: [{ type: 'encrypted_content', encrypted_content: 'secret-cipher-payload' }],
+    },
+  ])
+  expect(encryptedAgentReply.status).toBe(400)
+  const encryptedErr = await encryptedAgentReply.json()
+  expect(encryptedErr.error.code).toBe('subscription_sharing_unsupported_capability')
+  expect(encryptedErr.error.message).toContain('agent_message:encrypted_content')
+  expect(encryptedErr.error.message).not.toContain('secret-cipher-payload')
+  expect(encryptedErr.error.message).not.toContain('private-upstream-capability-detail')
   const tools = [
     {
       type: 'function' as const,
