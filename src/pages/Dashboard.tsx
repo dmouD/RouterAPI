@@ -1,26 +1,19 @@
+import { useState } from 'react'
 import { Link } from 'react-router'
 import {
   ArrowRight,
-  ArrowUpRight,
   Check,
-  ChevronRight,
+  ChevronDown,
   CirclePlay,
-  Globe2,
-  KeyRound,
-  Layers3,
   Network,
-  ContactRound,
   Users,
-  UserPlus,
-  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
 import { planOutlet, poolModels, type PlanProfile } from '../lib/chatgpt'
 import { availableAccounts, readySteps, selectOutlet, type Line } from '../lib/workspace'
 import { useWorkspace } from '../components/Workspace'
-import { LoadingBlock, LoadError, Refresh, TextLink } from '../components/ui'
-import router from '../router.svg'
+import { Choices, LoadingBlock, LoadError, Refresh, TextLink, RouterArt } from '../components/ui'
 import '../styles/dashboard.css'
 
 const apiSteps = [
@@ -37,7 +30,15 @@ const planSteps = [
   ['创建套餐密钥', '用于本机调用', '/keys?scope=chatgpt'],
 ] as const
 
+const scopeItems = ['API Key', '套餐 API'] as const
+type GuideScope = (typeof scopeItems)[number]
+
 const compact = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 })
+const hourFormat = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
 
 function formatCount(n: number) {
   return n >= 10000000 ? compact.format(n) : n.toLocaleString('zh-CN')
@@ -53,6 +54,12 @@ function planStatus(p: PlanProfile, lines: Line[], paused: boolean) {
   return paused ? '号池暂停' : '可用'
 }
 
+function statusTone(status: string) {
+  if (status === '可用') return ''
+  if (status === '已退出' || status === '已暂停') return ' off'
+  return ' warn'
+}
+
 function SummaryEmpty({
   icon: Icon,
   title,
@@ -64,9 +71,7 @@ function SummaryEmpty({
 }) {
   return (
     <div className="dash-empty">
-      <span>
-        <Icon />
-      </span>
+      <Icon size={22} aria-hidden="true" />
       <div>
         <h3>{title}</h3>
         <p>{detail}</p>
@@ -108,8 +113,12 @@ export function Dashboard() {
       }
     }),
   ]
-  const steps = plan ? planSteps : apiSteps
-  const completed = plan
+  const [scopeChoice, setScopeChoice] = useState<GuideScope | null>(null)
+  const [fold, setFold] = useState(false)
+  const scope: GuideScope = scopeChoice ?? (plan ? '套餐 API' : 'API Key')
+  const planScope = scope === '套餐 API'
+  const steps = planScope ? planSteps : apiSteps
+  const completed = planScope
     ? [
         profiles.some((p) => p.status === 'ready'),
         profiles.some((p) => p.status === 'ready' && p.checks?.some((c) => c.status === 200)),
@@ -118,151 +127,142 @@ export function Dashboard() {
       ]
     : readySteps(w)
   const first = completed.indexOf(false)
-  const guide = plan ? '/guide?scope=chatgpt' : '/guide'
-  const next = steps[first]
-  const fresh = !w.lines.length && !total && !w.keys.length
+  const guide = planScope ? '/guide?scope=chatgpt' : '/guide'
   const healthy = w.lines.filter((l) => l.healthy).length
+  const reauth =
+    w.accounts.some((a) => a.status === '掉授权') || profiles.some((p) => p.status === 'signed_out')
   const stats = [
     [
       '可调度账号',
       loading ? null : available,
       loading ? '正在读取号池…' : '共 ' + total + ' 个账号',
-      Users,
       '/accounts',
     ],
     [
       '今日请求',
       w.totals.todayRequests,
       '累计 ' + formatCount(w.totals.requests) + ' 次',
-      Zap,
       '/usage',
     ],
     [
       '今日 Token',
       w.totals.todayTokens,
       '累计 ' + formatCount(w.totals.tokens) + ' Token',
-      Layers3,
       '/usage',
     ],
     [
       '已启用密钥',
       w.keys.filter((k) => k.active).length,
       '共 ' + w.keys.length + ' 把密钥',
-      KeyRound,
       '/keys',
     ],
   ] as const
+
+  const hourMs = 3_600_000
+  const nowHour = new Date().setMinutes(0, 0, 0)
+  const startHour = nowHour - 11 * hourMs
+  const trend = Array.from({ length: 12 }, (_, i) => ({
+    start: startHour + i * hourMs,
+    count: 0,
+    tokens: 0,
+  }))
+  for (const h of w.history) {
+    const idx = Math.floor((h.time - startHour) / hourMs)
+    if (idx >= 0 && idx < trend.length) {
+      trend[idx].count += 1
+      trend[idx].tokens += h.input + h.output
+    }
+  }
+  const trendMax = Math.max(1, ...trend.map((t) => t.tokens))
+  const trendCount = trend.reduce((sum, t) => sum + t.count, 0)
+
   return (
-    <div className="dashboard page-sections">
+    <div className="dashboard">
       {issue && (
         <LoadError issue={'未能读取个人连接，当前只统计 API Key 账号。' + issue} retry={retry} />
       )}
-      <section className="panel dash-intro">
-        <div className="hero">
-          <div className="dash-copy">
-            <div className="dash-live">
-              <i />
-              工作空间在线
-            </div>
-            <h1>
-              {fresh && !loadingSteps ? (
-                <>
-                  欢迎使用 <span>RouterAPI</span>
-                </>
-              ) : (
-                <>
-                  <span>RouterAPI</span> 工作台
-                </>
-              )}
-            </h1>
-            <p>
-              {loadingSteps
-                ? '正在读取账号和线路状态…'
-                : fresh
-                  ? '配置第一条 ISP 线路，连接模型账号并创建 API 密钥。'
-                  : next
-                    ? '下一步，' + next[1] + '。完成配置后即可接入客户端。'
-                    : plan
-                      ? '套餐号池已就绪，可在本机通过 Responses API 调用模型。'
-                      : '工作空间已就绪，在接入指南中复制配置即可调用模型。'}
-            </p>
-            <div className="row wrap dash-actions">
-              {loadingSteps ? (
-                <button className="btn primary" disabled>
-                  正在读取…
-                </button>
-              ) : (
-                <Link className="btn primary" to={next?.[2] ?? guide}>
-                  {!plan && first === 0
-                    ? w.lines.length
-                      ? '重新检测 ISP'
-                      : '先配置 ISP'
-                    : (next?.[0] ?? '查看接入指南')}
-                  <ArrowRight />
-                </Link>
-              )}
-              <Link className="btn" to="/tutorial">
-                <CirclePlay />
-                观看教程
-              </Link>
-            </div>
+      <section className="hero">
+        <div>
+          <h1>RouterAPI 工作台</h1>
+          <p>
+            {loadingSteps
+              ? '正在读取账号和线路状态…'
+              : `${healthy} 条线路可用，${available} 个账号可调度。${reauth ? '有账号需要重新授权。' : ''}`}
+          </p>
+          <div className="row wrap dash-actions">
+            <Link className="btn primary" to={guide}>
+              查看接入指南
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+            <Link className="btn bare" to="/tutorial">
+              <CirclePlay size={18} aria-hidden="true" />
+              观看教程
+            </Link>
           </div>
-          <img className="orbits" src={router} alt="" width="500" height="260" />
         </div>
-        <div className="ready" data-tour="ready">
-          {loadingSteps ? (
-            <LoadingBlock label="正在加载接入指引…" layout="summary" />
-          ) : (
-            <>
-              <div className="row between wrap">
-                <h2 className="row">
-                  {plan ? '套餐号池接入指引' : '工作空间就绪指引'}
-                  <span>{completed.filter(Boolean).length} / 4</span>
-                </h2>
-                <TextLink to={guide}>接入文档</TextLink>
-              </div>
-              <div className="grid-4">
-                {steps.map(([name, description, path], i) => (
-                  <Link
-                    className={'step' + (completed[i] ? ' done' : i === first ? ' next' : '')}
-                    aria-current={i === first ? 'step' : undefined}
-                    to={!plan && i === 1 && !w.lines.length ? '/proxy' : path}
-                    key={name}
-                  >
-                    <span>{completed[i] ? <Check aria-label="已完成" /> : i + 1}</span>
-                    <div>
-                      <b>{name}</b>
-                      <small>{description}</small>
-                    </div>
-                    {i !== steps.length - 1 && <ChevronRight aria-hidden="true" />}
-                  </Link>
-                ))}
-              </div>
-            </>
-          )}
+        <div className="art">
+          <RouterArt />
         </div>
       </section>
-      <section aria-labelledby="dash-overview">
-        <div className="dash-heading row between wrap">
-          <h2 id="dash-overview">运行概览</h2>
-          <div className="row refresh-small">
-            <Link className="btn small" to="/invite">
-              <UserPlus />
-              邀请注册
-            </Link>
-            <Refresh>刷新状态</Refresh>
+
+      <section className="progress ready" data-tour="ready" aria-label="接入就绪指引">
+        <div className="between wrap progress-head">
+          <h2>
+            {planScope ? '套餐号池接入指引' : '工作空间就绪指引'}{' '}
+            <small>{completed.filter(Boolean).length} / 4</small>
+          </h2>
+          <div className="row progress-tools">
+            <Choices
+              items={scopeItems}
+              value={scope}
+              change={(v) => setScopeChoice(v)}
+              label="就绪指引类型"
+            />
+            <button
+              type="button"
+              className={'icon-button progress-fold' + (fold ? ' folded' : '')}
+              aria-label={fold ? '展开步骤' : '收起步骤'}
+              aria-expanded={!fold}
+              onClick={() => setFold((f) => !f)}
+            >
+              <ChevronDown aria-hidden="true" />
+            </button>
           </div>
         </div>
-        <div className="stats">
-          {stats.map(([label, value, caption, Icon, to]) => (
-            <Link to={to} className="panel" key={label}>
-              <div className="row">
-                <span>
-                  <Icon />
-                </span>
-                {label}
-                <ArrowUpRight />
-              </div>
+        {loadingSteps ? (
+          <LoadingBlock label="正在加载接入指引…" layout="summary" />
+        ) : (
+          !fold && (
+            <div className="flowsteps">
+              {steps.map(([name, description, path], i) => (
+                <Link
+                  className={completed[i] ? 'complete' : ''}
+                  aria-current={i === first ? 'step' : undefined}
+                  to={!planScope && i === 1 && !w.lines.length ? '/proxy' : path}
+                  key={name}
+                  title={description}
+                >
+                  <i>{completed[i] ? <Check size={14} aria-label="已完成" /> : i + 1}</i>
+                  <span>{name}</span>
+                </Link>
+              ))}
+            </div>
+          )
+        )}
+      </section>
+
+      <section aria-labelledby="dash-overview">
+        <div className="sub">
+          <h2 id="dash-overview">运行概览</h2>
+          <div className="row overview-actions">
+            <TextLink to="/invite">邀请注册</TextLink>
+            <Refresh />
+          </div>
+        </div>
+        <div className="metrics stats">
+          {stats.map(([label, value, caption, to]) => (
+            <Link to={to} className="usage-stat" key={label}>
+              <span>{label}</span>
               <strong key={value} title={value?.toLocaleString('zh-CN')}>
                 {value === null ? '—' : formatCount(value)}
               </strong>
@@ -271,91 +271,130 @@ export function Dashboard() {
           ))}
         </div>
       </section>
-      <div className="dash-details">
-        <section className="panel">
-          <div className="panel-head">
-            <h2>
-              <ContactRound />
-              账号池状态
-            </h2>
+
+      <div className="halves">
+        <section>
+          <div className="sub">
+            <h2>账号池状态</h2>
             <TextLink to="/accounts">管理账号</TextLink>
           </div>
           {loading ? (
-            <LoadingBlock label="正在加载账号池状态…" />
+            <div className="list">
+              <LoadingBlock label="正在加载账号池状态…" />
+            </div>
           ) : total ? (
-            <ul className="dash-list">
-              {accounts.map((a) => (
-                <li key={a.id}>
+            <div className="list">
+              {accounts.slice(0, 4).map((a) => (
+                <Link className="record brief" to="/accounts" key={a.id}>
                   <b>{a.name}</b>
-                  <small>{a.outlet}</small>
-                  <span className={'dash-state' + (a.status === '可用' ? ' online' : '')}>
+                  <span>{a.outlet}</span>
+                  <span className={'status' + statusTone(a.status)}>
+                    <i />
                     {a.status}
                   </span>
-                </li>
+                </Link>
               ))}
-            </ul>
-          ) : issue ? (
-            <SummaryEmpty
-              icon={Users}
-              title="个人连接状态未知"
-              detail="当前没有已保存的 API Key 账号。"
-            />
+            </div>
           ) : (
-            <SummaryEmpty
-              icon={Users}
-              title="暂未接入账号"
-              detail={
-                personal?.local
-                  ? '可添加上游 API Key 或连接个人 ChatGPT 套餐。'
-                  : '添加上游 API Key 后，可在这里查看账号状态。'
-              }
-            />
+            <div className="list">
+              {issue ? (
+                <SummaryEmpty
+                  icon={Users}
+                  title="个人连接状态未知"
+                  detail="当前没有已保存的 API Key 账号。"
+                />
+              ) : (
+                <SummaryEmpty
+                  icon={Users}
+                  title="暂未接入账号"
+                  detail={
+                    personal?.local
+                      ? '可添加上游 API Key 或连接个人 ChatGPT 套餐。'
+                      : '添加上游 API Key 后，可在这里查看账号状态。'
+                  }
+                />
+              )}
+            </div>
           )}
-          <div className="panel-foot">
-            <span>API 账号名额</span>
+          <p className="dash-meta">
+            API 账号名额{' '}
             <b>
               {w.accounts.length} / {w.user.limit}
             </b>
-          </div>
+          </p>
         </section>
-        <section className="panel">
-          <div className="panel-head">
-            <h2>
-              <Globe2 />
-              ISP 出口
-            </h2>
+
+        <section>
+          <div className="sub">
+            <h2>ISP 出口</h2>
             <TextLink to="/proxy">管理线路</TextLink>
           </div>
           {w.lines.length ? (
-            <ul className="dash-list">
-              {w.lines.slice(0, 5).map((l, i) => (
-                <li key={l.id}>
+            <div className="list">
+              {w.lines.slice(0, 4).map((l, i) => (
+                <Link className="record brief" to="/proxy" key={l.id}>
                   <b>
                     {l.name}
                     {i === 0 && <em>默认</em>}
                   </b>
-                  <small>{l.exitIp}</small>
-                  <span className={'dash-state' + (l.healthy ? ' online' : '')}>
+                  <span>{l.exitIp}</span>
+                  <span className={'status' + (l.healthy ? '' : ' warn')}>
+                    <i />
                     {l.healthy ? l.latency + ' ms' : '不可用'}
                   </span>
-                </li>
+                </Link>
               ))}
-            </ul>
+            </div>
           ) : (
-            <SummaryEmpty
-              icon={Network}
-              title="暂未配置 ISP"
-              detail="保存线路后可查看出口 IP 和检测延迟。"
-            />
+            <div className="list">
+              <SummaryEmpty
+                icon={Network}
+                title="暂未配置 ISP"
+                detail="保存线路后可查看出口 IP 和检测延迟。"
+              />
+            </div>
           )}
-          <div className="panel-foot">
-            <span>可用线路</span>
+          <p className="dash-meta">
+            可用线路{' '}
             <b>
               {healthy} / {w.lines.length}
             </b>
-          </div>
+          </p>
         </section>
       </div>
+
+      <section aria-labelledby="dash-trend">
+        <div className="sub">
+          <h2 id="dash-trend">请求趋势</h2>
+          <TextLink to="/usage">查看使用记录</TextLink>
+        </div>
+        <div className="panel dash-trend">
+          <div
+            className="trend-bars"
+            role="img"
+            aria-label={`最近 12 小时请求趋势，共 ${trendCount} 次请求`}
+          >
+            {trend.map((t) => (
+              <div
+                className="trend-col"
+                key={t.start}
+                title={`${hourFormat.format(t.start)} · ${t.count} 次请求 · ${t.tokens.toLocaleString('zh-CN')} Token`}
+              >
+                <div className="trend-track" aria-hidden="true">
+                  <div
+                    className="trend-bar"
+                    style={{
+                      height: (t.tokens > 0 ? Math.max(4, (t.tokens / trendMax) * 100) : 0) + '%',
+                    }}
+                  />
+                </div>
+                <small>{hourFormat.format(t.start)}</small>
+              </div>
+            ))}
+          </div>
+          {!trendCount && <p className="trend-empty">最近 12 小时暂无请求记录</p>}
+        </div>
+      </section>
     </div>
   )
 }

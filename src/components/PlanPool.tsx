@@ -26,22 +26,30 @@ export function PoolSummary({
   const keys = workspace.keys.filter((k) => k.scope === 'chatgpt' && k.active)
   const models = poolModels(profiles, workspace.lines, activePolicy)
   if (!members.length && !keys.length) return null
+  const statusText = poolStopped
+    ? '分配已暂停'
+    : !models.length
+      ? paused
+        ? '可用账号均已暂停'
+        : '未就绪'
+      : keys.length
+        ? '可调用'
+        : '待创建密钥'
+  const statusTone =
+    poolStopped || (!models.length && !!paused)
+      ? ' warn'
+      : models.length && keys.length
+        ? ''
+        : ' off'
   return (
-    <section className="panel plan-pool-strip">
-      <div>
-        <div className="row wrap">
-          <Layers className="accent" />
+    <section className="plan-pool-strip">
+      <div className="plan-pool-info">
+        <div className="row wrap plan-pool-title">
+          <Layers size={16} aria-hidden="true" />
           <strong>{remote ? 'ChatGPT 套餐号池（远程已启用）' : '本机套餐号池'}</strong>
-          <span className={'badge' + (models.length && keys.length ? ' green' : '')}>
-            {poolStopped
-              ? '分配已暂停'
-              : !models.length
-                ? paused
-                  ? '可用账号均已暂停'
-                  : '未就绪'
-                : keys.length
-                  ? '可调用'
-                  : '待创建密钥'}
+          <span className={'status' + statusTone}>
+            <i />
+            {statusText}
           </span>
         </div>
         <small>
@@ -49,18 +57,18 @@ export function PoolSummary({
           异常策略：{planPoolPolicyMeta[activePolicy].label}（<Link to="/settings">调整</Link>）
         </small>
       </div>
-      <div className="row wrap">
+      <div className="row wrap plan-pool-actions">
         {!keys.length && (
           <Link className="btn small" to="/keys?scope=chatgpt">
             <KeyRound /> 创建套餐密钥
           </Link>
         )}
-        <Link className="text-link" to="/guide?scope=chatgpt">
+        <Link className="btn small" to="/guide?scope=chatgpt">
           接入指南 <ArrowRight />
         </Link>
       </div>
       {paused && (
-        <div className="warning" role="status">
+        <div className="warning plan-pool-warning" role="status">
           {poolStopped ? (
             <>
               {paused.label}{' '}

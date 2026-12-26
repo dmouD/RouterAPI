@@ -1,0 +1,531 @@
+/* 我的 ISP — B2 demo 版式（加载于 resources.css 之后） */
+.proxy-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  min-width: 0;
+  align-content: start;
+}
+.proxy-page > * {
+  min-width: 0;
+}
+.proxy-page .sub {
+  margin-bottom: 12px;
+}
+.proxy-page .sub h2 {
+  font-size: 15px;
+  font-weight: 620;
+}
+
+/* 线路行：桌面 5 列 */
+.proxy-page .record.line {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.15fr) minmax(0, 1fr) 80px 16px;
+  padding: 12px 21px;
+  min-height: var(--row);
+  gap: 14px;
+  font-size: 13.5px;
+  color: var(--fg);
+  background: transparent;
+  border-radius: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.16s;
+}
+.proxy-page .record.line:hover {
+  background: var(--hover);
+}
+.proxy-page .record.line:focus-visible {
+  outline-offset: -3px;
+}
+.proxy-line .identity > svg {
+  width: 20px;
+  height: 20px;
+  color: var(--action);
+  flex: none;
+}
+.proxy-line .identity-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.proxy-line .identity b {
+  font-weight: 540;
+  font-size: 13.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.proxy-line .identity small {
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.proxy-line .ip,
+.proxy-line .latency {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proxy-line .ip code {
+  font-size: 12.5px;
+  color: var(--fg);
+  background: none;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  max-width: 100%;
+}
+.proxy-line .latency {
+  font-size: 13px;
+  color: var(--fg);
+}
+.proxy-line .ip small,
+.proxy-line .latency small {
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.proxy-chevron {
+  color: var(--mut);
+  justify-self: end;
+  width: 16px;
+  height: 16px;
+}
+
+/* 线路配置参考 */
+.proxy-ref {
+  min-width: 0;
+}
+.proxy-ref .record.pref {
+  padding: 12px 21px;
+}
+.proxy-ref .pref b {
+  font-size: 13.5px;
+  font-weight: 540;
+}
+.proxy-ref .pref small {
+  margin-top: 3px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.proxy-ref .pref .btn.bare.link {
+  color: var(--action);
+  padding-inline: 6px;
+  font-size: 13px;
+  gap: 4px;
+}
+.proxy-facts {
+  margin: 14px 2px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.proxy-facts > div {
+  min-width: 0;
+}
+.proxy-facts dt {
+  font-size: 12px;
+  color: var(--mut);
+}
+.proxy-facts dd {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.proxy-trust-note {
+  margin-top: 14px;
+  font-size: 12.5px;
+}
+.proxy-trust-note strong {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.proxy-trust-note p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.proxy-bottom {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.proxy-trust {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.proxy-trust svg {
+  flex: none;
+}
+
+/* 添加线路抽屉表单 */
+.proxy-form-drawer .modal-inner {
+  gap: 14px;
+}
+.proxy-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.proxy-form .proxy-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.proxy-form .proxy-mode-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mut);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  box-shadow: none;
+}
+.proxy-form .proxy-mode-tab:hover {
+  color: var(--fg);
+  background: transparent;
+}
+.proxy-form .proxy-mode-tab[aria-selected='true'] {
+  background: var(--card);
+  color: var(--fg);
+  border: 0;
+  font-weight: 600;
+  box-shadow: 0 1px 4px #0002;
+}
+.proxy-form .proxy-mode-tab span {
+  overflow-wrap: anywhere;
+}
+.proxy-form .proxy-mode-tab small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--mut);
+  overflow-wrap: anywhere;
+}
+.proxy-form .proxy-mode-tab[aria-selected='true'] small {
+  color: var(--mut);
+}
+.proxy-mode-meta {
+  margin-top: -6px;
+}
+.proxy-mode-meta small {
+  font-size: 12px;
+  color: var(--mut);
+}
+.proxy-form .proxy-mode-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.proxy-form .formgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px 14px;
+  min-width: 0;
+}
+.proxy-form .line-address {
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+}
+.proxy-form .field {
+  font-size: 13px;
+  gap: 7px;
+}
+.proxy-form .field > label {
+  color: var(--mut);
+  font-size: 13px;
+  font-weight: 500;
+}
+.proxy-form .field input,
+.proxy-form .field select {
+  max-width: 100%;
+  min-width: 0;
+}
+.proxy-form .field .pick {
+  width: 100%;
+  min-height: 37px;
+}
+.proxy-form .stack-sm {
+  gap: 14px;
+}
+.proxy-form .name-presets {
+  gap: 6px;
+}
+.proxy-form .name-presets .chip {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 400;
+  background: var(--soft);
+  border-color: transparent;
+  border-radius: 6px;
+  color: var(--mut);
+}
+.proxy-form .name-presets .chip:hover {
+  color: var(--fg);
+}
+.proxy-form .quick-parse {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 13px 14px;
+  border-radius: 10px;
+  gap: 8px;
+}
+.proxy-form .quick-parse label {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 550;
+  gap: 6px;
+}
+.proxy-form .quick-parse label svg {
+  width: 15px;
+  height: 15px;
+  color: var(--action);
+}
+.proxy-form .quick-parse .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.proxy-form .quick-parse input {
+  flex: 1 1 180px;
+  width: auto;
+  min-width: 0;
+}
+.proxy-form .quick-parse .btn {
+  flex: none;
+  color: var(--fg);
+  border-color: var(--line);
+}
+.proxy-form .quick-parse small {
+  color: var(--mut);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.proxy-form .warning {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.proxy-form .warning code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.proxy-form input[type='checkbox'] {
+  margin-top: 2px;
+  flex: none;
+}
+.proxy-form .line-form-foot {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  min-width: 0;
+}
+.line-form-foot > small {
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.6;
+}
+.proxy-check-result {
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.proxy-form-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.proxy-form-actions .btn svg {
+  flex: none;
+}
+
+@media (max-width: 1050px) {
+  .proxy-page .record.line {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.15fr) 80px 16px;
+    gap: 12px;
+    padding-inline: 16px;
+  }
+  .proxy-page .proxy-line .latency {
+    display: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .proxy-page .record.line {
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) auto 14px;
+    gap: 8px;
+    padding: 12px 12px;
+    font-size: 13px;
+  }
+  .proxy-page .proxy-line .identity > svg {
+    display: none;
+  }
+  .proxy-page .proxy-line .identity b {
+    font-size: 13px;
+  }
+  .proxy-page .proxy-line .identity small,
+  .proxy-page .proxy-line .ip small {
+    font-size: 11px;
+  }
+  .proxy-ref .record.pref {
+    padding: 12px 14px;
+  }
+  .proxy-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .proxy-form .formgrid,
+  .proxy-form .line-address {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .proxy-form .proxy-mode-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .proxy-form .proxy-mode-tab {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    justify-content: center;
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+  .proxy-form .proxy-mode-tab small {
+    display: none;
+  }
+  .proxy-form .quick-parse .btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 370px) {
+  .proxy-page .record.line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 12px;
+    gap: 6px;
+    padding: 11px 10px;
+  }
+  .proxy-chevron {
+    width: 12px;
+    height: 12px;
+  }
+  .proxy-line .status {
+    font-size: 12px;
+    gap: 5px;
+  }
+}
+
+/* 对齐新 demo：下划线模式标签、扁平分享链接行与两端对齐操作按钮 */
+.proxy-form .proxy-mode-tabs.railTabs.under {
+  display: flex;
+  flex-direction: row;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: inset 0 -1px var(--border);
+  gap: 20px;
+  overflow-x: auto;
+}
+.proxy-form .proxy-mode-tab {
+  display: inline-flex;
+  flex-direction: row;
+  min-height: 38px;
+  padding: 7px 2px 11px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--mut);
+}
+.proxy-form .proxy-mode-tab[aria-selected='true'],
+.proxy-form .proxy-mode-tab[aria-selected='true']:hover {
+  background: transparent;
+  color: var(--action);
+  font-weight: 600;
+  box-shadow: inset 0 -2px var(--action);
+}
+.proxy-mode-meta {
+  margin-top: -8px;
+}
+.proxy-mode-meta small {
+  font-size: 12.5px;
+}
+.proxy-form .field > label {
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--mut);
+}
+.proxy-form .name-presets {
+  gap: 12px;
+  margin-top: -6px;
+}
+.proxy-form .name-presets .btn.link {
+  min-height: 26px;
+  padding-inline: 2px;
+  font-size: 13px;
+}
+.proxy-form .quick-parse {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.proxy-form .quick-parse > label {
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--mut);
+}
+.proxy-form .quick-parse > .row {
+  flex-wrap: nowrap;
+}
+.proxy-form .quick-parse > .row input {
+  flex: 1;
+  min-width: 0;
+}
+.proxy-form .quick-parse > small {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.proxy-form .line-form-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.proxy-form .proxy-form-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}

@@ -1,122 +1,252 @@
-.tutorial {
-  overflow: hidden;
-  background: var(--soft);
+.workspace .movie {
+  display: grid;
+  grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr);
+  gap: 4.5%;
+  align-items: start;
+}
+.movie > div {
+  min-width: 0;
 }
 .player {
-  background: #080d16;
   position: relative;
+  border-radius: var(--rad);
+  overflow: hidden;
+  background: #171717;
 }
 .player video {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 16/9;
-  max-height: min(65vh, 540px);
-  object-fit: contain;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--rad);
+  background: #171717;
 }
 .player video::cue {
   font-size: 95%;
   background: #0f172acf;
-  color: white;
+  color: #fff;
 }
 .play-overlay {
   position: absolute;
-  inset: 0 0 60px;
+  inset: 0 0 40px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  flex-direction: column;
-  color: white;
-  background: linear-gradient(180deg, #0f172a26, #0f172a59 90%, transparent);
+  color: #fff;
+  background: rgba(23, 23, 23, 0.42);
+  border-radius: var(--rad);
 }
 .play-overlay span {
   display: grid;
   place-items: center;
-  width: 76px;
-  height: 76px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
-  background: var(--primary);
-  border: 2px solid #bbd0ff;
-  box-shadow: 0 8px 30px #2445d460;
+  background: var(--button);
+  color: var(--primary-foreground);
 }
 .play-overlay span svg {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
 }
 .play-overlay b {
   font-weight: 500;
+  font-size: 13px;
   padding: 6px 14px;
-  background: #0f172abc;
+  background: rgba(15, 23, 42, 0.78);
   border-radius: 24px;
 }
-.chapters {
-  padding: 12px 18px;
-  font-size: 12px;
-  color: var(--muted);
-  gap: 8px;
+.movie-error {
+  margin-top: 12px;
 }
-.chapters .chip {
-  font-size: 12px;
-  gap: 6px;
-  padding: 6px 11px;
+.movie-chapters {
+  min-width: 0;
 }
-.chapters code {
-  font-size: 11px;
+.movie-chapters .sub {
+  margin-bottom: 10px;
+}
+.movie-chapters .sub small {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--mut);
+}
+.movie .chapter {
+  display: flex;
+  align-items: center;
+  font-weight: 470;
+  gap: 12px;
+  font-size: 13px;
+  padding: 7px 9px;
+  justify-content: flex-start;
+  width: 100%;
+  margin-bottom: 5px;
+  min-height: 34px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--fg);
+}
+.movie .chapter svg {
+  flex: none;
+  color: var(--mut);
+}
+.movie .chapter code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--mut);
+}
+.movie .chapter:hover {
+  background: var(--hover);
+}
+.movie .chapter.current,
+.movie .chapter.current:hover {
+  background: var(--soft);
+  color: var(--action);
+}
+.movie .chapter.current svg,
+.movie .chapter.current code {
+  color: var(--action);
+}
+.movie-chapters > small {
+  display: block;
+  margin-top: 15px;
+  font-size: 12px;
+  color: var(--mut);
 }
 .quick-start {
-  margin-top: 18px;
+  min-width: 0;
 }
-.quick-start > p {
-  margin-top: -12px;
-  font-size: 13px;
-}
-.quick-start article {
-  padding: 16px;
-  background: var(--soft);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.quick-start article .chip {
-  font-size: 11px;
-  padding: 3px 8px;
-  min-height: 26px;
-}
-.quick-start article .chip svg {
-  width: 12px;
-}
-.quick-start b {
-  background: #0f172a;
-  color: #fff;
-  padding: 2px 7px;
-  border-radius: 6px;
+.quick-start .sub small {
   font-size: 12px;
+  color: var(--mut);
 }
-.quick-start svg,
-.quick-start a:hover {
-  color: var(--blue);
+.quick-start .diagram {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 20px 0;
+  border-radius: 14px;
+  overflow: hidden;
 }
-.quick-start a p {
-  margin-top: 6px;
-  font-size: 13px;
+.quick-start .node {
+  text-align: center;
+  position: relative;
+  color: var(--mut);
+  min-width: 0;
 }
-@media (max-width: 600px) {
-  .player video {
-    max-height: none;
+.quick-start .diagram .node > svg {
+  display: block;
+  width: 100px;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+  transition: transform 0.24s var(--ease);
+}
+.quick-start .node.current,
+.quick-start .node:hover {
+  color: var(--action);
+}
+.quick-start .node:hover > svg {
+  transform: translateY(-4px);
+}
+.quick-start .diagram .node::after {
+  content: '';
+  position: absolute;
+  top: 41px;
+  left: calc(50% + 47px);
+  width: calc(100% - 94px);
+  height: 2px;
+  background: var(--line);
+  transform-origin: left;
+}
+.quick-start .diagram .node:last-child::after {
+  display: none;
+}
+.quick-start .diagram .node.current::after {
+  background: var(--action);
+}
+.quick-start .node > div {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  margin-top: 4px;
+}
+.quick-start .node .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--fg);
+}
+.quick-start .node.current .link,
+.quick-start .node .link:hover {
+  color: var(--action);
+}
+.quick-start .node .link.bare {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mut);
+  min-height: 26px;
+  padding: 0 4px;
+}
+.quick-start .node .link.bare:hover {
+  background: var(--hover);
+  color: var(--action);
+}
+@media (max-width: 950px) {
+  .workspace .movie {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+}
+@media (max-width: 620px) {
+  .movie section > small {
+    margin-top: 7px;
   }
   .play-overlay {
-    bottom: 32px;
+    inset: 0 0 32px;
     gap: 8px;
   }
   .play-overlay span {
-    width: 48px;
-    height: 48px;
-  }
-  .play-overlay span svg {
-    width: 20px;
-    height: 20px;
+    width: 46px;
+    height: 46px;
   }
   .play-overlay b {
-    font-size: 12px;
+    font-size: 11.5px;
+    padding: 4px 10px;
+  }
+  .quick-start .diagram {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    padding: 18px;
+  }
+  .quick-start .node {
+    display: flex;
+    gap: 23px;
+    align-items: center;
+    text-align: left;
+  }
+  .quick-start .diagram .node > svg {
+    width: 76px;
+    flex: none;
+    margin: 0;
+  }
+  .quick-start .diagram .node::after {
+    top: 61px;
+    left: 37px;
+    width: 2px;
+    height: 20px;
+    transform-origin: top;
+    animation: none;
+  }
+  .quick-start .node > div {
+    justify-items: start;
+    min-width: 0;
+  }
+  .quick-start .node .link.bare {
+    padding-left: 0;
   }
 }

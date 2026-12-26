@@ -1,0 +1,336 @@
+.accounts-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  align-content: start;
+  min-width: 0;
+}
+.accounts-page > * {
+  min-width: 0;
+}
+.accounts-page .account-warning,
+.accounts-page .pool-info {
+  margin: 0;
+}
+.accounts-page .account-create {
+  gap: 8px;
+}
+.accounts-page .account-create .btn {
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* 套餐号池状态纯文字横条 */
+.accounts-page .plan-pool-strip {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.accounts-page .plan-pool-strip small {
+  margin-top: 0;
+}
+.accounts-page .plan-pool-strip small a {
+  color: var(--action);
+}
+.accounts-page .plan-pool-strip .warning {
+  margin-top: 10px;
+}
+
+/* 筛选区 */
+.accounts-page .filters {
+  gap: 14px;
+}
+.accounts-page .filters .searchbox {
+  flex: 1 1 180px;
+  max-width: 100%;
+}
+.accounts-page .filters .pick {
+  min-width: 150px;
+}
+.accounts-page .acct-count {
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.accounts-page .acct-status-tabs {
+  align-self: stretch;
+}
+.accounts-page .acct-status-tabs button {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.accounts-page .acct-status-tabs button[aria-pressed='true'] {
+  color: var(--action);
+  box-shadow: inset 0 -2px var(--action);
+}
+.accounts-page .acct-status-tabs button small {
+  font:
+    500 12px system-ui,
+    -apple-system,
+    sans-serif;
+  margin-top: 0;
+}
+
+/* 行列表 */
+.accounts-page .account-list {
+  min-width: 0;
+}
+.accounts-page .account-list > .content-loading,
+.accounts-page .account-list > .load-error {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.accounts-page .account-list .empty {
+  padding: 40px 20px;
+}
+.accounts-page .acct-status-tabs button {
+  padding-inline: 9px;
+}
+.accounts-page .labels.acct,
+.accounts-page .record.acct {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.15fr) minmax(0, 1fr) 90px 18px;
+  gap: 14px;
+  padding: 12px 21px;
+  border-bottom: 0;
+  border-radius: 0;
+}
+.accounts-page .labels.acct {
+  align-items: center;
+}
+.accounts-page .labels.acct + .record.acct {
+  border-top: 0;
+}
+.accounts-page .record.acct {
+  cursor: pointer;
+  font-size: 13.5px;
+  min-width: 0;
+}
+.accounts-page .record.acct .identity {
+  min-width: 0;
+  gap: 12px;
+}
+.accounts-page .record.acct .identity > svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--action);
+}
+.accounts-page .record.acct .identity > div {
+  min-width: 0;
+}
+.accounts-page .record.acct b {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.accounts-page .record.acct small {
+  font-size: 12px;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.accounts-page .out-active {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+.accounts-page .record.acct .out,
+.accounts-page .record.acct .model {
+  display: block;
+  min-width: 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.accounts-page .acct-warn-text {
+  color: var(--warn);
+}
+.accounts-page .acct-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.accounts-page .acct-state small {
+  margin-top: 0;
+  white-space: nowrap;
+}
+.accounts-page .acct-chevron {
+  color: var(--mut);
+  justify-self: end;
+}
+.accounts-page .identity .quota-summary {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--mut);
+}
+.accounts-page .identity .quota-summary strong,
+.accounts-page .identity .quota-summary b {
+  color: inherit;
+  font-weight: 500;
+}
+
+/* 行内次级操作：安静的纯文字小链接，不占表头列 */
+.accounts-page .record.acct > .acct-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  max-width: 100%;
+  padding-top: 2px;
+}
+.accounts-page .acct-action,
+.accounts-page .acct-icon-action {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  height: auto;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--mut);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.accounts-page .acct-action:hover:enabled,
+.accounts-page .acct-icon-action:hover:enabled {
+  background: none;
+  box-shadow: none;
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.accounts-page .acct-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.accounts-page .acct-icon-action:hover:enabled {
+  color: var(--red);
+}
+
+/* 详情抽屉与弹窗内的行 */
+.accounts-page .modal.drawer .list {
+  background: var(--bg);
+}
+.accounts-page .modal .record.pref {
+  cursor: default;
+  padding: 13px 15px;
+  min-height: 0;
+  font-size: 13.5px;
+  gap: 12px;
+}
+.accounts-page .modal .record.pref .btn.small {
+  flex: none;
+}
+.accounts-page .modal .model-catalog {
+  cursor: default;
+  padding: 12px 15px;
+}
+.accounts-page .modal .model-catalog .row {
+  max-height: 160px;
+  overflow: auto;
+}
+.accounts-page .modal .model-catalog code {
+  background: var(--soft);
+  color: var(--fg);
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.accounts-page .modal .pref .quota-summary strong,
+.accounts-page .modal .pref .quota-summary b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.accounts-page .acct-rate-section h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.accounts-page .acct-rate-section .rate-info {
+  border-radius: var(--rad);
+  padding: 10px 12px;
+}
+.accounts-page .modal .field .pick {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+}
+.accounts-page .acct-drawer-foot {
+  padding-top: 2px;
+}
+
+@media (max-width: 950px) {
+  .accounts-page .labels.acct,
+  .accounts-page .record.acct {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 80px 16px;
+  }
+  .accounts-page .labels.acct > .model,
+  .accounts-page .record.acct > .model {
+    display: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .accounts-page .filters .searchbox {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .accounts-page .filters .pick {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+  .accounts-page .labels.acct,
+  .accounts-page .record.acct {
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) 58px 14px;
+    gap: 10px;
+    padding: 11px 13px;
+    font-size: 13px;
+  }
+  .accounts-page .record.acct .identity {
+    gap: 9px;
+  }
+  .accounts-page .record .out,
+  .accounts-page .record .model,
+  .accounts-page .record.acct small {
+    font-size: 12px;
+  }
+  .accounts-page .acct-state small {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .accounts-page .modal .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
+@media (max-width: 620px) {
+  .accounts-page .acct-status-tabs {
+    gap: 4px;
+    width: 100%;
+  }
+  .accounts-page .acct-status-tabs button {
+    padding-inline: 6px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+}

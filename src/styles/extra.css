@@ -1,205 +1,171 @@
-.invitation {
-  padding: var(--gap);
-  border-color: var(--blue-edge);
-  background: linear-gradient(120deg, var(--panel), var(--blue-bg));
+.changelog-page {
+  min-width: 0;
 }
-.invite-content {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 24px;
-  gap: 24px;
+
+.changelog-page .page-title {
+  flex-wrap: wrap;
 }
-.invite-content > div:first-child {
-  align-items: start;
-  flex: 1;
+
+.changelog-page .title-actions .searchbox {
+  width: min(280px, 100%);
 }
-.invite-content code {
-  padding: 15px;
-  width: 100%;
-  display: block;
-  overflow-wrap: anywhere;
-  border-radius: 12px;
-  font-size: 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+
+.changelog-page .timeline {
+  margin-left: 8px;
+  padding-left: 27px;
+  border-left: 1px solid var(--line);
 }
-.invite-content svg#invite-code {
-  box-shadow: var(--shadow);
-  border-radius: 12px;
-  border: 1px solid var(--line);
-}
-.invite-stats h1 {
-  margin-top: 12px;
-}
-.user-summary {
-  padding: var(--gap);
-  gap: 18px;
-}
-.user-summary .symbol {
-  height: 56px;
-  width: 56px;
-  font-size: 21px;
-  border-radius: 16px;
-}
-.user-summary p {
-  font-size: 13px;
-  margin-top: 5px;
-}
-.user-summary .badge {
-  margin-left: auto;
-}
-.settings-card {
-  padding: var(--gap);
-}
-.settings-card.stack {
-  gap: 20px;
-}
-.settings-card .row p {
-  font-size: 13px;
-}
-.settings-card.stack-sm h2 {
-  margin-top: 8px;
-}
-.plan-policy-group {
-  border: 0;
-  padding: 0;
+
+.changelog-page .timeline .release {
   margin: 0;
-  display: grid;
-  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
 }
-.plan-policy-group legend {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  margin-bottom: 10px;
-}
-.plan-policy-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--soft);
-  cursor: pointer;
-}
-.plan-policy-option.active {
-  border-color: var(--green);
-  background: var(--tint);
-}
-.plan-policy-option input[type='radio'] {
-  flex: none;
-  margin-top: 3px;
-  accent-color: var(--accent);
-}
-.plan-policy-option strong {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--fg);
-}
-.plan-policy-option small {
-  display: block;
-  margin-top: 4px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--muted);
-}
-.release-search {
-  width: min(326px, 100%);
+
+.changelog-page .timeline details {
+  padding: 18px 0 0;
   position: relative;
 }
-.release-search svg {
+
+.changelog-page .timeline details::before {
+  content: '';
   position: absolute;
-  top: 14px;
-  left: 14px;
-  color: var(--muted);
+  left: -33px;
+  top: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--mut);
+  background: var(--bg);
+  width: 7px;
+  height: 7px;
 }
-.release-search input[type='search'] {
-  padding-left: 38px;
-  border-radius: 8px;
-  min-height: 44px;
+
+.changelog-page .timeline details[open]::before {
+  background: var(--action);
+  border-color: var(--action);
 }
-.changelog > .choices {
-  margin-bottom: var(--gap);
+
+.changelog-page .timeline summary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 4px;
 }
-.release {
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  background: var(--panel);
+
+.changelog-page .timeline summary::-webkit-details-marker {
+  display: none;
 }
-.release-main {
-  padding: var(--gap);
-}
-.release-main .between {
-  align-items: start;
-}
-.release-main .btn {
-  flex: none;
-}
-.release h2 {
-  font-size: 19px;
-  line-height: 1.4;
-}
-.release .badge {
-  margin-top: 10px;
-}
-.release-meta {
-  margin-block: 12px;
+
+.changelog-page .timeline summary > span {
+  font-family: var(--mono);
   font-size: 13px;
-  color: var(--muted);
+  color: var(--action);
 }
-.release-meta img {
+
+.changelog-page .timeline summary > b {
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.changelog-page .timeline summary > svg {
+  color: var(--mut);
+  transition: transform 0.2s var(--ease);
+}
+
+.changelog-page .timeline details[open] summary > svg {
+  transform: rotate(180deg);
+}
+
+.changelog-page .timeline details > p,
+.changelog-page .timeline details > ul {
+  margin: 14px 0 0 82px;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--mut);
+}
+
+.changelog-page .timeline details > ul {
+  padding-left: 18px;
+}
+
+.changelog-page .timeline details > ul li + li {
+  margin-top: 4px;
+}
+
+.changelog-page .release-tags {
+  margin: 12px 0 0 82px;
+  gap: 6px;
+}
+
+.changelog-page .timeline .reactions {
+  margin: 18px 0 0 82px;
+  gap: 4px;
+}
+
+.changelog-page .reactions button {
+  min-height: 28px;
+  padding: 2px 7px;
+  font-size: 14px;
   border-radius: 6px;
 }
-.release-main p,
-.release-main ul {
-  line-height: 1.8;
-  font-size: 14px;
-  color: var(--body);
+
+.changelog-page .reactions [aria-pressed='true'] {
+  background: var(--hover);
 }
-.release-main ul {
-  margin-top: 16px;
-}
-.release .panel-foot {
-  background: color-mix(in srgb, var(--soft) 50%, var(--panel));
-  padding: 10px var(--gap);
+
+.changelog-page .release-foot {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  color: var(--fg);
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-left: 82px;
+  padding-bottom: 20px;
 }
-.release .panel-foot .badge {
-  margin: 0;
+
+.changelog-page .release-foot .btn.bare {
+  min-height: 26px;
+  padding-inline: 4px;
+  font-size: 12.5px;
+  color: var(--mut);
 }
-.release .chip {
-  font-size: 14px;
-  padding: 4px 8px;
-  min-height: 30px;
+
+.changelog-page .release-foot small {
+  font-size: 12px;
+  color: var(--mut);
 }
+
 @media (max-width: 760px) {
-  .invite-content {
-    flex-direction: column;
+  .changelog-page .title-actions .searchbox {
+    width: 100%;
   }
-  .invitation,
-  .settings-card,
-  .user-summary,
-  .release-main {
-    padding: 18px;
+  .changelog-page .timeline {
+    padding-left: 18px;
   }
-  .release h2 {
-    font-size: 17px;
+  .changelog-page .timeline details::before {
+    left: -24px;
   }
-  .release-main .between {
-    flex-wrap: wrap;
+  .changelog-page .timeline summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
   }
-  .changelog > .choices button {
-    padding-inline: 10px;
+  .changelog-page .timeline summary > span {
+    grid-column: 1 / -1;
   }
-  .release-main p,
-  .release-main ul {
-    font-size: 14px;
+  .changelog-page .timeline details > p,
+  .changelog-page .timeline details > ul,
+  .changelog-page .release-tags,
+  .changelog-page .timeline .reactions,
+  .changelog-page .release-foot {
+    margin-left: 0;
   }
 }

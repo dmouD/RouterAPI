@@ -1,9 +1,8 @@
 import { useState } from 'react'
-import { ChevronDown, ChevronUp, Search, Tag } from 'lucide-react'
+import { ChevronDown, Search, Tag } from 'lucide-react'
 import { reactions } from '../lib/releases'
 import { useWorkspace } from '../components/Workspace'
-import { Choices, PageTitle } from '../components/ui'
-import mark from '../mark.svg'
+import { Choices, Empty, PageTitle } from '../components/ui'
 import '../styles/extra.css'
 
 const categories = ['All', 'Release', 'Feature', 'Improvement', 'Fix', 'Pre-release'] as const
@@ -75,58 +74,41 @@ function Release({ release, latest }: { release: (typeof releases)[number]; late
   const { version, title, tags, summary, details } = release
   return (
     <article className="release">
-      <div className="release-main">
-        <div className="row between">
-          <h2>
-            {version} · {title}
-          </h2>
-          <button
-            className="btn small"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded ? (
-              <>
-                收起详情
-                <ChevronUp />
-              </>
-            ) : (
-              <>
-                展开详情
-                <ChevronDown />
-              </>
-            )}
-          </button>
-        </div>
-        <span className="badge green">{latest ? 'Latest' : tags[0]}</span>
-        <div className="release-meta row wrap">
-          <img src={mark} width="24" height="24" alt="" />
-          <b>{version.startsWith('R') ? 'Private Pool · 参考站历史版本' : 'RouterAPI'}</b> <Tag />
-          {version}
-        </div>
+      <details open={expanded}>
+        <summary
+          onClick={(e) => {
+            e.preventDefault()
+            setExpanded(!expanded)
+          }}
+        >
+          <span>{version}</span>
+          <b>{title}</b>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
         <p>{summary}</p>
-        {expanded && (
-          <ul>
-            {details.map((s) => (
-              <li key={s}>{s}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="panel-foot">
-        <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? '▾ 收起更新说明' : '▸ 查看完整更新说明'}{' '}
-          <span className="badge">{version}</span>
-        </button>
-        <div className="row wrap">
+        <div className="release-tags row wrap">
+          {latest && <span className="badge">Latest</span>}
+          {tags.map((t) => (
+            <span className="badge" key={t}>
+              {t}
+            </span>
+          ))}
+        </div>
+        <ul>
+          {details.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+        <div className="row wrap reactions">
           {reactions.map((r) => {
             const vote = workspace.reactions.find(
               (item) => item.version === version && item.reaction === r,
             )
             return (
               <button
+                type="button"
                 key={r}
-                className="chip"
+                className="bare small"
                 aria-pressed={!!vote?.selected}
                 disabled={busy}
                 onClick={async () => {
@@ -145,6 +127,17 @@ function Release({ release, latest }: { release: (typeof releases)[number]; late
             )
           })}
         </div>
+      </details>
+      <div className="release-foot">
+        <button
+          type="button"
+          className="btn bare small"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? '收起详情' : '展开详情'}
+        </button>
+        <small>{version.startsWith('R') ? 'Private Pool · 参考站历史版本' : 'RouterAPI'}</small>
       </div>
     </article>
   )
@@ -162,15 +155,10 @@ export function Changelog() {
         .includes(query.trim().toLowerCase()),
   )
   return (
-    <div className="changelog page-sections">
-      <PageTitle
-        icon={Tag}
-        eyebrow="Changelog"
-        title="更新日志"
-        description={`共 ${shown.length} 条记录。R 系列为参考站的历史版本。`}
-      >
-        <label className="release-search">
-          <Search />
+    <div className="changelog-page stack">
+      <PageTitle title="更新日志">
+        <div className="searchbox">
+          <Search size={15} />
           <input
             aria-label="查找更新"
             placeholder="搜索版本或更新内容…"
@@ -178,18 +166,31 @@ export function Changelog() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </label>
+        </div>
       </PageTitle>
-      <Choices label="版本类别" items={categories} value={filter} change={setFilter} />
-      <div className="stack-lg">
-        {shown.map((r) => (
-          <Release key={r.version} release={r} latest={r === releases[0]} />
-        ))}
-        {!shown.length && (
-          <div className="panel empty">
-            <h3>没有匹配的版本</h3>
+      <div className="changelog-tabs">
+        <Choices
+          label="版本类别"
+          items={categories}
+          value={filter}
+          change={setFilter}
+          variant="under"
+        />
+      </div>
+      {shown.length > 0 ? (
+        <section className="timeline">
+          {shown.map((r) => (
+            <Release key={r.version} release={r} latest={r === releases[0]} />
+          ))}
+        </section>
+      ) : (
+        <Empty
+          icon={Tag}
+          title="没有匹配的版本"
+          action={
             <button
-              className="btn"
+              type="button"
+              className="btn small"
               onClick={() => {
                 setFilter('All')
                 setQuery('')
@@ -197,9 +198,9 @@ export function Changelog() {
             >
               重置筛选
             </button>
-          </div>
-        )}
-      </div>
+          }
+        />
+      )}
     </div>
   )
 }

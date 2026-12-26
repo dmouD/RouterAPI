@@ -1,0 +1,84 @@
+.settings-subtitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 560;
+  line-height: 1.45;
+}
+
+.settings-section {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+
+.settings-muted {
+  color: var(--mut);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.settings-desc {
+  display: block;
+  margin-top: 4px;
+  color: var(--mut);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.settings-nav,
+.settingsGrid > .stack {
+  min-width: 0;
+}
+
+.settings-nav .settings-tabs {
+  max-width: 100%;
+}
+
+.pref-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.policies {
+  gap: 7px;
+}
+
+.policies .policy-option {
+  padding: 12px;
+}
+
+.policies .policy-option > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--action);
+}
+
+.policies .policy-option > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.policies .policy-option strong {
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+.policies .policy-option small {
+  color: var(--mut);
+  line-height: 1.55;
+}
+
+.policies .policy-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.smtp-copy {
+  margin: 0;
+  color: var(--mut);
+  font-size: 13px;
+  line-height: 1.65;
+}

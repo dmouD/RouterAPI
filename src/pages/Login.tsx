@@ -15,8 +15,7 @@ import {
 } from 'lucide-react'
 import { message, submit } from '../lib/api'
 import { useSession } from '../components/Workspace'
-import { Wordmark } from '../components/ui'
-import router from '../router.svg'
+import { RouterArt, Wordmark } from '../components/ui'
 import '../styles/login.css'
 
 const scenes = [
@@ -29,25 +28,17 @@ function GatewayIllustration() {
   const [scene, setScene] = useState(0)
   const [title, detail] = scenes[scene]
   return (
-    <aside className="login-intro">
-      <div className="brand login-brand">
-        <Wordmark />
+    <div className="art-side">
+      <div className={`art scene${scene}`} data-scene={scene}>
+        <RouterArt />
       </div>
-      <div className="login-art" aria-hidden="true" data-scene={scene}>
-        {Array.from({ length: scene + 1 }, (_, index) => (
-          <img key={index} src={router} width="500" height="260" alt="" />
-        ))}
-      </div>
-      <div className="login-caption">
-        <div aria-live="polite">
-          <strong>{title}</strong>
-          <p>{detail}</p>
-        </div>
+      <div className="row art-caption">
+        <h2>{title}</h2>
         <button
           type="button"
           className="icon-button"
           aria-label="随机重构"
-          title="随机切换路由示意图"
+          title="切换路由示意图"
           onClick={() =>
             setScene((scene + 1 + Math.floor(Math.random() * (scenes.length - 1))) % scenes.length)
           }
@@ -55,44 +46,122 @@ function GatewayIllustration() {
           <Shuffle />
         </button>
       </div>
-    </aside>
+      <p className="art-desc" aria-live="polite">
+        {detail}
+      </p>
+    </div>
   )
 }
 
 export function Login() {
   const { code } = useParams()
   const {
-    session: { first },
+    session: { first, smtp = false },
     dark,
     toggleTheme,
     refresh,
   } = useSession()
-  const [register, setRegister] = useState(!!code || first)
+  const [view, setView] = useState<'login' | 'register' | 'reset'>(
+    code || first ? 'register' : 'login',
+  )
   const [visible, setVisible] = useState(false)
   const [error, setError] = useState('')
+  const [info, setInfo] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [cooldowns, setCooldowns] = useState<Record<string, number>>({})
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const [email, setEmail] = useState('')
+  const register = view === 'register'
+  const resetting = view === 'reset'
+  const codePurpose = resetting ? 'reset' : 'register'
+  const cooldownKey = `${codePurpose}:${email.trim().toLowerCase()}`
+  const cooldown = Math.max(0, Math.ceil(((cooldowns[cooldownKey] ?? 0) - nowTick) / 1000))
   const invited = Boolean(code) && !first
   const title = first
     ? '创建管理员账号'
+    : resetting
+      ? '重置登录密码'
+      : invited
+        ? '免 CDK 邀请注册'
+        : register
+          ? '注册私人工作空间'
+          : '登录私人工作空间'
+  const subtitle = first
+    ? '首次使用，请在服务器本机创建管理员账号。'
     : invited
-      ? '免 CDK 邀请注册'
-      : register
-        ? '注册私人工作空间'
-        : '登录私人工作空间'
+      ? '通过邀请链接注册即可拥有独立工作空间。'
+      : resetting
+        ? '验证邮箱后设置新密码，重置后所有旧设备将退出登录。'
+        : register
+          ? '创建独立工作空间，分开管理线路、号池与 API 密钥。'
+          : '登录以管理专属线路、号池与 API 密钥。'
   const themeLabel = dark ? '切换为亮色模式' : '切换为暗色模式'
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = setTimeout(() => setNowTick(Date.now()), 1000)
+    return () => clearTimeout(timer)
+  }, [cooldown, nowTick])
+
+  async function sendCode() {
+    if (sending || cooldown > 0) return
+    const trimmed = email.trim()
+    if (!trimmed) {
+      setError('请先填写邮箱地址')
+      return
+    }
+    setSending(true)
+    setError('')
+    setInfo('')
+    try {
+      await submit('auth/send-code', {
+        email: trimmed,
+        purpose: codePurpose,
+      })
+      const until = Date.now() + 60000
+      setNowTick(Date.now())
+      setCooldowns((prev) => ({ ...prev, [`${codePurpose}:${trimmed.toLowerCase()}`]: until }))
+      setInfo(
+        resetting
+          ? '如果该邮箱已注册，验证码已发送，请查收邮件（10 分钟内有效）。'
+          : '验证码已发送，请查收邮件（10 分钟内有效）。',
+      )
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setSending(false)
+    }
+  }
+
   async function enter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
     const data = new FormData(event.currentTarget)
     setBusy(true)
     setError('')
+    setInfo('')
     try {
+      if (resetting) {
+        await submit('password/reset', {
+          email: String(data.get('email')).trim(),
+          code: String(data.get('emailCode') ?? '').trim(),
+          next: String(data.get('password')),
+        })
+        setView('login')
+        setVisible(false)
+        setInfo('密码已重置，所有旧设备已退出，请使用新密码登录。')
+        return
+      }
       await submit(register ? 'register' : 'login', {
         email: String(data.get('email')).trim(),
         password: data.get('password'),
         remember: data.has('remember'),
         ...(register
-          ? { cdk: String(data.get('cdk') ?? '').trim(), invite: invited ? code : '' }
+          ? {
+              cdk: String(data.get('cdk') ?? '').trim(),
+              invite: invited ? code : '',
+              emailCode: smtp && !first ? String(data.get('emailCode') ?? '').trim() : '',
+            }
           : { otp: data.get('otp') }),
       })
       await refresh(true)
@@ -106,29 +175,31 @@ export function Login() {
     document.title = title + ' · RouterAPI'
   }, [title])
   return (
-    <main className="login-page">
-      <div className="login-card">
+    <>
+      <header className="authbar">
+        <Link to="/" className="brand">
+          <Wordmark />
+        </Link>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={toggleTheme}
+          aria-label={themeLabel}
+          title={themeLabel}
+        >
+          {dark ? <Sun /> : <Moon />}
+        </button>
+      </header>
+      <main className="auth">
         <GatewayIllustration />
-        <section className="login-panel" aria-labelledby="login-title">
-          <div className="row between login-head">
-            <h1 id="login-title">{title}</h1>
-            <button
-              type="button"
-              className="icon-button login-theme"
-              onClick={toggleTheme}
-              aria-label={themeLabel}
-              title={themeLabel}
-            >
-              {dark ? <Sun /> : <Moon />}
-            </button>
-          </div>
+        <section className="login" aria-labelledby="login-title">
+          <h1 id="login-title">{title}</h1>
+          <p className="login-sub">{subtitle}</p>
           <div className="login-instance">
             <Server />
-            当前实例
+            <span>当前实例</span>
             <code>{location.host}</code>
           </div>
-          {first && <p className="login-help">首次使用，请在服务器本机创建管理员账号。</p>}
-          {invited && <p className="login-help">通过邀请链接注册即可拥有独立工作空间。</p>}
           <form onSubmit={enter}>
             {register && !invited && !first && (
               <label className="field">
@@ -152,6 +223,8 @@ export function Login() {
                 <input
                   name="email"
                   type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
                   required
                   maxLength={254}
@@ -159,8 +232,36 @@ export function Login() {
                 />
               </span>
             </label>
+            {((register && !first && smtp) || resetting) && (
+              <div className="field">
+                <label htmlFor="email-code">邮箱验证码</label>
+                <div className="row email-code-row">
+                  <span className="login-input">
+                    <ShieldCheck />
+                    <input
+                      id="email-code"
+                      name="emailCode"
+                      required
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      autoComplete="one-time-code"
+                      placeholder="6 位数字验证码"
+                    />
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={sending || cooldown > 0 || !email.trim()}
+                    onClick={() => void sendCode()}
+                  >
+                    {cooldown > 0 ? `${cooldown}s` : sending ? '发送中…' : '获取验证码'}
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="field">
-              <label htmlFor="login-password">登录密码</label>
+              <label htmlFor="login-password">{resetting ? '新登录密码' : '登录密码'}</label>
               <div className="login-input">
                 <LockKeyhole />
                 <input
@@ -168,10 +269,10 @@ export function Login() {
                   id="login-password"
                   type={visible ? 'text' : 'password'}
                   required
-                  minLength={register ? 8 : 1}
+                  minLength={register || resetting ? 8 : 1}
                   maxLength={256}
-                  autoComplete={register ? 'new-password' : 'current-password'}
-                  placeholder={register ? '至少 8 个字符' : '输入工作空间密码'}
+                  autoComplete={register || resetting ? 'new-password' : 'current-password'}
+                  placeholder={register || resetting ? '至少 8 个字符' : '输入工作空间密码'}
                 />
                 <button
                   type="button"
@@ -183,7 +284,7 @@ export function Login() {
                 </button>
               </div>
             </div>
-            {!register && (
+            {view === 'login' && (
               <label className="field">
                 两步验证码
                 <span className="login-input">
@@ -199,55 +300,81 @@ export function Login() {
                 </span>
               </label>
             )}
+            {info && (
+              <p role="status" className="accent login-message">
+                {info}
+              </p>
+            )}
             {error && (
               <p role="alert" className="warning">
                 {error}
               </p>
             )}
-            <div className="row between login-session">
-              <label className="row">
-                <input type="checkbox" name="remember" />
-                记住我 30 天
-              </label>
-              <small>仅用于私人设备</small>
-            </div>
+            {!resetting && (
+              <div className="row between login-session">
+                <label className="row">
+                  <input type="checkbox" name="remember" />
+                  记住我 30 天
+                </label>
+                {smtp && view === 'login' ? (
+                  <button
+                    type="button"
+                    className="text-link"
+                    disabled={busy}
+                    onClick={() => {
+                      setView('reset')
+                      setError('')
+                      setInfo('')
+                      setVisible(false)
+                    }}
+                  >
+                    忘记密码？
+                  </button>
+                ) : (
+                  <small>仅用于私人设备</small>
+                )}
+              </div>
+            )}
             <button className="btn primary full enter" disabled={busy} aria-busy={busy}>
               {busy
                 ? '正在验证…'
                 : first
                   ? '创建并进入工作空间'
-                  : register
-                    ? '注册并进入工作空间'
-                    : '进入工作空间'}
+                  : resetting
+                    ? '确认重置密码'
+                    : register
+                      ? '注册并进入工作空间'
+                      : '进入工作空间'}
               <ArrowRight />
             </button>
           </form>
           {!first && (
-            <div className="login-switch">
-              {register ? '已有账号？' : '还没有账号？'}
-              {code ? (
+            <div className="between login-switch">
+              <span>{register || resetting ? '已有账号？' : '还没有账号？'}</span>
+              {code && !resetting ? (
                 <Link to="/login">返回登录</Link>
               ) : (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    setRegister(!register)
+                    setView(view === 'login' ? 'register' : 'login')
                     setError('')
+                    setInfo('')
                     setVisible(false)
                   }}
                 >
-                  {register ? '返回登录' : '使用 CDK 注册'}
+                  {register || resetting ? '返回登录' : '使用 CDK 注册'}
                 </button>
               )}
             </div>
           )}
+          <small className="login-foot">
+            <ShieldCheck />
+            请核对当前域名，避免使用其他站点的密码。
+          </small>
         </section>
-      </div>
-      <small className="login-foot">
-        <ShieldCheck />
-        请核对当前域名，避免使用其他站点的密码。
-      </small>
-    </main>
+      </main>
+    </>
   )
 }

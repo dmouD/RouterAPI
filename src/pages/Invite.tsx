@@ -1,15 +1,6 @@
 import { useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import {
-  ArrowRight,
-  Download,
-  Gift,
-  Link2,
-  RotateCcw,
-  ShieldCheck,
-  UserPlus,
-  Users,
-} from 'lucide-react'
+import { ArrowUpRight, Download, RotateCcw, Users } from 'lucide-react'
 import {
   Confirm,
   Modal,
@@ -21,7 +12,7 @@ import {
 } from '../components/ui'
 import { useWorkspace } from '../components/Workspace'
 import { download } from '../lib/browser'
-import '../styles/extra.css'
+import '../styles/invite.css'
 
 export function Invite() {
   const { workspace, perform } = useWorkspace()
@@ -42,90 +33,85 @@ export function Invite() {
     if (svg) download('invitation.svg', new XMLSerializer().serializeToString(svg), 'image/svg+xml')
   }
   return (
-    <>
-      <PageTitle
-        icon={UserPlus}
-        eyebrow="MEMBER INVITATION"
-        title="邀请注册"
-        description="分享专属邀请链接或二维码，好友无需填写 CDK 即可开通独立的私人工作空间。"
-      >
-        <Refresh>刷新数据</Refresh>
+    <div className="invite">
+      <PageTitle title="邀请注册">
+        <Refresh label="刷新数据" />
+        <button type="button" className="btn" onClick={reset}>
+          <RotateCcw size={15} />
+          重置邀请码
+        </button>
       </PageTitle>
-      <div className="stack-lg">
-        <section className="panel invitation">
-          <div className="row between wrap">
-            <h2 className="row">
-              <span className="symbol">
-                <Gift />
-              </span>
-              专属免 CDK 通道已就绪
-            </h2>
-            <button className="btn small" onClick={reset}>
-              <RotateCcw />
-              重置邀请码
-            </button>
+      <section className="share">
+        <div className="stack">
+          <div className="sub">
+            <h2>专属免 CDK 邀请链接</h2>
           </div>
-          <div className="invite-content">
-            <div className="stack">
-              <span className="badge green">每成功上号 1 人，奖励 +2 名额</span>
-              <h3 className="row">
-                <Link2 />
-                专属免 CDK 邀请链接
-              </h3>
-              <code>{url}</code>
-              <div className="row wrap">
-                <CopyButton className="primary" value={url}>
-                  复制邀请链接
-                </CopyButton>
-                <button className="btn" onClick={() => setPreview(true)}>
-                  预览邀请页
-                  <ArrowRight />
-                </button>
-              </div>
-              <p>请仅向可信的人分享链接。持有链接的人可以注册，重置后旧链接失效。</p>
-            </div>
-            <div className="stack center">
-              <QRCodeSVG
-                id="invite-code"
-                size={168}
-                level="M"
-                value={url}
-                marginSize={3}
-                title="邀请注册二维码"
-              />
-              <button className="text-link" onClick={save}>
-                <Download />
-                保存二维码
-              </button>
-            </div>
+          <div className="address invitation">
+            <code>{url}</code>
+            <CopyButton className="primary" value={url}>
+              复制链接
+            </CopyButton>
           </div>
-        </section>
-        <div className="grid-3 invite-stats">
-          {['累计邀请注册', '已成功上号', '获得奖励名额'].map((s, i) => (
-            <section className="panel padded" key={s}>
-              <p>{s}</p>
-              <h1>{[workspace.guests.length, active, active * 2][i]}</h1>
-            </section>
-          ))}
+          <small className="share-note">
+            请仅向可信的人分享链接。持有链接的人可以注册，重置后旧链接失效；每成功上号 1 人，奖励 +2
+            名额。
+          </small>
+          <button
+            type="button"
+            className="btn bare link preview-invite"
+            onClick={() => setPreview(true)}
+          >
+            预览邀请页
+            <ArrowUpRight size={14} />
+          </button>
         </div>
-        <div className="note">
-          <ShieldCheck />
-          每位受邀用户都拥有独立工作空间。双方账号、密钥和 ISP 出口互不可见。
+        <div className="qr">
+          <QRCodeSVG
+            id="invite-code"
+            size={168}
+            level="M"
+            value={url}
+            marginSize={3}
+            title="邀请注册二维码"
+          />
+          <button type="button" className="text-link" onClick={save}>
+            <Download size={15} />
+            保存二维码
+          </button>
         </div>
-        <section className="panel">
-          <div className="panel-head">
-            <h2>
-              邀请记录<span className="badge count">{workspace.guests.length}</span>
-            </h2>
-          </div>
+      </section>
+      <div className="metrics invite-metrics">
+        <div>
+          <span>累计邀请注册</span>
+          <strong>{workspace.guests.length}</strong>
+          <small>人</small>
+        </div>
+        <div>
+          <span>已成功上号</span>
+          <strong>{active}</strong>
+          <small>每人增加 2 个名额</small>
+        </div>
+        <div>
+          <span>获得奖励名额</span>
+          <strong>+{active * 2}</strong>
+          <small>个账号名额</small>
+        </div>
+      </div>
+      <section className="invite-records">
+        <div className="sub between">
+          <h2>邀请记录</h2>
+          <small className="muted">{workspace.guests.length} 位成员</small>
+        </div>
+        <div className="list">
           {workspace.guests.length ? (
             workspace.guests.map((g, i) => (
-              <div className="resource-row" key={i}>
+              <div className="record pref" key={i}>
                 <div>
                   <b>{g.email}</b>
                   <small>{new Date(g.joined).toLocaleString('zh-CN')}</small>
                 </div>
-                <span className={'badge' + (g.active ? ' green' : '')}>
+                <span className={'status' + (g.active ? '' : ' off')}>
+                  <i />
                   {g.active ? '已成功上号 · +2' : '已注册'}
                 </span>
               </div>
@@ -135,8 +121,12 @@ export function Invite() {
               完成邀请注册后，可在此处查看进度。
             </Empty>
           )}
-        </section>
-      </div>
+        </div>
+      </section>
+      <small className="invite-footnote">
+        受邀成员的账号、密钥与线路各自隔离；每位受邀用户都拥有独立工作空间，双方密钥和 ISP
+        出口互不可见。
+      </small>
       {preview && (
         <Modal
           title="免 CDK 邀请注册"
@@ -150,6 +140,6 @@ export function Invite() {
         </Modal>
       )}
       <Confirm value={pending} close={() => setPending(null)} />
-    </>
+    </div>
   )
 }

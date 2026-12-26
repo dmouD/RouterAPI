@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert } from 'lucide-react'
 import { message, submit } from '../lib/api'
 import {
   checkModel,
@@ -11,7 +10,8 @@ import {
 import { formatCheckTime } from '../lib/connection'
 import { useWorkspace } from './Workspace'
 import { ManageUsage } from './PlanChat'
-import { Modal } from './ui'
+import { Modal, Select } from './ui'
+import '../styles/plan-pool.css'
 
 export function checkLabel(check: PlanCheck) {
   if (check.status === 200) return '质检通过'
@@ -100,36 +100,46 @@ export function PlanQuality({ profile, close }: { profile: PlanProfile; close: (
         ) : (
           <>
             {models.length > 0 && (
-              <label className="field">
-                质检模型
-                <select
+              <div className="field plan-quality-field">
+                <span>质检模型</span>
+                <Select
+                  label="质检模型"
                   disabled={!!busy}
                   value={model}
-                  onChange={(e) => {
-                    setModel(e.target.value)
+                  onChange={(value) => {
+                    setModel(value)
                     setConsent(false)
                     setError('')
                   }}
-                >
-                  {models.map((m) => (
-                    <option key={m.slug} value={m.slug}>
-                      {m.name} · {m.slug}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {profile.checks?.map((c) => (
-              <div className="row between wrap" key={c.model}>
-                <span className="row">
-                  {c.status === 200 ? <CheckCircle2 className="accent" /> : <CircleAlert />}
-                  <strong>{c.model}</strong> {checkLabel(c)}
-                </span>
-                <small>
-                  {formatCheckTime(c.checkedAt)} · {c.duration} ms
-                </small>
+                  options={models.map((m) => ({
+                    value: m.slug,
+                    label: `${m.name} · ${m.slug}`,
+                  }))}
+                />
               </div>
-            ))}
+            )}
+            {!!profile.checks?.length && (
+              <div className="list plan-quality-list">
+                {profile.checks.map((c) => (
+                  <div className="record pref" key={c.model}>
+                    <div>
+                      <b>{c.model}</b>
+                      <small>
+                        {formatCheckTime(c.checkedAt)} · {c.duration} ms
+                      </small>
+                    </div>
+                    <span
+                      className={
+                        'status' + (c.status === 200 ? '' : c.status === 429 ? ' warn' : ' off')
+                      }
+                    >
+                      <i />
+                      {checkLabel(c)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {models.length > 0 && (
               <>
                 <p>
