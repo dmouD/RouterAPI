@@ -14,6 +14,14 @@ import mark from '../mark.svg'
 import type { Session } from '../lib/workspace'
 import { getSession, message, submit } from '../lib/api'
 import { readLocal, saveLocal } from '../lib/browser'
+import {
+  appearanceStorageKey,
+  appearanceThemes,
+  defaultAppearance,
+  parseAppearance,
+  resolveDarkMode,
+  type AppearancePrefs,
+} from '../lib/appearance'
 
 type Notice = { message: string; error: boolean }
 type Context = {
@@ -22,6 +30,9 @@ type Context = {
   notify: (message: string, error?: boolean) => void
   dark: boolean
   toggleTheme: () => void
+  appearance: AppearancePrefs
+  updateAppearance: (patch: Partial<AppearancePrefs>) => void
+  resetAppearance: () => void
   refresh: (broadcast?: boolean) => Promise<boolean>
   perform: (path: string, body?: object, success?: string) => Promise<boolean>
 }
@@ -39,15 +50,30 @@ export function useWorkspace() {
   return { ...ctx, workspace }
 }
 
+function mediaMatches(query: string) {
+  return typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<{ session: Session; path: string }>()
-  const [dark, setDark] = useState(() => readLocal('theme') === 'dark')
+  const [appearance, setAppearance] = useState<AppearancePrefs>(() =>
+    parseAppearance(readLocal('appearance'), readLocal('theme')),
+  )
+  const [systemDark, setSystemDark] = useState(() => mediaMatches('(prefers-color-scheme: dark)'))
+  const [systemReduced, setSystemReduced] = useState(() =>
+    mediaMatches('(prefers-reduced-motion: reduce)'),
+  )
+  const dark = resolveDarkMode(appearance.mode, systemDark)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [failure, setFailure] = useState('')
   const { pathname } = useLocation()
   const channel = useRef<BroadcastChannel | null>(null)
   const pending = useRef<AbortController | null>(null)
   const notify = useCallback((message: string, error = false) => setNotice({ message, error }), [])
+  const updateAppearance = useCallback((patch: Partial<AppearancePrefs>) => {
+    setAppearance((current) => ({ ...current, ...patch }))
+  }, [])
+  const resetAppearance = useCallback(() => setAppearance({ ...defaultAppearance }), [])
   const refresh = useCallback(async (broadcast = false) => {
     const path = window.location.pathname
     pending.current?.abort()
@@ -84,7 +110,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
   useEffect(() => {
     function changed(event: StorageEvent) {
-      if (event.key === 'routerapi.theme') setDark(readLocal('theme') === 'dark')
+      if (event.key === appearanceStorageKey || event.key === null) {
+        setAppearance(parseAppearance(readLocal('appearance'), readLocal('theme')))
+      }
     }
     const sync = () => {
       if (!document.hidden && !pending.current) void refresh()
@@ -108,10 +136,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       clearInterval(timer)
     }
   }, [refresh, pathname])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const color = window.matchMedia('(prefers-color-scheme: dark)')
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onColor = () => setSystemDark(color.matches)
+    const onMotion = () => setSystemReduced(motion.matches)
+    color.addEventListener('change', onColor)
+    motion.addEventListener('change', onMotion)
+    return () => {
+      color.removeEventListener('change', onColor)
+      motion.removeEventListener('change', onMotion)
+    }
+  }, [])
+
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    saveLocal('theme', dark ? 'dark' : 'light')
-  }, [dark])
+    const root = document.documentElement
+    const mode = dark ? 'dark' : 'light'
+    root.dataset.theme = mode
+    root.dataset.mode = mode
+    root.dataset.palette = (appearanceThemes[appearance.theme] ?? appearanceThemes[2]).key
+    root.dataset.density = appearance.density === 'compact' ? '1' : '0'
+    root.dataset.still = systemReduced || appearance.motion === 'reduced' ? 'yes' : 'no'
+    const encoded = JSON.stringify(appearance)
+    if (readLocal('appearance') !== encoded) saveLocal('appearance', encoded)
+  }, [appearance, dark, systemReduced])
+
   useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => setNotice(null), 3500)
@@ -138,9 +189,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         session: snapshot.session,
         routePending: snapshot.path !== pathname,
         dark,
+        appearance,
+        updateAppearance,
+        resetAppearance,
         refresh,
         perform,
-        toggleTheme: () => setDark(!dark),
+        toggleTheme: () => updateAppearance({ mode: dark ? 'light' : 'dark' }),
         notify,
       }}
     >

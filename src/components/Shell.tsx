@@ -1,29 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Activity,
   ArrowUpRight,
   Bell,
   ChartColumn,
   ChevronRight,
+  CirclePlay,
+  CircleUserRound,
   Compass,
-  Key,
-  Layers,
+  KeyRound,
   LayoutGrid,
   LogOut,
   Menu,
   MessageSquare,
   Moon,
   Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Play,
+  Palette,
+  PanelLeft,
+  RotateCcwClock,
   Search,
   Settings,
-  ShieldCheck,
   SquareTerminal,
   Sun,
-  Tag,
   UserPlus,
   Users,
   X,
@@ -31,104 +30,141 @@ import {
 } from 'lucide-react'
 import { useWorkspace } from './Workspace'
 import { readLocal, saveLocal } from '../lib/browser'
+import { AppearancePanel } from './Appearance'
 import { Modal, Wordmark } from './ui'
+import { animateNavIcon } from '../lib/nav-icon-motion'
 import { Tour } from './Tour'
 
 type Destination = [path: string, title: string, icon: LucideIcon, keywords: string]
 
-const primary: Destination[] = [
+const destinations: Destination[] = [
   ['/', '工作台', LayoutGrid, '首页 概览 dashboard'],
   ['/proxy', '我的 ISP', Network, '网络 代理 出口 线路 proxy'],
   ['/accounts', '我的号池', Users, '账号 授权 质检 accounts'],
-  ['/keys', 'API 密钥', Key, '秘钥 key'],
+  ['/keys', 'API 密钥', KeyRound, '秘钥 key'],
+  ['/chatgpt', 'ChatGPT 套餐', MessageSquare, '本机 对话 套餐 chatgpt'],
   ['/usage', '使用记录', ChartColumn, '用量 统计 费用 usage'],
   ['/iq-test', '智商测试', Activity, '模型 评测 benchmark'],
   ['/guide', '接入指南', SquareTerminal, '配置 文档 guide codex'],
-]
-const secondary: Destination[] = [
+  ['/tutorial', '教程视频', CirclePlay, '入门 tutorial'],
+  ['/changelog', '更新日志', RotateCcwClock, '版本 发布 Changelog'],
   ['/invite', '邀请注册', UserPlus, '好友 invite CDK'],
-  ['/tutorial', '教程视频', Play, '入门 tutorial'],
-  ['/changelog', '更新日志', Tag, '版本 发布 Changelog'],
-]
-const destinations: Destination[] = [
-  ...primary,
-  ...secondary,
-  ['/chatgpt', 'ChatGPT 套餐', MessageSquare, '本机 对话'],
   ['/settings', '个人设置', Settings, '账户 密码 安全 settings'],
+]
+
+const groups: { label?: string; paths: string[] }[] = [
+  { paths: ['/'] },
+  { label: '资源', paths: ['/proxy', '/accounts', '/keys', '/chatgpt'] },
+  { label: '使用与接入', paths: ['/usage', '/iq-test', '/guide'] },
+  { label: '更多', paths: ['/tutorial', '/changelog', '/invite'] },
 ]
 
 function usePagePath() {
   return useLocation().pathname.replace(/\/$/, '').toLowerCase() || '/'
 }
 
-function Sidebar({ close }: { close?: () => void }) {
+function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }) {
   const pathname = usePagePath()
-  const active = primary.findIndex(
-    ([path]) => path === (pathname === '/chatgpt' ? '/accounts' : pathname),
-  )
   const {
     workspace: { user },
   } = useWorkspace()
+  const navRef = useRef<HTMLElement>(null)
+  const highlightRef = useRef<HTMLElement>(null)
+  const animated = useRef(false)
+
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    const bar = highlightRef.current
+    if (!nav || !bar) return
+    const align = (animate: boolean) => {
+      const active = nav.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!active) {
+        bar.hidden = true
+        return
+      }
+      bar.hidden = false
+      if (!animate) bar.style.transition = 'none'
+      bar.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`
+      bar.style.width = active.offsetWidth + 'px'
+      bar.style.height = active.offsetHeight + 'px'
+      if (!animate) {
+        bar.getBoundingClientRect()
+        bar.style.transition = ''
+      }
+    }
+    align(animated.current)
+    animated.current = true
+    const ro = new ResizeObserver(() => align(false))
+    ro.observe(nav)
+    return () => ro.disconnect()
+  }, [pathname, mini])
+
+  const linkFor = (path: string) => destinations.find(([p]) => p === path)!
+
   return (
-    <aside className="sidebar">
-      <div className="brand-row">
+    <aside className={'side' + (close ? ' in-drawer' : '')}>
+      <div className="brand-row logorow">
         <Link to="/" className="brand" onClick={close}>
           <Wordmark />
         </Link>
         {close && (
-          <button className="icon-button" aria-label="收起导航" onClick={close}>
+          <button type="button" className="icon-button" aria-label="收起导航" onClick={close}>
             <X />
           </button>
         )}
       </div>
-      <nav aria-label="工作空间导航">
-        <div className="nav-heading">工作空间</div>
-        <div className="nav-links">
-          {active >= 0 && (
-            <span
-              aria-hidden="true"
-              className="nav-highlight"
-              style={{ transform: 'translateY(calc(' + active + ' * (100% + var(--nav-gap))))' }}
-            />
-          )}
-          {primary.map(([path, title, Icon], i) => (
-            <Link
-              className={'nav-item' + (active === i ? ' active' : '')}
-              aria-current={pathname === path ? 'page' : undefined}
-              key={path}
-              to={path}
-              onClick={close}
-            >
-              <Icon />
-              {title}
-            </Link>
-          ))}
-        </div>
-        <div className="nav-heading">更多资源</div>
-        {secondary.map(([path, title, Icon]) => (
-          <NavLink className="nav-item" to={path} key={path} onClick={close}>
-            <Icon />
-            {title}
-          </NavLink>
+      <nav
+        ref={navRef}
+        className="rail"
+        aria-label="工作空间"
+        onPointerOver={animateNavIcon}
+        onFocus={animateNavIcon}
+      >
+        <i ref={highlightRef} className="nav-highlight highlight" aria-hidden="true" />
+        {groups.map((group) => (
+          <div key={group.label ?? 'root'} className="rail-group">
+            {group.label && <small>{group.label}</small>}
+            {group.paths.map((path) => {
+              const [, title, Icon] = linkFor(path)
+              return (
+                <Link
+                  key={path}
+                  to={path}
+                  title={mini ? title : undefined}
+                  aria-label={mini ? title : undefined}
+                  className="navlink nav-item"
+                  aria-current={pathname === path ? 'page' : undefined}
+                  onClick={close}
+                >
+                  <Icon size={18} />
+                  <span>{title}</span>
+                </Link>
+              )
+            })}
+          </div>
         ))}
       </nav>
-      <div className="sidebar-bottom">
-        <div className="isolation">
-          <ShieldCheck />
-          <span>
-            私人工作空间<small>账号与出口独立管理</small>
+      <div className="side-foot">
+        <Link
+          to="/settings"
+          className="navlink nav-item"
+          aria-current={pathname === '/settings' ? 'page' : undefined}
+          title={mini ? '个人设置' : undefined}
+          aria-label={mini ? '个人设置' : undefined}
+          onClick={close}
+        >
+          <Settings size={18} />
+          <span>个人设置</span>
+        </Link>
+        <Link to="/settings" className="profile" title={user.email} onClick={close}>
+          <span className="avatar" aria-hidden="true">
+            {user.email[0]?.toUpperCase()}
           </span>
-        </div>
-        <NavLink className="profile" title="个人设置" to="/settings" onClick={close}>
-          <span className="symbol" aria-hidden="true">
-            {user.email[0].toUpperCase()}
-          </span>
-          <span>
+          <span className="profile-text">
             <b>{user.admin ? '管理员' : '个人账户'}</b>
             <small>{user.email}</small>
           </span>
-          <Settings aria-label="个人设置" role="img" />
-        </NavLink>
+        </Link>
       </div>
     </aside>
   )
@@ -145,8 +181,11 @@ function Drawer({ close }: { close: () => void }) {
     <dialog
       ref={ref}
       aria-label="导航菜单"
-      className="drawer"
-      onCancel={close}
+      className="nav-drawer"
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close()
       }}
@@ -170,7 +209,7 @@ function PageSearch({ close }: { close: () => void }) {
   return (
     <Modal title="快速跳转" className="page-search" onClose={close}>
       <div className="search-field">
-        <Search />
+        <Search size={17} />
         <input
           data-focus
           aria-label="搜索页面"
@@ -199,7 +238,7 @@ function PageSearch({ close }: { close: () => void }) {
           }}
         />
       </div>
-      <div id="page-options" role="listbox" aria-label="页面" ref={list}>
+      <div id="page-options" role="listbox" aria-label="页面" ref={list} className="search-results">
         {matches.map(([path, name, Icon], i) => (
           <Link
             id={'page-option-' + i}
@@ -210,9 +249,10 @@ function PageSearch({ close }: { close: () => void }) {
             to={path}
             onClick={close}
           >
-            <Icon />
-            {name}
-            <ArrowUpRight />
+            <Icon size={17} />
+            <span>{name}</span>
+            <small>/{path === '/' ? '' : path.slice(1)}</small>
+            <ArrowUpRight size={14} />
           </Link>
         ))}
       </div>
@@ -229,7 +269,17 @@ export function Shell() {
   const [search, setSearch] = useState(false)
   const [news, setNews] = useState(false)
   const [tour, setTour] = useState(false)
-  const { dark, toggleTheme, perform, routePending } = useWorkspace()
+  const [palette, setPalette] = useState(false)
+  const [userMenu, setUserMenu] = useState(false)
+  const userMenuWrap = useRef<HTMLDivElement>(null)
+  const userMenuBtn = useRef<HTMLButtonElement>(null)
+  const {
+    workspace: { user },
+    dark,
+    toggleTheme,
+    perform,
+    routePending,
+  } = useWorkspace()
   const themeLabel = dark ? '切换为亮色模式' : '切换为暗色模式'
   const current = destinations.find(([path]) => path === pathname)?.[1] ?? '页面不存在'
 
@@ -254,24 +304,47 @@ export function Shell() {
     window.addEventListener('keydown', openSearch)
     return () => window.removeEventListener('keydown', openSearch)
   }, [])
+
+  useEffect(() => {
+    if (!userMenu) return
+    const onDown = (e: PointerEvent) => {
+      if (!userMenuWrap.current?.contains(e.target as Node)) setUserMenu(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setUserMenu(false)
+        userMenuBtn.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [userMenu])
+
   useLayoutEffect(() => {
     window.scrollTo(0, 0)
     setDrawer(false)
     setSearch(false)
     setNews(false)
+    setUserMenu(false)
     document.title = current + ' · RouterAPI'
   }, [pathname, current])
+
   return (
-    <div className={collapsed ? 'workspace collapsed' : 'workspace'}>
+    <div className="workspace" data-mini={collapsed ? 'y' : 'n'}>
       <a href="#content" className="skip">
         跳转到主要内容
       </a>
-      <Sidebar />
+      <Sidebar mini={collapsed} />
       {drawer && <Drawer close={() => setDrawer(false)} />}
-      <div className="workspace-inner">
+      <div className="shell">
         <header className="topbar">
-          <div className="crumbs">
+          <div className="crumbs headleft">
             <button
+              type="button"
               className="icon-button menu-button"
               aria-label="展开导航"
               onClick={() => setDrawer(true)}
@@ -279,6 +352,7 @@ export function Shell() {
               <Menu />
             </button>
             <button
+              type="button"
               className="icon-button collapse-button"
               aria-label={collapsed ? '显示侧栏' : '隐藏侧栏'}
               aria-expanded={!collapsed}
@@ -288,42 +362,33 @@ export function Shell() {
                 setCollapsed(!collapsed)
               }}
             >
-              {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+              <PanelLeft />
             </button>
             <Link to="/">工作空间</Link>
-            <ChevronRight />
+            <ChevronRight size={14} />
             <b key={current}>{current}</b>
           </div>
-          <div className="top-actions">
+          <div className="top-actions tools">
             <button
-              className="jump-button"
+              type="button"
+              className="icon-button"
               aria-label="快速跳转"
-              aria-keyshortcuts="Control+k Meta+k"
+              title="查找页面 (Ctrl K)"
               onClick={() => setSearch(true)}
             >
               <Search />
-              <span>快速跳转</span>
-              <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
             </button>
             <button
-              className="tour-button"
-              aria-label="打开配置引导"
-              title="查看当前页及全流程配置气泡引导"
-              onClick={() => setTour(true)}
-            >
-              <Compass />
-              <span>操作引导</span>
-            </button>
-            <span className="action-divider" />
-            <button
+              type="button"
               className="icon-button"
-              aria-label="系统公告"
-              title="查看全部公告"
-              onClick={() => setNews(true)}
+              aria-label="外观"
+              title="外观与主题"
+              onClick={() => setPalette(true)}
             >
-              <Bell />
+              <Palette />
             </button>
             <button
+              type="button"
               className="icon-button"
               aria-label={themeLabel}
               title={themeLabel}
@@ -331,31 +396,91 @@ export function Shell() {
             >
               {dark ? <Sun /> : <Moon />}
             </button>
-            <button
-              className="logout"
-              aria-label="退出"
-              onClick={() => void perform('logout', {}, '已退出工作空间')}
-            >
-              <LogOut />
-              <span>退出</span>
-            </button>
+            <div className="usermenu-wrap" ref={userMenuWrap}>
+              <button
+                type="button"
+                ref={userMenuBtn}
+                className="icon-button"
+                aria-label="用户菜单"
+                title="用户菜单"
+                aria-expanded={userMenu}
+                aria-haspopup="menu"
+                onClick={() => setUserMenu(!userMenu)}
+              >
+                <CircleUserRound />
+              </button>
+              {userMenu && (
+                <div className="dropdown user-menu" role="menu" aria-label="用户菜单">
+                  <div className="user-menu-head">
+                    <b>{user.admin ? '管理员' : '个人账户'}</b>
+                    <small>{user.email}</small>
+                  </div>
+                  <Link role="menuitem" to="/settings" onClick={() => setUserMenu(false)}>
+                    <Settings size={15} aria-hidden="true" />
+                    <span>个人设置</span>
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenu(false)
+                      setTour(true)
+                    }}
+                  >
+                    <Compass size={15} aria-hidden="true" />
+                    <span>操作引导</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenu(false)
+                      setNews(true)
+                    }}
+                  >
+                    <Bell size={15} aria-hidden="true" />
+                    <span>系统公告</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="user-logout"
+                    onClick={() => {
+                      setUserMenu(false)
+                      void perform('logout', {}, '已退出工作空间')
+                    }}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>退出</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
           {routePending && <div className="loading-line route-progress" aria-hidden="true" />}
         </header>
-        <main id="content" className="page-sections" tabIndex={-1}>
+        <main
+          id="content"
+          className={pathname === '/' ? 'page-sections p-home' : 'page-sections'}
+          tabIndex={-1}
+        >
           <Outlet />
         </main>
-        <footer className="workspace-footer">
-          <span className="row">
-            <Layers />
-            RouterAPI
-          </span>
-          <span>自托管工作空间</span>
-        </footer>
       </div>
       {search && <PageSearch close={() => setSearch(false)} />}
+      {palette && (
+        <Modal title="外观与主题" size="wide" onClose={() => setPalette(false)}>
+          <AppearancePanel compact />
+        </Modal>
+      )}
       {news && (
-        <Modal title="系统公告" onClose={() => setNews(false)}>
+        <Modal
+          title="系统公告"
+          onClose={() => {
+            setNews(false)
+            requestAnimationFrame(() => userMenuBtn.current?.focus())
+          }}
+        >
           <div className="stack">
             <h3>接入前请确认上游与用量</h3>
             <p>
@@ -363,7 +488,7 @@ export function Shell() {
               密钥。质检、模型测试和客户端请求会使用你的上游额度。
             </p>
             <Link className="text-link" to="/changelog" onClick={() => setNews(false)}>
-              查看版本更新 <ChevronRight />
+              查看版本更新 <ChevronRight size={14} />
             </Link>
           </div>
         </Modal>
