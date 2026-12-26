@@ -1,4 +1,5 @@
 import * as z from 'zod/mini'
+import { proxyBackends, proxyProtocols } from './line.ts'
 
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
 export const benchmarkNames = ['鹈鹕测试', '糖果测试', '字符测试'] as const
@@ -21,6 +22,9 @@ const line = z.object({
   name: str,
   host: str,
   port: num,
+  protocol: z.optional(z.enum(proxyProtocols)),
+  backend: z.optional(z.enum(proxyBackends)),
+  summary: z.optional(str),
   note: str,
   exitIp: str,
   country: z.optional(str),
@@ -144,7 +148,22 @@ const data = z.object({
   schedule: z.nullable(z.extend(job, { next: num, error: str })),
   totals: z.object({ requests: num, tokens: num, todayRequests: num, todayTokens: num }),
 })
-export const session = z.object({ first: bool, provider: str, workspace: z.nullable(data) })
+export const proxyCapabilities = z.object({
+  protocols: z.array(z.enum(proxyProtocols)),
+  backends: z.array(z.enum(['direct', 'local', 'external'])),
+  localCore: z.optional(z.enum(['sing-box', 'mihomo'])),
+  externalCore: z.optional(z.enum(['sidecar', 'config'])),
+  externalEngine: z.optional(z.enum(['sing-box', 'mihomo'])),
+  allowInsecure: bool,
+})
+export type ProxyCapabilities = z.infer<typeof proxyCapabilities>
+export const session = z.object({
+  first: bool,
+  provider: str,
+  smtp: z.optional(bool),
+  proxy: z.optional(proxyCapabilities),
+  workspace: z.nullable(data),
+})
 export type Session = z.infer<typeof session>
 export type Workspace = z.infer<typeof data>
 export type Line = z.infer<typeof line>

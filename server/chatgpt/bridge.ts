@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { connect, isIP, type Socket } from 'node:net'
 import { Problem, requireThat, type Config } from '../config.ts'
 import { random } from '../store.ts'
-import { isAllowedProxy, type Connection } from '../transport.ts'
+import { isAllowedProxy, type Connection, type ProxyTarget } from '../transport.ts'
+import { isEgressLease, isManagedLease } from '../proxy/types.ts'
 
 const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 
@@ -111,11 +112,13 @@ export async function socks5Connect(
   host: string,
   port: number,
   timeoutMs = 15000,
+  onSocket?: (socket: Socket) => void,
 ): Promise<Socket> {
   const hostBytes = Buffer.from(host, 'ascii')
   if (!hostBytes.length || hostBytes.length > 255) throw new Error('目标主机名无效')
   const deadline = Date.now() + timeoutMs
   const socket = connect({ host: line.address, port: line.port })
+  onSocket?.(socket)
   const reader = new SocketReader(socket)
   try {
     await new Promise<void>((resolve, reject) => {
@@ -195,9 +198,14 @@ function writeAndClose(socket: Socket, response: string) {
 // 为单次 Codex 子进程创建短生命周期的本机 HTTP CONNECT -> SOCKS5H 桥接，不向子进程暴露真实代理凭据。
 export async function startSocksBridge(
   config: Pick<Config, 'trustedProxies'>,
-  line: Connection,
+  targetProxy: ProxyTarget,
 ): Promise<SocksBridge> {
-  requireThat(isAllowedProxy(config, line.address, line.port), 403, '代理地址未获许可')
+  const lease = isEgressLease(targetProxy) ? targetProxy : undefined
+  const managed = isManagedLease(targetProxy)
+  const line: Connection = lease ? lease.connection : (targetProxy as Connection)
+  if (!managed) {
+    requireThat(isAllowedProxy(config, line.address, line.port), 403, '代理地址未获许可')
+  }
   const token = random()
   const expectedAuth = Buffer.from(
     'Basic ' + Buffer.from('routerapi:' + token, 'utf8').toString('base64'),
@@ -238,13 +246,12 @@ export async function startSocksBridge(
       writeAndClose(client, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    void socks5Connect(line, target.host, target.port)
+    void socks5Connect(line, target.host, target.port, 15000, track)
       .then((upstream) => {
         if (closed || client.destroyed) {
           upstream.destroy()
           return
         }
-        track(upstream)
         hits++
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head.length) upstream.write(head)
@@ -290,12 +297,14 @@ export async function startSocksBridge(
         server.closeAllConnections()
         for (const socket of sockets) socket.destroy()
         await done
+        lease?.release()
       },
     }
   } catch (error) {
     closed = true
     server.close()
     server.closeAllConnections()
+    lease?.release()
     if (error instanceof Problem) throw error
     throw new Problem(503, '无法启动本机代理桥接服务')
   }

@@ -4,7 +4,8 @@ import type { OutletBinding } from '../../src/lib/workspace.ts'
 import type { LineAttempt } from '../meter.ts'
 import { setTimeout as pause } from 'node:timers/promises'
 import { Problem, requireThat, type Config } from '../config.ts'
-import { backupFields, connection, lineById, routedLine } from '../repository.ts'
+import { backupFields, lineById, routedLine, storedLine } from '../repository.ts'
+import type { EgressRuntime } from '../proxy/types.ts'
 import { digest, id, type Store } from '../store.ts'
 import { proxyFetch } from './network.ts'
 import {
@@ -40,13 +41,15 @@ export class Profiles {
   private db: Store
   private config: Config
   private direct: PlanFetch
+  private egress: EgressRuntime
   onChange?: (owner: string) => void
   onReset?: (owner: string, profileId: string) => void
   private live = new Map<string, AbortController>()
-  constructor(db: Store, config: Config, direct: PlanFetch) {
+  constructor(db: Store, config: Config, direct: PlanFetch, egress: EgressRuntime) {
     this.db = db
     this.config = config
     this.direct = direct
+    this.egress = egress
   }
   host() {
     const key = 'chatgpt:host'
@@ -114,16 +117,21 @@ export class Profiles {
     return current
   }
 
-  boundNetwork(owner: string, line: BrowserLine) {
+  boundNetwork(owner: string, line: BrowserLine): PlanFetch {
     const row = this.checkLine(owner, line)
-    return proxyFetch(this.config, connection(this.db, row))
+    return async (url, init) => {
+      const lease = await this.egress.acquire(storedLine(this.db, row), {
+        signal: init.signal ?? undefined,
+      })
+      return proxyFetch(this.config, lease)(url, init)
+    }
   }
 
-  managementProxy(owner: string, profileId: string) {
+  async managementProxy(owner: string, profileId: string) {
     const profile = this.load(owner, profileId)
     if (profile.lineId == null && profile.exitIp == null) return undefined
     requireThat(profile.lineId && profile.exitIp, 409, 'ISP 绑定不完整，请重新授权')
-    return connection(this.db, routedLine(this.db, owner, profile))
+    return this.egress.acquire(storedLine(this.db, routedLine(this.db, owner, profile)))
   }
 
   private networkFor({ owner, id, lineId, exitIp }: Profile, attempt?: LineAttempt): PlanFetch {
@@ -140,7 +148,10 @@ export class Profiles {
       )
       requireThat(binding, 409, changed)
       const route = routedLine(this.db, owner, binding)
-      const network = proxyFetch(this.config, connection(this.db, route))
+      const lease = await this.egress.acquire(storedLine(this.db, route), {
+        signal: init.signal ?? undefined,
+      })
+      const network = proxyFetch(this.config, lease)
       if (attempt && url === resource + '/responses' && !init.signal?.aborted) {
         attempt.id = route.id
         attempt.start = Date.now()

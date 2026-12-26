@@ -4,23 +4,19 @@ import { type Store, digest, id, random } from './store.ts'
 import {
   accountById,
   accounts,
-  connection,
+  allStoredLines,
   keyById,
   limitFor,
   lineById,
   routedLine,
+  storedLine,
   upstreamKey,
   type LineRow,
   type SavedAccount,
 } from './repository.ts'
-import {
-  checkExit,
-  queryModels,
-  readUpstream,
-  resolveProxy,
-  through,
-  type Connection,
-} from './transport.ts'
+import { checkExit, queryModels, readUpstream, resolveProxySpec, through } from './transport.ts'
+import type { EgressRuntime, ResolvedProxySpec } from './proxy/types.ts'
+import { proxySummary } from '../src/lib/line.ts'
 import { measure, textContent, type Trace } from './meter.ts'
 import { checkIntervals, plans } from '../src/lib/workspace.ts'
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
@@ -39,21 +35,23 @@ const discover = z.object({ token: apiToken, lineId: idField })
 const confirm = z.object({ confirm: z.literal(true) })
 type Exit = Awaited<ReturnType<typeof checkExit>>
 type Temporary = { owner: string; expires: number } & (
-  | { kind: 'proxy'; line: Connection; check: Exit }
+  | { kind: 'proxy'; line: ResolvedProxySpec; check: Exit }
   | { kind: 'account'; models: string[]; lineId: string; token: string }
 )
 
 export class Resources {
   db: Store
   config: Config
+  egress: EgressRuntime
   tickets = new Map<string, Temporary>()
   limiter = new Limiter()
   onKeyRevoked?: (keyId: string) => void
   readonly health: LineHealth
-  constructor(db: Store, config: Config) {
+  constructor(db: Store, config: Config, egress: EgressRuntime) {
     this.db = db
     this.config = config
-    this.health = new LineHealth(db, config)
+    this.egress = egress
+    this.health = new LineHealth(db, config, egress)
   }
   clean() {
     this.limiter.clean()
@@ -72,8 +70,9 @@ export class Resources {
     const db = this.db
     if (path === '/api/lines/check') {
       this.limiter.allow('check:' + owner, 12)
-      const line = await resolveProxy(this.config, body)
-      const check = await checkExit(this.config, line)
+      const line = await resolveProxySpec(this.config, body)
+      this.egress.assertSupported(line)
+      const check = await this.egress.withProbe(line, (lease) => checkExit(this.config, lease))
       const ticket = id()
       this.tickets.set(ticket, { kind: 'proxy', line, check, owner, expires: Date.now() + 300000 })
       return { ticket, ...check }
@@ -86,6 +85,9 @@ export class Resources {
       requireThat(cached.kind === 'proxy', 400, '线路检测无效')
       const { line, check } = cached
       const lineId = id()
+      const protocol = line.protocol
+      const backend = line.protocol === 'socks5' ? 'auto' : line.backend
+      const summary = proxySummary(line)
       db.atomic(() => {
         const count = db.one<{ n: number }>(
           'SELECT COUNT(*) AS n FROM lines WHERE owner=?',
@@ -93,12 +95,15 @@ export class Resources {
         )!.n
         requireThat(count < 10, 409, '已达到 10 条线路上限')
         db.run(
-          'INSERT INTO lines(id,owner,name,host,port,note,sealed,exitIp,checkedAt,latency,healthy,priority,country) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO lines(id,owner,name,host,port,protocol,backend,summary,note,sealed,exitIp,checkedAt,latency,healthy,priority,country) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           lineId,
           owner,
           input.name,
           line.host,
           line.port,
+          protocol,
+          backend,
+          summary,
           input.note,
           db.seal('line:' + owner + ':' + lineId, JSON.stringify(line)),
           check.exitIp,
@@ -110,6 +115,9 @@ export class Resources {
         )
       })
       this.tickets.delete(input.ticket)
+      if (protocol !== 'socks5' && this.egress.syncExternal) {
+        await this.egress.syncExternal(allStoredLines(db)).catch(() => {})
+      }
       return { id: lineId }
     }
     const input = ref.parse(body)
@@ -143,6 +151,7 @@ export class Resources {
         )
         db.run('DELETE FROM lines WHERE owner=? AND id=?', owner, line.id)
         this.health.cancel(line.id)
+        await this.egress.invalidate(line.id)
         return {}
       default:
         throw new Problem(404, '未找到线路操作')
@@ -156,7 +165,6 @@ export class Resources {
   }
 
   private async probe(owner: string, route: LineRow, token: string, model: string, name: string) {
-    const line = connection(this.db, route)
     const trace: Trace = {
       key: { owner, name: '接入质检', id: 'probe' },
       line: { id: route.id },
@@ -181,8 +189,12 @@ export class Resources {
     )
     let data: unknown
     let status = 502
+    let lease
     try {
-      const up = await through(this.config, line, this.config.upstream + '/responses', {
+      lease = await this.egress.acquire(storedLine(this.db, route))
+      trace.line = { id: route.id }
+      trace.start = Date.now()
+      const up = await through(this.config, lease, this.config.upstream + '/responses', {
         token,
         body,
       })
@@ -199,16 +211,23 @@ export class Resources {
       if (e instanceof Problem) status = e.status
       throw e
     } finally {
+      lease?.release()
       measure(this.db, this.config, trace, status, data)
     }
   }
 
   private async refresh(account: SavedAccount, check = false) {
     const { owner, id: accountId } = account
-    const line = connection(this.db, routedLine(this.db, owner, account))
+    const route = routedLine(this.db, owner, account)
     const token = upstreamKey(this.db, account)
+    let traceStart = false
+    let lease
     try {
-      const models = await queryModels(this.config, line, token)
+      lease = await this.egress.acquire(storedLine(this.db, route))
+      traceStart = true
+      const models = await queryModels(this.config, lease, token)
+      lease.release()
+      lease = undefined
       if (check) {
         requireThat(
           models.includes(account.probeModel),
@@ -217,8 +236,8 @@ export class Resources {
         )
         const current = accountById(this.db, owner, accountId)
         requireThat(current.sealed === account.sealed, 409, '授权已变化，请重新质检')
-        const route = routedLine(this.db, owner, current)
-        const sample = await this.probe(owner, route, token, account.probeModel, account.name)
+        const activeRoute = routedLine(this.db, owner, current)
+        const sample = await this.probe(owner, activeRoute, token, account.probeModel, account.name)
         saveLimits(this.db, account, sample)
       }
       this.db.run(
@@ -236,7 +255,8 @@ export class Resources {
     } catch (e) {
       const failure = e instanceof Problem ? e : new Problem(502, '上游连接失败')
       if (failure.status === 409) throw failure
-      const lost = [401, 403].includes(failure.status)
+      // 仅在真正连向上游后返回的 401/403 才标记为掉授权；代理策略 403/503 不误判。
+      const lost = traceStart && [401, 403].includes(failure.status)
       const transient = !check && (failure.status === 429 || failure.status >= 500)
       this.db.run(
         'UPDATE accounts SET status=?,reason=?,cooldown=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=?',
@@ -250,6 +270,8 @@ export class Resources {
         account.cooldown,
       )
       throw failure
+    } finally {
+      lease?.release()
     }
   }
 
@@ -330,8 +352,13 @@ export class Resources {
     if (path === '/api/accounts/discover') {
       this.limiter.allow('auth:' + owner, 12)
       const { lineId, token } = discover.parse(body)
-      const line = connection(db, lineById(db, owner, lineId))
-      const models = await queryModels(this.config, line, token)
+      const lease = await this.egress.acquire(storedLine(db, lineById(db, owner, lineId)))
+      let models: string[]
+      try {
+        models = await queryModels(this.config, lease, token)
+      } finally {
+        lease.release()
+      }
       const ticket = id()
       this.tickets.set(ticket, {
         kind: 'account',
