@@ -4,15 +4,15 @@ import { isPlanTask, type Usage } from '../src/lib/workspace.ts'
 import { id, type Store } from './store.ts'
 import type { Identity, SavedAccount } from './repository.ts'
 
-const count = z.number().int().nonnegative().catch(0)
+const count = z.number().int().nonnegative()
 const info = z.object({
   id: z.string().max(512).optional(),
   status: z.string().optional(),
   usage: z
     .object({
-      input_tokens: count,
-      output_tokens: count,
-      input_tokens_details: z.object({ cached_tokens: count }).nullish(),
+      input_tokens: count.catch(0),
+      output_tokens: count.catch(0),
+      input_tokens_details: z.object({ cached_tokens: count.nullable().catch(null) }).nullish(),
     })
     .nullish(),
 })
@@ -67,7 +67,9 @@ export function measure(
   const parsed = info.safeParse(data).data
   const input = parsed?.usage?.input_tokens ?? 0
   const output = parsed?.usage?.output_tokens ?? 0
-  const cached = Math.min(input, parsed?.usage?.input_tokens_details?.cached_tokens ?? 0)
+  const reported = parsed?.usage?.input_tokens_details?.cached_tokens
+  const cacheReported = reported != null && reported <= input
+  const cached = Math.min(input, reported ?? 0)
   const price =
     !isPlanTask(trace.task) && Object.hasOwn(config.rates, trace.model)
       ? config.rates[trace.model]
@@ -83,8 +85,8 @@ export function measure(
   const end = Date.now()
   db.run(
     `INSERT INTO usage(id,owner,keyId,keyName,accountName,model,stream,task,strength,variant,
-        time,duration,input,output,cached,status,endpoint,ip,cost,lineId,lineDuration)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        time,duration,input,output,cached,cacheReported,status,endpoint,ip,cost,lineId,lineDuration)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id(),
     key.owner,
     key.id,
@@ -100,6 +102,7 @@ export function measure(
     input,
     output,
     cached,
+    +cacheReported,
     status,
     trace.endpoint,
     trace.ip,

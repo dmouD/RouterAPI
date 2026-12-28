@@ -88,10 +88,12 @@ npm start
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /v1/models`             | 返回当前已入池账号最近质检通过的模型并集。没有可用模型时返回空列表。                                                                                                 |
 | `POST /v1/responses`         | 接收文本或输入数组，按请求返回 JSON 或 SSE。上游固定为官方 HTTPS 接口，强制 `store: false` 与 `stream: true`。普通 JSON 响应提取自完整的 `response.completed` 事件。 |
-| `X-RouterAPI-Profile` 请求头 | 可选。指定本人的已入池连接，失效或模型不匹配时终止。未指定时按模型轮流分配独立请求。成功调用也会在响应头返回选中账号的本地标识。                                     |
+| `X-RouterAPI-Profile` 请求头 | 可选。指定本人的已入池连接，失效或模型不匹配时终止。仅影响本次选择，不改变自动分配顺序。成功调用会在响应头返回选中账号的本地标识。                                   |
 
+- 「个人设置 → 套餐与调度」默认按会话轮询。已有的 `round_robin` 设置升级后自动生效。同一用户、同一模型下，新会话轮流分配给可用账号。同一会话的工具往返、并发请求和后续对话优先复用原账号，空闲 60 分钟、原账号不可用、手动调整分配方式或置顶主号后重新选择。
+- 客户端应为同一会话保持稳定标识。网关依次使用 `session-id`（兼容 `session_id`、`x-session-id`）、`thread-id`（兼容 `thread_id`）、请求体中的 `prompt_cache_key`。都缺失时逐次轮换。绑定保存在服务进程内，重启或容量淘汰后重新分配。换号后丢弃原账号的 `x-codex-turn-state`，无法确认来源的状态也不转发。
 - 只允许本人在同一台电脑上的客户端调用。套餐请求体限制为 16 MiB。HTTP 多轮会话请在 `input` 提交必要的历史。当前不支持 Compact、`previous_response_id`、`store: true`、`temperature` 等选项，详见[官方限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
-- 同一请求只发一次，不重放，不回退到 API Key。上游明确拒绝权限或返回 429 时暂停自动分配，须到号池核对授权与额度后处理。按[官方错误说明](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)检查当前账号及应用限额。客户端也应关闭自动重试。不能通过管理授权为不符合条件的账号开通主授权权限。
+- 默认遇到 401、403 或 429 时暂停整池。仅在明确选择「当次无感自动切换」、未指定账号且上游明确拒绝、尚未产生输出时，才会尝试另一个可用套餐账号。断流和超时不会重放。暂停账号需手动恢复，客户端也应关闭自动重试。按[官方错误说明](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)检查当前账号及应用限额。
 
 #### 在套餐接口使用 Codex 子代理
 
@@ -140,6 +142,8 @@ npm run chatgpt
 5. 在「API 密钥」为每个工具创建独立的工作空间密钥（`rp-` 前缀）。客户端只使用这把密钥。停用或删除密钥会拒绝后续请求并取消关联定时任务，已经发出的请求可能仍会完成并计费。
 6. 进入「接入指南」，选择模型、终端和客户端。Codex CLI 配置按页面指引合并到现有 `config.toml`。复制示例时使用占位密钥。导入 [CC Switch](https://github.com/farion1231/cc-switch/blob/main/docs/guides/deeplink-site-integration-guide-en.md) 或 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/blob/main/src-tauri/src/modules/external_import.rs) 需要本机安装并注册相应协议，确认后会将工作空间密钥交给对应客户端。外部链接可能被系统记录，请只在可信设备操作。浏览器拦截时可手动导入。
 7. 「使用记录」可按时间、密钥、模型、状态等筛选，调整显示列并导出 CSV。仪表盘采用服务端本地时间统计当天数据。使用记录中的时间以浏览器时区展示。
+
+在「使用记录」查看缓存命中率。顶部汇总按所选时间范围计算，筛选后的比例另列在请求明细上方。各时段的趋势提示、单次请求与 CSV 也提供命中率。统计时将上游明确返回的 `usage.input_tokens_details.cached_tokens` 合计除以对应请求的 `usage.input_tokens` 合计，输入已包含缓存。明确返回零命中时显示 `0%`，没有有效输入或缺失缓存明细时显示 `—`。升级前记录为零的缓存数无法区分未上报和零命中，会从比例中排除。核对新策略的效果时，建议只选升级后有完整明细的时段，并在「请求类别」筛选「ChatGPT API」。
 
 **费用边界**　上游为 OpenAI 时，需要 [OpenAI Platform API Key](https://developers.openai.com/api/docs/quickstart)，API 使用独立计费，详见 [Codex 的 API Key 计费说明](https://developers.openai.com/codex/auth/)。此处的 API Key 调度与上面的个人套餐对话各自计量。发起质检、立即测试、定时测试与正常调用都可能产生真实费用。
 

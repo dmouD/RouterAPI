@@ -473,6 +473,9 @@ it('透传白名单 session-id、thread-id 与 x-codex-turn-state 提升缓存�
   expect(app.plan.headers.at(-1)?.['x-custom-secret']).toBeUndefined()
 
   // 2. 客户端显式传 Codex 连字符头 session-id / thread-id / x-codex-turn-state（非流式 JSON 同样透传与回传）
+  app.plan.turnState = 'ts-client-prev-1'
+  const initial = await api(value, 'start', { 'session-id': 'sess-explicit-99' })
+  expect(initial.headers.get('x-codex-turn-state')).toBe('ts-client-prev-1')
   app.plan.turnState = 'ts-upstream-resp-2'
   const viaHeader = await api(value, 'follow-up', {
     'session-id': 'sess-explicit-99',
@@ -492,7 +495,7 @@ it('透传白名单 session-id、thread-id 与 x-codex-turn-state 提升缓存�
   const failedOver = await api(value, 'failover-turn', {
     session_id: 'sess-explicit-99',
     thread_id: 'thread-explicit-99',
-    'x-codex-turn-state': 'ts-stale-from-a',
+    'x-codex-turn-state': 'ts-upstream-resp-2',
   })
   expect(failedOver.status).toBe(200)
   expect(failedOver.headers.get('x-routerapi-profile')).toBe(b)
@@ -500,10 +503,129 @@ it('透传白名单 session-id、thread-id 与 x-codex-turn-state 提升缓存�
   const attempts = app.plan.headers.slice(-2)
   expect(attempts[0]['session-id']).toBe('sess-explicit-99')
   expect(attempts[0]['thread-id']).toBe('thread-explicit-99')
-  expect(attempts[0]['x-codex-turn-state']).toBe('ts-stale-from-a')
+  expect(attempts[0]['x-codex-turn-state']).toBe('ts-upstream-resp-2')
   expect(attempts[1]['session-id']).toBe('sess-explicit-99')
   expect(attempts[1]['thread-id']).toBe('thread-explicit-99')
   expect(attempts[1]['x-codex-turn-state']).toBeUndefined()
+  // 客户端在同一轮中可能继续回传首次拿到的状态。后续首选账号已变，不能再发送给 b。
+  const continuation = await api(value, 'more', {
+    'session-id': 'sess-explicit-99',
+    'x-codex-turn-state': 'ts-client-prev-1',
+  })
+  expect(continuation.headers.get('x-routerapi-profile')).toBe(b)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBeUndefined()
+})
+
+it('默认按会话轮询，重复请求不推进游标，线程优先于变化的缓存键，空闲一小时后重新分配', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const { value } = await addKey()
+  const profile = async (headers: Record<string, string>, key?: string) => {
+    const res = await api(value, 'hello', headers, { prompt_cache_key: key })
+    expect(res.status).toBe(200)
+    return res.headers.get('x-routerapi-profile')
+  }
+  expect(await profile({ 'session-id': 'one' })).toBe(a)
+  expect(await profile({ session_id: 'one' })).toBe(a)
+  expect(await profile({ 'thread-id': 'two' }, 'k1')).toBe(b)
+  expect(await profile({ thread_id: 'two' }, 'k2')).toBe(b)
+  expect(app.plan.headers.at(-1)?.['session-id']).toBe('two')
+  expect(app.plan.inputs.at(-1)).toMatchObject({ prompt_cache_key: 'k2' })
+  expect(await profile({}, 'three')).toBe(a)
+  expect(await profile({ 'x-session-id': 'one' })).toBe(a)
+  expect(await profile({}, 'three')).toBe(a)
+  expect(await profile({ 'x-routerapi-profile': a })).toBe(a)
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 59 * 60000)
+  expect(await profile({}, 'three')).toBe(a)
+  clock.mockReturnValue(start + 61 * 60000)
+  expect(await profile({}, 'three')).toBe(a)
+  expect(await profile({ 'session-id': 'one' })).toBe(b)
+})
+
+it('同一会话并发首轮共用账号，手动置顶后迟到的旧响应不能恢复绑定或轮内状态', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const { value } = await addKey()
+  const ready = gate()
+  const unblock = gate()
+  const headers = { 'session-id': 'parallel' }
+  app.plan.respond = () => {
+    app.plan.respond = undefined
+    ready.resolve()
+    const body = new ReadableStream({
+      async start(controller) {
+        await unblock.promise
+        controller.enqueue(new TextEncoder().encode('{"status":"completed","output":[]}'))
+        controller.close()
+      },
+    })
+    return new Response(body, {
+      headers: { 'content-type': 'application/json', 'x-codex-turn-state': 'late' },
+    })
+  }
+  const pending = api(value, 'start', headers)
+  try {
+    await ready.promise
+    expect((await api(value, 'parallel', headers)).headers.get('x-routerapi-profile')).toBe(a)
+    expect(
+      (await api(value, 'other', { 'session-id': 'other' })).headers.get('x-routerapi-profile'),
+    ).toBe(b)
+    await owner.call(base + 'pool/order', { order: 'priority' })
+    await owner.call(base + 'pool/prioritize', { id: b })
+  } finally {
+    unblock.resolve()
+  }
+  expect((await pending).headers.get('x-routerapi-profile')).toBe(a)
+  const next = await api(value, 'follow-up', { ...headers, 'x-codex-turn-state': 'late' })
+  expect(next.headers.get('x-routerapi-profile')).toBe(b)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBeUndefined()
+})
+
+it('会话内仅复用当前入池账号签发的状态，指定其他账号、移出或重启后不混用', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const { value } = await addKey()
+  const invoke = async (sent: string, next: string, expected: string, pin?: string) => {
+    app.plan.turnState = next
+    const res = await api(
+      value,
+      'turn',
+      {
+        'session-id': 'fixed',
+        'x-codex-turn-state': sent,
+        ...(pin ? { 'x-routerapi-profile': pin } : {}),
+      },
+      { stream: true },
+    )
+    expect(await res.text()).toContain('response.completed')
+    expect(res.headers.get('x-routerapi-profile')).toBe(expected)
+    expect(res.headers.get('x-codex-turn-state')).toBe(next)
+    return app.plan.headers.at(-1)?.['x-codex-turn-state']
+  }
+  expect(await invoke('unknown', 'a1', a)).toBeUndefined()
+  expect(await invoke('a1', 'a2', a)).toBe('a1')
+  expect(await invoke('a1', 'a3', a)).toBe('a1')
+  expect(await invoke('a1', 'b1', b, b)).toBeUndefined()
+  expect(await invoke('b1', 'a4', a)).toBeUndefined()
+  await setPool(a, false)
+  expect(await invoke('a4', 'b2', b)).toBeUndefined()
+  expect(await invoke('b2', 'b3', b)).toBe('b2')
+  await setPool(b, false)
+  await setPool(b)
+  expect(await invoke('b3', 'b4', b)).toBeUndefined()
+  await app.restart()
+  expect(await invoke('b4', 'b5', b)).toBeUndefined()
+})
+
+it('开启故障转移时，非流式请求收到上游部分输出后再报限额也不跨账号重放', async () => {
+  await joinPool()
+  await joinPool('second')
+  const { value } = await addKey()
+  await owner.call(base + 'pool/policy', { policy: 'failover' })
+  const before = app.plan.inputs.length
+  expect((await api(value, 'fail', { 'session-id': 'turn' })).status).toBe(429)
+  expect(app.plan.inputs).toHaveLength(before + 1)
 })
 
 it('按模型轮换已加入的账号，支持显式固定，限额时整池停止分配且只尝试一次', async () => {

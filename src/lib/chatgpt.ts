@@ -110,9 +110,10 @@ export const planPoolOrderMeta: Record<
   { label: string; summary: string; detail: string }
 > = {
   round_robin: {
-    label: '逐次轮流（默认）',
-    summary: '在可用账号间依次轮换',
-    detail: '每次新请求按顺序在所有已入池且可用的账号之间依次轮流分配。',
+    label: '按会话轮询（默认）',
+    summary: '新会话依次分配，同一会话复用原账号',
+    detail:
+      '同一模型的新会话依次分配给可用账号。同一会话复用原账号，空闲 60 分钟或账号不可用时重新分配。未提供会话标识和缓存键时逐次轮换。',
   },
   priority: {
     label: '主号优先',
@@ -124,7 +125,7 @@ export const planPoolOrderMeta: Record<
     label: '智能到期优先（Smart）',
     summary: '优先消耗最快重置且未临限额的账号，支持会话亲和',
     detail:
-      '借鉴 Magpie Smart 策略：将 5 小时窗口已用 ≥ 90% 的账号降档保护，优先分配给余量充裕且周窗口最快重置的账号（重置时间按小时归并防抖），避免到期浪费；带 prompt_cache_key 的同会话在 60 分钟内自动粘住原账号（耗尽或手动切换时释放）。',
+      '优先使用余量充足且周额度最快重置的账号。5 小时窗口已用 ≥ 90% 时降低优先级。同一会话在 60 分钟内复用原账号，接近耗尽或手动切换时重新分配。',
   },
   pace: {
     label: '节奏防浪费（Pace）',

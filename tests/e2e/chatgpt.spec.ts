@@ -81,6 +81,23 @@ test('从我的号池连接套餐，确认用量，选择模型并发送，清�
   await page.getByRole('main').getByRole('link', { name: '使用记录' }).click()
   await expect(page.locator('table')).toContainText('ChatGPT 对话')
   await expect(page.locator('table')).toContainText('ChatGPT 套餐')
+
+  // 成功请求的 12 个输入 Token 中有 2 个命中缓存，限额和中断记录没有输入用量。
+  const rate = page.locator('.usage-stat').filter({ hasText: '缓存命中率' }).locator('strong')
+  await expect(rate).toHaveText('16.7%')
+  const column = await page
+    .getByRole('columnheader', { name: '缓存命中率' })
+    .evaluate((cell: HTMLTableCellElement) => cell.cellIndex)
+  const detail = page.locator('tbody tr').getByRole('cell').nth(column)
+  const filtered = page.locator('.usage-filter-cache strong')
+  const status = page.getByLabel('状态', { exact: true })
+  await chooseOption(status, '200')
+  await expect(detail).toHaveText('16.7%')
+  await expect(filtered).toHaveText('16.7%')
+  await chooseOption(status, '429')
+  await expect(detail).toHaveText('—')
+  await expect(filtered).toHaveText('—')
+  await expect(rate).toHaveText('16.7%')
 })
 
 test('拒绝、仅身份、补授权与切换，退出后重新登录并移除，窄屏深色模式', async ({ page }, info) => {

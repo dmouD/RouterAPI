@@ -152,6 +152,10 @@ it('绑定 ISP 后，主授权、续期、目录、质检、网页与终端对�
 
 it('绑定 ISP 经 SOCKS5H 代理调用套餐 Responses 时双向透传白名单缓存头，且不转发敏感头', async () => {
   const { invoke } = await joinBoundPool()
+  app.plan.turnState = 'ts-proxied-req-1'
+  const initial = await invoke({ 'session-id': 'sess-proxied-1', 'thread-id': 'thread-proxied-1' })
+  expect((await initial.json()).status).toBe('completed')
+  expect(initial.headers.get('x-codex-turn-state')).toBe('ts-proxied-req-1')
   app.plan.turnState = 'ts-proxied-resp-1'
   const first = await invoke(
     {
