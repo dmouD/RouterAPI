@@ -98,6 +98,7 @@ const turnStatePattern = /^[A-Za-z0-9+/=._:-]{1,2048}$/
 
 export type PlanRoutingMeta = {
   sessionId?: string
+  threadId?: string
   turnState?: string
   onResponseHeaders?: (headers: { turnState?: string }) => void
 }
@@ -133,7 +134,9 @@ async function send(
   if (payload) {
     headers.set('Content-Type', 'application/json')
     const sessionId = safeSessionId(meta?.sessionId)
-    if (sessionId) headers.set('session_id', sessionId)
+    if (sessionId) headers.set('session-id', sessionId)
+    const threadId = safeSessionId(meta?.threadId)
+    if (threadId) headers.set('thread-id', threadId)
     const turnState = safeTurnState(meta?.turnState)
     if (turnState) headers.set('x-codex-turn-state', turnState)
   }

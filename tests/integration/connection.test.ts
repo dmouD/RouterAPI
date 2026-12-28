@@ -98,11 +98,11 @@ async function joinBoundPool(mode = 'success') {
       headers: { cookie: owner.cookie(), 'X-RouterAPI': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, model, confirm: true, input: [{ role: 'user', content: 'hi' }] }),
     })
-  const invoke = () =>
+  const invoke = (headers: Record<string, string> = {}, extra: Record<string, unknown> = {}) =>
     fetch(app.base + '/v1/responses', {
       method: 'POST',
-      headers: { authorization: 'Bearer ' + value, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, input: 'hello' }),
+      headers: { authorization: 'Bearer ' + value, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ model, input: 'hello', ...extra }),
     })
   return { id, chat, invoke }
 }
@@ -147,6 +147,37 @@ it('绑定 ISP 后，主授权、续期、目录、质检、网页与终端对�
     '/.well-known/openid-configuration',
     '/api/accounts/oauth/revoke',
   ])
+  expect(app.plan.direct).toEqual([])
+}, 15000)
+
+it('绑定 ISP 经 SOCKS5H 代理调用套餐 Responses 时双向透传白名单缓存头，且不转发敏感头', async () => {
+  const { invoke } = await joinBoundPool()
+  app.plan.turnState = 'ts-proxied-resp-1'
+  const first = await invoke(
+    {
+      'session-id': 'sess-proxied-1',
+      'thread-id': 'thread-proxied-1',
+      'x-codex-turn-state': 'ts-proxied-req-1',
+      Cookie: 'sid=secret',
+      'X-Custom-Secret': 'do-not-send',
+    },
+    { stream: true },
+  )
+  expect(first.status).toBe(200)
+  expect(await first.text()).toContain('response.completed')
+  expect(first.headers.get('x-codex-turn-state')).toBe('ts-proxied-resp-1')
+  expect(app.plan.headers.at(-1)?.['session-id']).toBe('sess-proxied-1')
+  expect(app.plan.headers.at(-1)?.['thread-id']).toBe('thread-proxied-1')
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBe('ts-proxied-req-1')
+  expect(app.plan.headers.at(-1)?.cookie).toBeUndefined()
+  expect(app.plan.headers.at(-1)?.['x-custom-secret']).toBeUndefined()
+
+  app.plan.turnState = 'ts-proxied-resp-2'
+  const viaBody = await invoke({}, { prompt_cache_key: 'body-key-proxied-2' })
+  expect(viaBody.status).toBe(200)
+  expect(viaBody.headers.get('x-codex-turn-state')).toBe('ts-proxied-resp-2')
+  expect(app.plan.headers.at(-1)?.['session-id']).toBe('body-key-proxied-2')
+  expect(app.plan.headers.at(-1)?.['thread-id']).toBeUndefined()
   expect(app.plan.direct).toEqual([])
 }, 15000)
 

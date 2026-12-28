@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import { Problem, requireThat, type Config } from '../config.ts'
 import { isEgressLease } from '../proxy/types.ts'
 import { proxyRequest, type ProxyTarget } from '../transport.ts'
+import { safeSessionId, safeTurnState } from './inference.ts'
 import { issuer, resource, type PlanFetch } from './oauth.ts'
 
 // 只接收套餐客户端生成的请求。代理只决定出口，不能修改目的地或转发浏览器请求头。
@@ -30,11 +31,20 @@ export function proxyFetch(config: Config, line: ProxyTarget): PlanFetch {
         500,
         '不支持此套餐上游请求',
       )
+      const isResponses = url === resource + '/responses' && method === 'POST'
       const headers: Record<string, string> = {}
       const source = new Headers(init.headers)
       for (const name of ['accept', 'authorization', 'content-type']) {
         const value = source.get(name)
         if (value) headers[name] = value
+      }
+      if (isResponses) {
+        const sessionId = safeSessionId(source.get('session-id'))
+        if (sessionId) headers['session-id'] = sessionId
+        const threadId = safeSessionId(source.get('thread-id'))
+        if (threadId) headers['thread-id'] = threadId
+        const turnState = safeTurnState(source.get('x-codex-turn-state'))
+        if (turnState) headers['x-codex-turn-state'] = turnState
       }
       let body: Buffer | undefined
       if (method === 'POST') {
@@ -62,6 +72,10 @@ export function proxyFetch(config: Config, line: ProxyTarget): PlanFetch {
         const raw = res.headers[name]
         const value = Array.isArray(raw) ? raw[0] : raw
         if (typeof value === 'string') responseHeaders.set(name, value)
+      }
+      if (isResponses) {
+        const turnState = safeTurnState(res.headers['x-codex-turn-state'])
+        if (turnState) responseHeaders.set('x-codex-turn-state', turnState)
       }
       const empty = status === 204 || status === 205
       if (empty) res.resume()
