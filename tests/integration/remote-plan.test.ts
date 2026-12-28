@@ -771,7 +771,7 @@ it('支持套餐号池「主号优先」分配与置顶主号，结合单账号�
       body: JSON.stringify({ model, input }),
     })
 
-  // 默认仍为逐次轮流
+  // 默认按会话轮询，未提供会话标识时仍逐次轮换
   expect((await owner.state()).user.planOrder).toBe('round_robin')
   expect((await callPool('rr-1')).headers['x-routerapi-profile']).toBe(a)
   expect((await callPool('rr-2')).headers['x-routerapi-profile']).toBe(b)

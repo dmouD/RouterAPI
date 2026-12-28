@@ -129,7 +129,7 @@ test('个人设置支持切换套餐号池分配方式与三档异常策略并�
   await page.goto('/settings')
   await page.getByRole('button', { name: '套餐与调度', exact: true }).click()
   const orderGroup = page.getByRole('group', { name: /套餐号池分配方式/ })
-  await expect(orderGroup.getByRole('button', { name: /逐次轮流/ })).toHaveAttribute(
+  await expect(orderGroup.getByRole('button', { name: /按会话轮询（默认）/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   )

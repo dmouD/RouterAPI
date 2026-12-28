@@ -5,22 +5,18 @@ import { idField, modelField, Problem, requireThat, type Config } from '../confi
 import { clientIp, json, planAccess, readJson } from '../http.ts'
 import { measure, type LineAttempt } from '../meter.ts'
 import { lineStates, routedLine, type APIKey } from '../repository.ts'
-import {
-  AFFINITY_TTL_MS,
-  decayTokens,
-  orderPlanSeats,
-  type PlanSeatInput,
-} from '../../src/lib/plan-scheduler.ts'
+import { decayTokens, orderPlanSeats, type PlanSeatInput } from '../../src/lib/plan-scheduler.ts'
 import {
   selectOutlet,
   type OutletBinding,
   type PlanPoolOrder,
   type PlanPoolPolicy,
 } from '../../src/lib/workspace.ts'
-import { digest, id, type Store } from '../store.ts'
+import { id, type Store } from '../store.ts'
 import { PlanError, responses, safeSessionId, safeTurnState, type PlanEvent } from './inference.ts'
 import type { Management } from './management.ts'
 import { enabled } from './oauth.ts'
+import { PlanSessions } from './plan-sessions.ts'
 import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
 
@@ -287,8 +283,6 @@ function publicEvent(frame: PlanEvent) {
   return data
 }
 
-const maxAffinityEntries = 2048
-
 function responseTokens(data: unknown): number {
   if (!isRecord(data) || !isRecord(data.usage)) return 1
   const input =
@@ -308,8 +302,7 @@ export class PlanPool {
   private config: Config
   private management: Management
   private cursor = new Map<string, number>()
-  private affinity = new Map<string, { profileId: string; at: number }>()
-  private reorderedAt = new Map<string, number>()
+  private sessions = new PlanSessions()
   private loads = new Map<string, { tokens: number; at: number }>()
   private active = new Set<Request>()
   constructor(db: Store, profiles: Profiles, config: Config, management: Management) {
@@ -355,8 +348,7 @@ export class PlanPool {
   close() {
     for (const request of this.active) request.controller.abort()
     this.cursor.clear()
-    this.affinity.clear()
-    this.reorderedAt.clear()
+    this.sessions.clear()
     this.loads.clear()
   }
   pause(owner: string, profileId: string, status: number, membership?: string) {
@@ -390,7 +382,7 @@ export class PlanPool {
   }
   setOrder(owner: string, order: PlanPoolOrder) {
     this.db.run('UPDATE users SET planOrder=? WHERE id=?', order, owner)
-    this.reorderedAt.set(owner, Date.now())
+    this.sessions.clear(owner)
     return { order }
   }
   prioritize(owner: string, profileId: string) {
@@ -412,8 +404,7 @@ export class PlanPool {
         profileId,
       )
     })
-    // 复刻 Magpie NoteReordered：用户手动置顶主号后，旧会话亲和让位于新的主号选择。
-    this.reorderedAt.set(owner, Date.now())
+    this.sessions.clear(owner)
   }
   private recentTokens(owner: string, profileId: string, now: number) {
     const entry = this.loads.get(owner + ':' + profileId)
@@ -424,45 +415,6 @@ export class PlanPool {
     const entry = this.loads.get(key)
     const tokens = decayTokens(entry?.tokens ?? 0, entry?.at ?? now, now, responseTokens(data))
     this.loads.set(key, { tokens, at: now })
-  }
-  private affinityKey(owner: string, model: string, cacheKey: string) {
-    return `${owner}:${model}:${digest(cacheKey)}`
-  }
-  private affinityFor(
-    owner: string,
-    model: string,
-    cacheKey: string | null | undefined,
-    now: number,
-  ) {
-    const trimmed = cacheKey?.trim()
-    if (!trimmed) return undefined
-    const key = this.affinityKey(owner, model, trimmed)
-    const entry = this.affinity.get(key)
-    if (!entry) return undefined
-    const reordered = this.reorderedAt.get(owner) ?? 0
-    if (now - entry.at > AFFINITY_TTL_MS || entry.at <= reordered) {
-      this.affinity.delete(key)
-      return undefined
-    }
-    return entry.profileId
-  }
-  private rememberAffinity(
-    owner: string,
-    model: string,
-    cacheKey: string | null | undefined,
-    profileId: string,
-    now: number,
-  ) {
-    const trimmed = cacheKey?.trim()
-    if (!trimmed) return
-    const key = this.affinityKey(owner, model, trimmed)
-    this.affinity.delete(key)
-    this.affinity.set(key, { profileId, at: now })
-    while (this.affinity.size > maxAffinityEntries) {
-      const oldest = this.affinity.keys().next().value
-      if (oldest === undefined) break
-      this.affinity.delete(oldest)
-    }
   }
   private members(owner: string, policy = this.policy(owner)) {
     // 整池熔断模式下，任一账号触发限制后停止自动分配，等用户主动处理。
@@ -496,7 +448,7 @@ export class PlanPool {
     pin: string | undefined,
     policy: PlanPoolPolicy,
     order: PlanPoolOrder,
-    cacheKey?: string | null,
+    membership?: string,
   ) {
     const eligible = this.members(owner, policy).filter(
       (m) => m.model === model && (!pin || m.profileId === pin),
@@ -530,24 +482,26 @@ export class PlanPool {
       throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
     }
     if (pin) return [eligible[0]]
-    if (order !== 'round_robin') {
-      const now = Date.now()
-      const sticky = this.affinityFor(owner, model, cacheKey, now)
-      const seats: PlanSeatInput[] = eligible.map((m) => ({
-        id: m.profileId,
-        management: this.management.status(owner, m.profileId),
-        recentTokens: this.recentTokens(owner, m.profileId, now),
-      }))
-      const ordered = orderPlanSeats(seats, order, now, sticky).map((i) => eligible[i])
-      return policy === 'failover' ? ordered : [ordered[0]]
+    const sticky = eligible.find((m) => m.membership === membership)
+    const now = Date.now()
+    let cursor = 0
+    if (order === 'round_robin' && !sticky) {
+      // 只有新会话、原账号不可用或没有会话标识时才推进轮询位置。
+      const key = owner + ':' + model
+      cursor = (this.cursor.get(key) ?? 0) % eligible.length
+      this.cursor.set(key, (cursor + 1) % eligible.length)
     }
-    const key = owner + ':' + model
-    const index = (this.cursor.get(key) ?? 0) % eligible.length
-    this.cursor.set(key, (index + 1) % eligible.length)
-    if (policy === 'failover') {
-      return eligible.slice(index).concat(eligible.slice(0, index))
-    }
-    return [eligible[index]]
+    const seats: PlanSeatInput[] = eligible.map(({ profileId: id }) =>
+      order === 'round_robin'
+        ? { id }
+        : {
+            id,
+            management: this.management.status(owner, id),
+            recentTokens: this.recentTokens(owner, id, now),
+          },
+    )
+    const ordered = orderPlanSeats(seats, order, now, sticky?.profileId, cursor)
+    return (policy === 'failover' ? ordered : ordered.slice(0, 1)).map((i) => eligible[i])
   }
   private checkKey(key: APIKey) {
     requireThat(
@@ -586,18 +540,28 @@ export class PlanPool {
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
     this.checkKey(key)
     const { model, stream } = payload
-    // OpenAI SIWC 的 Prompt Cache 节点亲和依赖 session-id / thread-id 请求头；
-    // 兼容新旧 Codex 拼写，并在反向代理丢弃自定义头时自动回退使用请求体里的合规 prompt_cache_key。
-    const sessionId =
+    // 账号分配优先采用客户端的会话或线程标识，避免变化的缓存键覆盖稳定的线程。
+    const clientSession =
       safeSessionId(req.headers['session-id']) ??
       safeSessionId(req.headers['session_id']) ??
-      safeSessionId(req.headers['x-session-id']) ??
-      safeSessionId(payload.prompt_cache_key)
+      safeSessionId(req.headers['x-session-id'])
     const threadId =
       safeSessionId(req.headers['thread-id']) ?? safeSessionId(req.headers['thread_id'])
+    const sessionId = clientSession ?? threadId ?? safeSessionId(payload.prompt_cache_key)
     const turnState = safeTurnState(req.headers['x-codex-turn-state'])
-    const affinityKey = sessionId ?? threadId ?? payload.prompt_cache_key
-    const candidates = this.select(owner, model, pin, policy, this.order(owner), affinityKey)
+    const session = this.sessions.get(
+      owner,
+      model,
+      clientSession ?? threadId ?? payload.prompt_cache_key,
+    )
+    const candidates = this.select(
+      owner,
+      model,
+      pin,
+      policy,
+      this.order(owner),
+      session?.membership,
+    )
     const deadline = AbortSignal.timeout(this.config.timeout)
     const ip = clientIp(this.config, req)
     let clientClosed = false
@@ -607,8 +571,19 @@ export class PlanPool {
     res.once('close', onClose)
     try {
       for (const [i, candidate] of candidates.entries()) {
-        if (i > 0) this.checkKey(key)
         const { profileId, membership } = candidate
+        if (i > 0) {
+          this.checkKey(key)
+          // 并发请求可能已经暂停了某个候选账号。先复核，避免用失效候选覆盖新的会话绑定。
+          if (
+            !this.members(owner, policy).some(
+              (m) => m.membership === membership && m.model === model,
+            )
+          ) {
+            if (i + 1 < candidates.length) continue
+            throw new Problem(409, '套餐号池已变更，已取消此次调用')
+          }
+        }
         const controller = new AbortController()
         const request = { owner, keyId: key.id, profileId, controller }
         this.active.add(request)
@@ -620,6 +595,9 @@ export class PlanPool {
         let status = 502
         let result: unknown
         let line: LineAttempt | undefined
+        let responseTurnState: string | undefined
+        let outputStarted = false
+        const attempt = session?.begin(membership, !!pin, i === 0 ? turnState : undefined)
         try {
           const access = await this.profiles.access(owner, profileId, {
             membership,
@@ -637,7 +615,6 @@ export class PlanPool {
             409,
             '套餐号池已变更，已取消此次调用',
           )
-          let responseTurnState: string | undefined
           const write = async (frame: PlanEvent) => {
             if (!res.headersSent) {
               res.setHeader('x-routerapi-profile', profileId)
@@ -660,6 +637,13 @@ export class PlanPool {
             signal,
             payload,
             async (frame) => {
+              // 非流式客户端也会在网关内接收 SSE，已开始输出后不能重放到另一账号。
+              if (
+                !['response.created', 'response.queued', 'response.in_progress'].includes(
+                  frame.type,
+                )
+              )
+                outputStarted = true
               if (!stream) return
               // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
               // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
@@ -679,8 +663,7 @@ export class PlanPool {
             {
               sessionId,
               threadId,
-              // 仅在首选账号尝试时附带上一轮的粘性状态，故障转移切到其他账号时不混用旧状态。
-              turnState: i === 0 ? turnState : undefined,
+              turnState: attempt?.turnState,
               onResponseHeaders: ({ turnState: next }) => {
                 responseTurnState = next
               },
@@ -688,9 +671,7 @@ export class PlanPool {
           )
           result = completed
           status = 200
-          const finishedAt = Date.now()
-          this.recordLoad(owner, profileId, completed, finishedAt)
-          if (!pin) this.rememberAffinity(owner, model, affinityKey, profileId, finishedAt)
+          this.recordLoad(owner, profileId, completed, Date.now())
           if (stream) res.end()
           else {
             res.setHeader('x-routerapi-profile', profileId)
@@ -716,6 +697,7 @@ export class PlanPool {
             !pin &&
             [401, 403, 429].includes(status) &&
             i + 1 < candidates.length &&
+            !outputStarted &&
             !res.headersSent &&
             !clientClosed &&
             !deadline.aborted
@@ -753,6 +735,7 @@ export class PlanPool {
           }
           return
         } finally {
+          attempt?.finish(status === 200, responseTurnState)
           this.active.delete(request)
           res.off('close', stop)
           this.management.afterUsage(owner, profileId, status)

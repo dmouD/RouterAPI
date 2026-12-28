@@ -126,7 +126,7 @@ describe('Magpie 风格套餐号池调度算法', () => {
     expect(ids).toEqual(['used15', 'used40Light', 'used40Heavy', 'unknown', 'nearCap'])
   })
 
-  it('会话亲和：非轮流策略下将仍未耗尽的同会话账号置顶，耗尽（tier=2）或逐次轮流时不粘住', () => {
+  it('智能调度优先复用同会话账号，接近耗尽时释放', () => {
     const seats: PlanSeatInput[] = [
       { id: 'a', management: weekAndFive(90, 3, 90, 10) },
       { id: 'b', management: weekAndFive(80, 3, 80, 80) },
@@ -144,12 +144,13 @@ describe('Magpie 风格套餐号池调度算法', () => {
       'b',
       'spent',
     ])
-    // round_robin 不受亲和影响
-    expect(orderPlanSeats(seats, 'round_robin', NOW, 'b').map((i) => seats[i].id)).toEqual([
-      'a',
-      'b',
-      'spent',
-    ])
+  })
+
+  it('轮询从会话账号开始，绑定失效或新会话才按游标选择，后备顺序循环且不重复', () => {
+    const seats = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+    expect(orderPlanSeats(seats, 'round_robin', NOW, 'b', 2)).toEqual([1, 2, 0])
+    expect(orderPlanSeats(seats, 'round_robin', NOW, 'removed', 2)).toEqual([2, 0, 1])
+    expect(orderPlanSeats(seats, 'round_robin', NOW, undefined, 0)).toEqual([0, 1, 2])
   })
 
   it('近期 Token 按 1 小时半衰期平滑衰减', () => {

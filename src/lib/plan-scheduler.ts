@@ -5,7 +5,7 @@ import type { PlanPoolOrder } from './workspace.ts'
 // - 以三层健康分档（充裕 / 速率窗口偏低 / 近乎耗尽）保护短窗口不轻易撞 429，同时保留快重置周额度的消耗机会；
 // - 支持 Smart（最快重置优先）、Pace（每小时剩余额度防浪费 + 10% 带宽防抖）、LeastUsed（余量最充裕）；
 // - 对未知额度或已过重置时间的窗口不做零值或满额猜测；
-// - 结合 prompt_cache_key 的会话亲和（60 分钟缓存窗口）与近期 Token 1 小时半衰期负载。
+// - 结合会话亲和（空闲 60 分钟失效）与近期 Token 1 小时半衰期负载。
 export const LOW_SHARE = 90
 export const USED_SHARE = 98
 export const AFFINITY_TTL_MS = 60 * 60_000
@@ -209,8 +209,14 @@ export function orderPlanSeats(
   strategy: PlanPoolOrder,
   now: number,
   affinityProfileId?: string,
+  cursor = 0,
 ): number[] {
   if (seats.length <= 1) return seats.map((_, i) => i)
+  if (strategy === 'round_robin') {
+    const sticky = seats.findIndex((s) => s.id === affinityProfileId)
+    const start = sticky < 0 ? cursor : sticky
+    return seats.map((_, i) => (start + i) % seats.length)
+  }
   const quotas = seats.map((s) => inspectSeatQuota(s.management, now))
   const tokens = seats.map((s) => Math.max(0, s.recentTokens ?? 0))
 
@@ -225,8 +231,8 @@ export function orderPlanSeats(
     ordered = seats.map((_, i) => i)
   }
 
-  // 非逐次轮流模式下，将仍未耗尽（tier < 2）的会话亲和账号提到首位，提升 Prompt Cache 命中率。
-  if (strategy !== 'round_robin' && affinityProfileId) {
+  // 使用额度排序时，仍未耗尽的会话账号可以优先复用。
+  if (affinityProfileId) {
     const pos = ordered.findIndex(
       (idx) => seats[idx].id === affinityProfileId && quotas[idx].tier < 2,
     )
