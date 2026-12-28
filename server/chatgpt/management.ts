@@ -9,6 +9,9 @@ import { matchAccount, readAccount, verifyAccount, readQuota } from './quota.ts'
 
 const lifetime = 10 * 60000
 const interval = 5 * 60000
+const usageDelay = 2000
+const minSyncInterval = 15000
+const maxAutoReads = 3
 const login = z.object({
   type: z.literal('chatgpt'),
   loginId: z.string().min(1),
@@ -140,6 +143,8 @@ export class Management {
   private pending = new Map<string, Pending>()
   private tasks = new Set<Promise<unknown>>()
   private reads = new Map<string, Promise<void>>()
+  private usage = new Map<string, Pick<Row, 'owner' | 'profileId'>>()
+  private usageTimer?: NodeJS.Timeout
   private cleaning = new Set<string>()
   constructor(db: Store, profiles: Profiles, provider: CodexProvider) {
     this.db = db
@@ -161,7 +166,13 @@ export class Management {
   }
   status(owner: string, profileId: string): Managed | undefined {
     const row = this.row(owner, profileId)
-    if (!row) return
+    if (row) return this.snapshot(row)
+  }
+  snapshots(owner: string) {
+    const rows = this.db.all<Row>('SELECT * FROM chatgpt_management WHERE owner=?', owner)
+    return { profiles: rows.map((row) => ({ id: row.profileId, management: this.snapshot(row) })) }
+  }
+  private snapshot(row: Row): Managed {
     if (!row.nextAt)
       return {
         snapshot: { plan: 'unknown', buckets: [], resetCredits: null },
@@ -239,6 +250,7 @@ export class Management {
     return this.track(this.signOut(slot, owner, profileId))
   }
   private async signOut(slot: string, owner?: string, profileId?: string) {
+    this.usage.delete(slot)
     await this.reads.get(slot)?.catch(() => {})
     let client: CodexClient | undefined
     let proxy: Awaited<ReturnType<Profiles['managementProxy']>>
@@ -565,12 +577,53 @@ export class Management {
       proxy?.release()
     }
   }
+  private eligibleUsage(owner: string, profileId: string) {
+    return this.db.one<Pick<Row, 'slot' | 'checkedAt'>>(
+      "SELECT slot,checkedAt FROM chatgpt_management WHERE owner=? AND profileId=? AND nextAt>0 AND error=''",
+      owner,
+      profileId,
+    )
+  }
+  // 只排队实际使用过的管理授权。模型请求不等待 Codex，也不根据用量或 429 猜测余额。
+  afterUsage(owner: string, profileId: string, status: number) {
+    if (this.closed || (status !== 200 && status !== 429)) return
+    const row = this.eligibleUsage(owner, profileId)
+    if (!row) return
+    this.usage.set(row.slot, { owner, profileId })
+    this.scheduleUsage()
+  }
+  private scheduleUsage() {
+    if (this.closed || this.usageTimer || !this.usage.size) return
+    this.usageTimer = setTimeout(() => {
+      this.usageTimer = undefined
+      try {
+        for (const [slot, { owner, profileId }] of this.usage) {
+          if (this.reads.size >= maxAutoReads) break
+          if (this.reads.has(slot)) continue
+          const row = this.eligibleUsage(owner, profileId)
+          if (row?.slot !== slot) {
+            this.usage.delete(slot)
+            continue
+          }
+          if (Date.now() - row.checkedAt < minSyncInterval) continue
+          void this.refresh(owner, profileId).catch(() => {})
+        }
+      } catch {
+        console.error('套餐调用后未能同步额度，请检查数据库状态')
+      } finally {
+        this.scheduleUsage()
+      }
+    }, usageDelay)
+    this.usageTimer.unref()
+  }
   async refresh(owner: string, profileId: string) {
     const row = this.row(owner, profileId)
     requireThat(row, 409, '请先连接 OS OAuth 管理授权')
     requireThat(row.nextAt > 0, 409, '管理授权已失效，请重新授权')
     let task = this.reads.get(row.slot)
     if (!task) {
+      // 手动或定时同步也能消费待更新项。查询期间又发生的用量留给下一轮。
+      this.usage.delete(row.slot)
       task = this.track(this.query(row).finally(() => this.reads.delete(row.slot)))
       this.reads.set(row.slot, task)
     }
@@ -591,8 +644,9 @@ export class Management {
       now,
     )
     const due = this.db.all<Pick<Row, 'owner' | 'profileId'>>(
-      'SELECT owner,profileId FROM chatgpt_management WHERE nextAt>0 AND nextAt<=? ORDER BY nextAt LIMIT 3',
+      'SELECT owner,profileId FROM chatgpt_management WHERE nextAt>0 AND nextAt<=? ORDER BY nextAt LIMIT ?',
       now,
+      Math.max(0, maxAutoReads - this.reads.size),
     )
     await Promise.allSettled([
       ...stale.map((row) => this.track(this.clear(row.slot))),
@@ -601,6 +655,8 @@ export class Management {
   }
   async close() {
     this.closed = true
+    clearTimeout(this.usageTimer)
+    this.usage.clear()
     for (const sid of this.pending.keys()) this.cancel(sid)
     await Promise.allSettled(this.tasks)
   }

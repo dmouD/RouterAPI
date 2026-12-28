@@ -188,6 +188,11 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+.plan-side .record .quota-summary {
+  display: flex;
+  flex-basis: 100%;
+  margin-top: 0;
+}
 .plan-side .status {
   flex: none;
 }

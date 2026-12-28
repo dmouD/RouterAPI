@@ -192,6 +192,9 @@ export async function readPlanStream(
 }
 
 const mgmt = 'chatgpt/management/'
+const snapshots = z.object({ profiles: z.array(z.object({ id: str, management })) })
+export const quotaSnapshots = (signal: AbortSignal) =>
+  post(mgmt + 'snapshots', {}, snapshots, signal)
 const flowTicket = z.object({
   flow: str,
   until: z.number(),

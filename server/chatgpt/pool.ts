@@ -13,6 +13,7 @@ import {
 } from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, type PlanEvent } from './inference.ts'
+import type { Management } from './management.ts'
 import { enabled } from './oauth.ts'
 import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
@@ -284,12 +285,14 @@ export class PlanPool {
   private db: Store
   private profiles: Profiles
   private config: Config
+  private management: Management
   private cursor = new Map<string, number>()
   private active = new Set<Request>()
-  constructor(db: Store, profiles: Profiles, config: Config) {
+  constructor(db: Store, profiles: Profiles, config: Config, management: Management) {
     this.db = db
     this.profiles = profiles
     this.config = config
+    this.management = management
   }
   set(owner: string, profileId: string, join: boolean) {
     this.db.atomic(() => {
@@ -626,6 +629,7 @@ export class PlanPool {
         } finally {
           this.active.delete(request)
           res.off('close', stop)
+          this.management.afterUsage(owner, profileId, status)
           measure(
             this.db,
             this.config,

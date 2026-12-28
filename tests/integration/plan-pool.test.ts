@@ -1,6 +1,7 @@
 import OpenAI from 'openai'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { client } from './client'
 import { fixture } from './fixture'
@@ -604,6 +605,85 @@ it('双授权阶段仅原会话可查看或确认，校验两边身份并保存�
   expect((await status()).profiles[0].status).toBe('ready')
 })
 
+it(
+  '套餐用量合并同步，只读快照隔离账号，限额后仍按 Codex 的实际返回更新',
+  { timeout: 15000 },
+  async () => {
+    const id = await joinPool()
+    const { value } = await addKey()
+    const other = await guest()
+    const initial = await manageAccount(id)
+    const snapshots = () => owner.call(manage + 'snapshots', {})
+    expect(await snapshots()).toEqual({ profiles: [{ id, management: initial }] })
+    expect(await other.call(manage + 'snapshots', { owner: user.email, id })).toEqual({
+      profiles: [],
+    })
+    await client(app.base).call(manage + 'snapshots', {}, 401)
+    expect(app.codex.reads).toBe(1)
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt)
+    app.codex.used = 61
+    app.codex.balance = '0'
+    const results = await Promise.all([api(value, 'first'), api(value, 'second')])
+    expect(results.map((r) => r.status)).toEqual([200, 200])
+    await pause(2200)
+    expect(app.codex.reads).toBe(1)
+    now.mockReturnValue(initial.checkedAt + 16000)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
+    const latest = (await snapshots()).profiles[0].management
+    expect(latest.checkedAt).toBeGreaterThan(initial.checkedAt)
+    expect(latest.snapshot.buckets[0].balance).toBe('0')
+    expect(latest.snapshot.buckets[0].windows[0].remaining).toBe(39)
+    app.codex.used = 65
+    now.mockReturnValue(latest.checkedAt + 20000)
+    expect((await api(value, 'limited')).status).toBe(429)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(3), { timeout: 5000 })
+    expect((await current()).snapshot.buckets[0].windows[0].remaining).toBe(35)
+    expect(app.plan.inputs).toHaveLength(4)
+  },
+)
+
+it(
+  '质检和对话触发额度同步，失败保留快照并退避，断开授权取消排队更新',
+  { timeout: 15000 },
+  async () => {
+    const id = await connect()
+    const initial = await manageAccount(id)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt + 20000)
+    app.codex.failure = true
+    await check(id)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
+    const stale = await current()
+    expect(stale.error).toContain('自动重试')
+    expect(stale.snapshot).toEqual(initial.snapshot)
+    app.codex.failure = false
+    await check(id)
+    await pause(2200)
+    expect(app.codex.reads).toBe(2)
+    await owner.call(manage + 'refresh', { id })
+    expect(app.codex.reads).toBe(3)
+    const chat = await fetch(app.base + base + 'chat', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie(), 'X-RouterApi': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        model,
+        confirm: true,
+        input: [{ role: 'user', content: 'hello' }],
+      }),
+    })
+    expect(await chat.text()).toContain('"done":true')
+    now.mockReturnValue(Date.now() + 20000)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(4), { timeout: 5000 })
+    await check(id)
+    await owner.call(manage + 'disconnect', { id, confirm: true })
+    now.mockReturnValue(Date.now() + 20000)
+    await pause(2200)
+    expect(app.codex.reads).toBe(4)
+    expect(await owner.call(manage + 'snapshots', {})).toEqual({ profiles: [] })
+  },
+)
+
 it('二次授权拒绝不可信 URL、不同账号和取消结果，保留原连接。刷新失效后停止自动查询', async () => {
   const id = await connect()
   const url = app.codex.url
@@ -746,6 +826,7 @@ it('启用公网源后封闭所有套餐接口与专用密钥导出，连后台�
   await owner.call('/api/keys/create', { name: 'other', scope: 'chatgpt', confirm: true }, 403)
   await owner.call('/api/keys/reveal', { id: key.id }, 403)
   await owner.call(manage + 'refresh', { id }, 403)
+  await owner.call(manage + 'snapshots', {}, 403)
   expect((await api(key.value)).status).toBe(403)
   expect((await api(key.value, 'no')).status).toBe(403)
   expect(app.plan.inputs).toHaveLength(1)

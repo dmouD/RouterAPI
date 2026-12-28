@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test'
+import type { PlanState } from '../../src/lib/chatgpt'
 import { simulatedCallback } from '../integration/plan-fixture'
 import { expect, post, state, test, chooseOption } from './fixture'
 
@@ -536,6 +537,55 @@ test('授权页因套餐权限停留时可停止等待，手动进入独立的 A
   expect(attempts).toEqual(['new', 'new', 'same'])
   expect((await post(page.request, 'chatgpt/status')).profiles).toEqual([])
   expect((await state(page.request)).workspace?.history).toHaveLength(0)
+})
+
+test('号池自动显示新的剩余比例和点数，保留筛选且不触发手动额度查询', async ({ page }) => {
+  await page.clock.install()
+  const checkedAt = Date.now()
+  const primary = { kind: 'primary' as const, minutes: 300, remaining: 73, resetsAt: null }
+  const bucket = { id: 'codex', windows: [primary], balance: '12.50', unlimited: false }
+  const management = {
+    snapshot: { plan: 'plus', buckets: [bucket], resetCredits: null },
+    checkedAt,
+    nextAt: checkedAt + 300000,
+    error: '',
+  }
+  const json: PlanState = {
+    local: true,
+    welcome: false,
+    profiles: [
+      {
+        id: 'a'.repeat(32),
+        email: 'quota@example.org',
+        label: '测试套餐',
+        active: true,
+        status: 'ready',
+        management,
+      },
+    ],
+  }
+  let refreshes = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/chatgpt/management/refresh')) refreshes++
+  })
+  await page.route('**/api/chatgpt/status', (route) => route.fulfill({ json }))
+  await page.route('**/api/chatgpt/management/snapshots', (route) =>
+    route.fulfill({ json: { profiles: [{ id: json.profiles[0].id, management }] } }),
+  )
+  await page.goto('/accounts')
+  const summary = page.locator('.account-list .quota-summary')
+  await expect(summary).toContainText('73%')
+  await expect(summary).toContainText('可用点数 12.50')
+  const search = page.getByLabel('搜索账号')
+  await search.fill('quota')
+  primary.remaining = 51
+  bucket.balance = '0'
+  management.checkedAt += 5000
+  await page.clock.fastForward(6000)
+  await expect(summary).toContainText('51%')
+  await expect(summary).toContainText('可用点数 0')
+  await expect(search).toHaveValue('quota')
+  expect(refreshes).toBe(0)
 })
 
 test('完整双授权、管理额度、质检入池、套餐密钥、接入指南和额度限制恢复', async ({

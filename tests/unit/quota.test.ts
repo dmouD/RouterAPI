@@ -35,10 +35,11 @@ it('额度按标识合并，区分重置时间、其他窗口以及服务端明�
   const t = 1700000000
   const { buckets, resetCredits } = parseQuota(
     {
-      rateLimits: { limitId: 'codex', primary: { usedPercent: 77 } },
+      rateLimits: { limitId: 'codex', primary: { usedPercent: 77 }, credits: { balance: '8.25' } },
       rateLimitsByLimitId: {
         codex: {
           limitId: 'codex',
+          credits: null,
           primary: { usedPercent: 12.6, windowDurationMins: 300, resetsAt: t },
         },
         special: {
@@ -51,6 +52,8 @@ it('额度按标识合并，区分重置时间、其他窗口以及服务端明�
     'plus',
   )
   expect(buckets).toHaveLength(2)
+  expect(buckets[0].balance).toBe('8.25')
+  expect(buckets[1].balance).toBeNull()
   const w = buckets[0].windows[0]
   expect(windowName(w)).toBe('5 小时')
   expect(remainingText(w, t * 1000 - 1)).toBe('87.4%')

@@ -2,23 +2,40 @@ import { formatCheckTime } from '../lib/connection'
 import { remainingText, windowName, type Managed } from '../lib/quota'
 import '../styles/plan-pool.css'
 
+function syncTime(time: number) {
+  return formatCheckTime(time) + ':' + String(new Date(time).getSeconds()).padStart(2, '0')
+}
+
 export function QuotaSummary({ value }: { value: Managed }) {
   const { snapshot, error, checkedAt, nextAt } = value
   const main = snapshot.buckets.find((b) => b.id === 'codex') ?? snapshot.buckets[0]
-  if (!nextAt) return <small className="plan-warning">管理授权需重新连接</small>
+  if (!nextAt)
+    return (
+      <small className="quota-summary">
+        <span className="plan-warning">管理授权需重新连接</span>
+      </small>
+    )
+  const points = main?.unlimited ? '不限' : main?.balance
   return (
     <small className="quota-summary">
-      <strong>{error ? (checkedAt ? '上次同步 · ' : '同步失败 · ') : ''}Codex 剩余</strong>
-      {main?.windows.length ? (
-        main.windows.map((w) => (
-          <span key={w.kind}>
-            {windowName(w)} <b>{remainingText(w)}</b>
-          </span>
-        ))
-      ) : (
-        <span>暂无数据</span>
+      <strong>Codex 剩余</strong>
+      {error && <span className="plan-warning">同步失败</span>}
+      {main?.windows.map((w) => (
+        <span key={w.kind}>
+          {windowName(w)} <b>{remainingText(w)}</b>
+        </span>
+      ))}
+      {points != null && (
+        <span>
+          可用点数 <b>{points}</b>
+        </span>
       )}
-      {checkedAt > 0 && <span>更新于 {formatCheckTime(checkedAt)}</span>}
+      {!main?.windows.length && points == null && <span>暂无数据</span>}
+      {checkedAt > 0 && (
+        <span>
+          {error ? '上次成功同步' : '更新于'} {syncTime(checkedAt)}
+        </span>
+      )}
     </small>
   )
 }
@@ -59,7 +76,7 @@ export function QuotaDetails({ value }: { value: Managed }) {
           )}
         </>
       )}
-      {checkedAt > 0 && <small>上次同步 {formatCheckTime(checkedAt)}</small>}
+      {checkedAt > 0 && <small>上次同步 {syncTime(checkedAt)}</small>}
       <small>Codex 额度仅供参考。RouterAPI 的可用额度请在 ChatGPT 用量页核对。</small>
     </section>
   )

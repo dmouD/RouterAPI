@@ -130,7 +130,7 @@
 .quota-details > p {
   font-size: 12.5px;
 }
-small.plan-warning {
+.quota-summary .plan-warning {
   color: var(--warn);
 }
 .quota-summary {
@@ -139,6 +139,7 @@ small.plan-warning {
   flex-wrap: wrap;
   align-items: center;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .quota-summary b {
   color: var(--fg);

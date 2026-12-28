@@ -24,6 +24,7 @@ export function codexFixture() {
     wait: undefined as Promise<void> | undefined,
     failure: false as boolean | string,
     used: 27,
+    balance: '12.50',
     finish: (ok = true) => reply?.(ok),
   }
   const provider: CodexProvider = {
@@ -83,7 +84,7 @@ export function codexFixture() {
                 resetsAt: Math.ceil(Date.now() / 1000) + 10000,
               },
               secondary: { usedPercent: 89, windowDurationMins: 10080, resetsAt: null },
-              credits: { balance: '12.50', unlimited: false },
+              credits: { balance: stats.balance, unlimited: false },
               private: 'private-bucket',
             }
             return {

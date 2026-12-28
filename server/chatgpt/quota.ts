@@ -94,7 +94,11 @@ export function parseQuota(raw: unknown, plan: string): Quota {
   if (main) entries.set(main.limitId ?? 'codex', main)
   for (const [key, bucket] of Object.entries(all ?? {})) {
     const id = bucket.limitId ?? bucketId.safeParse(key).data
-    if (id) entries.set(id, bucket)
+    // 同一响应的分组数据可能只给窗口，点数仍在主条目中。仅合并相同的限额组。
+    if (id) {
+      const prior = entries.get(id)
+      entries.set(id, { ...prior, ...bucket, credits: bucket.credits ?? prior?.credits })
+    }
   }
   if (!entries.size && !rateLimitResetCredits) {
     throw new CodexError(502, 'Codex 暂未返回额度数据', 'quota_empty')
