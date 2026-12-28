@@ -48,6 +48,7 @@ export function planFixture() {
     modelsWait: undefined as Promise<void> | undefined,
     quality: 'match',
     inputs: [] as unknown[],
+    respond: undefined as ((payload: Record<string, unknown>) => Response) | undefined,
     limitCount: 0,
     refreshError: '',
     revokeWait: undefined as Promise<void> | undefined,
@@ -186,6 +187,7 @@ export function planFixture() {
     if (url === api + '/responses') {
       const payload = JSON.parse(String(init.body))
       stats.inputs.push(payload)
+      if (stats.respond) return stats.respond(payload)
       const unsupportedItem = Array.isArray(payload.input)
         ? payload.input.find(
             (item: { type?: string }) =>

@@ -14,6 +14,7 @@ import {
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, type PlanEvent } from './inference.ts'
 import { enabled } from './oauth.ts'
+import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
 
 const record = z.record(z.string(), z.unknown())
@@ -64,6 +65,7 @@ const baselineInputTypes = new Set([
   'custom_tool_call',
   'custom_tool_call_output',
   'web_search_call',
+  'additional_tools',
   'item_reference',
   'compaction',
 ])
@@ -75,15 +77,20 @@ const baselineContentTypes = new Set([
   'refusal',
 ])
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function downgradePlainAgentMessage(item: Record<string, unknown>): Record<string, unknown> | null {
-  if (!Array.isArray(item.content) || !item.content.length) return null
+  if (item.encrypted_content != null) return null
+  const parts =
+    typeof item.content === 'string' ? [{ type: 'input_text', text: item.content }] : item.content
+  if (!Array.isArray(parts) || !parts.length) return null
   const texts: string[] = []
-  for (const part of item.content) {
-    if (!isRecord(part) || part.type !== 'input_text' || typeof part.text !== 'string') return null
+  for (const part of parts) {
+    if (
+      !isRecord(part) ||
+      part.encrypted_content != null ||
+      (part.type !== 'input_text' && part.type !== 'output_text') ||
+      typeof part.text !== 'string'
+    )
+      return null
     texts.push(part.text)
   }
   const body = texts.join('\n')
@@ -137,7 +144,7 @@ export function normalizePlanInput(turns: Record<string, unknown>[]) {
   return { input: normalized, reasoningEffort }
 }
 
-// 仅在 OpenAI 返回 subscription_sharing_unsupported_capability · input 时提取非敏感结构标签，
+// 上游拒绝输入或未细分不支持的能力时，仅提取非敏感结构标签，
 // 不包含任何正文、参数值、URL 或密钥，便于定位具体是哪类输入项触发了限制。
 export function inspectInputCapabilities(turns: Record<string, unknown>[]): string[] {
   const tags = new Set<string>()
@@ -192,19 +199,25 @@ function parseRequest(body: unknown) {
     const key = extra.find((k) => /^[a-z_]{1,40}$/.test(k))
     throw new Problem(400, '套餐请求不支持该字段' + (key ? '（' + key + '）' : ''))
   }
-  const { client_metadata: _ignored, ...value } = input.parse(raw)
-  if (typeof value.input === 'string') {
-    return { ...value, input: [{ role: 'user', content: value.input }] }
-  }
-  const normalized = normalizePlanInput(value.input)
-  requireThat(normalized.input.length > 0, 400, '套餐请求缺少有效的对话输入')
+  // 套餐不接收客户端元数据或缓存保留期限，保留可用的 prompt_cache_key。
+  const {
+    client_metadata: _ignored,
+    prompt_cache_retention: _retention,
+    ...value
+  } = input.parse(raw)
+  const normalized = normalizePlanInput(
+    typeof value.input === 'string' ? [{ role: 'user', content: value.input }] : value.input,
+  )
+  const { tools, input: turns } = normalizePlanTools(value, normalized.input)
+  requireThat(turns.length > 0, 400, '套餐请求缺少有效的对话输入')
   const reasoning = normalized.reasoningEffort
     ? { ...(value.reasoning ?? {}), effort: normalized.reasoningEffort }
     : value.reasoning
   return {
     ...value,
     ...(reasoning !== undefined ? { reasoning } : {}),
-    input: normalized.input,
+    tools,
+    input: turns,
   }
 }
 type Member = { profileId: string; membership: string; model: string }
@@ -234,7 +247,9 @@ const resultFields = new Set([
   'metadata',
 ])
 function publicResult(data: Record<string, unknown>) {
-  return Object.fromEntries(Object.entries(data).filter(([key]) => resultFields.has(key)))
+  const result = Object.fromEntries(Object.entries(data).filter(([key]) => resultFields.has(key)))
+  if (Array.isArray(result.output)) result.output = result.output.map(normalizeAgentCall)
+  return result
 }
 const eventFields = new Set([
   'type',
@@ -260,6 +275,7 @@ const eventFields = new Set([
 ])
 function publicEvent(frame: PlanEvent) {
   const data = Object.fromEntries(Object.entries(frame).filter(([key]) => eventFields.has(key)))
+  if (frame.type === 'response.output_item.done') data.item = normalizeAgentCall(frame.item)
   if (frame.response) data.response = publicResult(frame.response)
   return data
 }
@@ -517,8 +533,7 @@ export class PlanPool {
             409,
             '套餐号池已变更，已取消此次调用',
           )
-          const completed = await responses(network, token, signal, payload, async (frame) => {
-            if (!stream) return
+          const write = async (frame: PlanEvent) => {
             if (!res.headersSent) {
               res.setHeader('x-routerapi-profile', profileId)
               res.writeHead(200, {
@@ -532,6 +547,19 @@ export class PlanPool {
               )
             )
               await once(res, 'drain', { signal })
+          }
+          const completed = await responses(network, token, signal, payload, async (frame) => {
+            if (!stream) return
+            // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
+            // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
+            const output = frame.response?.output
+            if (!res.headersSent && frame.type === 'response.completed' && Array.isArray(output)) {
+              for (const [index, item] of output.entries()) {
+                if (isRecord(item) && (item.status === undefined || item.status === 'completed'))
+                  await write({ type: 'response.output_item.done', output_index: index, item })
+              }
+            }
+            await write(frame)
           })
           result = completed
           status = 200
@@ -566,7 +594,7 @@ export class PlanPool {
           const upstream = error instanceof PlanError ? error : undefined
           const capabilityHint =
             upstream?.code === 'subscription_sharing_unsupported_capability' &&
-            upstream.param === 'input'
+            (!upstream.param || /^input(?:$|[.\[])/.test(upstream.param))
               ? inspectInputCapabilities(payload.input)
               : []
           const baseMessage =

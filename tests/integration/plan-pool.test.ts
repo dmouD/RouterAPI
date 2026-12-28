@@ -149,9 +149,9 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
   expect(codexReply.status).toBe(200)
   expect(app.plan.inputs.at(-1)).not.toHaveProperty('client_metadata')
   expect(app.plan.inputs.at(-1)).toMatchObject({
-    prompt_cache_retention: '24h',
-    tools: [{ type: 'tool_search' }, { type: 'apply_patch' }],
+    tools: [{ type: 'apply_patch' }],
   })
+  expect(app.plan.inputs.at(-1)).not.toHaveProperty('prompt_cache_retention')
   const subagentReply = await api(
     key.value,
     [
@@ -248,6 +248,206 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
     /hello secret|private-|fixture-access|person@example|oaiapp_/,
   )
   expect(app.calls).toEqual([])
+})
+
+it('Codex 能从套餐流式调用派发明文任务，在子代理与父会话之间保留任务和回复', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const tools = [
+    {
+      type: 'namespace',
+      name: 'collaboration',
+      tools: [
+        {
+          type: 'function',
+          name: 'spawn_agent',
+          parameters: {
+            type: 'object',
+            properties: { message: { type: 'string' } },
+          },
+        },
+      ],
+    },
+  ]
+  const declaration = { type: 'additional_tools', role: 'developer', tools }
+  const task = '请核对这个例子中的路径。'
+  const call = {
+    type: 'function_call',
+    namespace: 'collaboration',
+    name: 'spawn_agent',
+    call_id: 'call_spawn',
+    id: 'fc_spawn',
+    status: 'completed',
+    arguments: JSON.stringify({ task_name: 'worker', message: task }),
+  }
+  const completed = { id: 'resp_spawn', status: 'completed', output: [call] }
+  app.plan.respond = () =>
+    new Response(
+      [
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { ...call, arguments: '', status: 'in_progress' },
+        },
+        { type: 'response.output_item.done', output_index: 0, item: call },
+        { type: 'response.completed', response: completed },
+      ]
+        .map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n')
+        .join(''),
+      {
+        headers: { 'Content-Type': 'text/event-stream' },
+      },
+    )
+  const history = [
+    { ...declaration, tools: [...tools, { type: 'tool_search', execution: 'client' }] },
+    { role: 'user', content: '派发任务' },
+  ]
+  const reply = await api(value, history, {}, { stream: true })
+  expect(reply.status).toBe(200)
+  const frames = (await reply.text())
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)))
+  const done = frames.filter((frame) => frame.type === 'response.output_item.done')
+  expect(done).toHaveLength(1)
+  expect(done[0].item).toEqual({ ...call, encrypted_function_args: [] })
+  expect(frames.at(-1).response.output).toEqual([done[0].item])
+  expect(app.plan.inputs.at(-1)).toMatchObject({ input: [declaration, history[1]] })
+
+  app.plan.respond = undefined
+  const assignment = JSON.parse(done[0].item.arguments).message
+  const child = await api(value, [
+    ...history,
+    call,
+    { type: 'function_call_output', call_id: call.call_id, output: 'aborted' },
+    {
+      type: 'agent_message',
+      author: '/root',
+      recipient: '/root/worker',
+      content: [{ type: 'input_text', text: 'Message Type: NEW_TASK\nPayload:\n' + assignment }],
+    },
+  ])
+  expect(child.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [
+      declaration,
+      history[1],
+      call,
+      { call_id: call.call_id },
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining(task) }],
+      },
+    ],
+  })
+  const result = (await child.json()).output[0].content[0].text
+  const parent = await api(value, [
+    ...history,
+    call,
+    { type: 'function_call_output', call_id: call.call_id, output: '{"task_name":"/root/worker"}' },
+    {
+      type: 'agent_message',
+      author: '/root/worker',
+      recipient: '/root',
+      content: [{ type: 'output_text', text: result }],
+    },
+  ])
+  expect(parent.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [
+      declaration,
+      history[1],
+      call,
+      { call_id: call.call_id },
+      {
+        role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining(result) }],
+      },
+    ],
+  })
+  expect(app.plan.inputs).toHaveLength(4)
+  expect(JSON.stringify((await owner.state()).history)).not.toContain(task)
+})
+
+it('套餐上游只返回完整结果时，流式客户端也能收到协作调用，普通 JSON 保持相同标记', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const call = {
+    type: 'function_call',
+    namespace: 'collaboration',
+    name: 'send_message',
+    call_id: 'call_reply',
+    arguments: JSON.stringify({ target: '/root', message: '核对完成' }),
+  }
+  const result = {
+    id: 'resp_reply',
+    status: 'completed',
+    output: [call],
+    private: 'private-result',
+  }
+  const expected = { ...call, encrypted_function_args: [] }
+  app.plan.respond = () => Response.json(result)
+  const json = await (await api(value, 'reply')).json()
+  expect(json.output).toEqual([expected])
+  expect(json).not.toHaveProperty('private')
+  for (const kind of ['json', 'sse']) {
+    if (kind === 'sse') {
+      app.plan.respond = () =>
+        new Response(
+          'data: ' + JSON.stringify({ type: 'response.completed', response: result }) + '\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+    }
+    const stream = await (await api(value, 'reply', {}, { stream: true })).text()
+    expect(stream).not.toContain('private-result')
+    expect(
+      stream
+        .split('\n')
+        .filter((line) => line.startsWith('data: '))
+        .map((line) => JSON.parse(line.slice(6))),
+    ).toEqual([
+      { type: 'response.output_item.done', output_index: 0, item: expected },
+      {
+        type: 'response.completed',
+        response: { id: result.id, status: result.status, output: [expected] },
+      },
+    ])
+  }
+})
+
+it('套餐拒绝混合密文且未给出具体输入位置时仍提供脱敏诊断，不丢弃任务或重放', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const input = [
+    {
+      type: 'agent_message',
+      content: [
+        { type: 'input_text', text: 'private-task' },
+        { type: 'encrypted_content', encrypted_content: 'opaque' },
+      ],
+    },
+  ]
+  for (const param of [undefined, 'input[0].content']) {
+    app.plan.respond = () =>
+      Response.json(
+        {
+          error: {
+            code: 'subscription_sharing_unsupported_capability',
+            param,
+            message: 'private-upstream',
+          },
+        },
+        { status: 400 },
+      )
+    const response = await api(value, input)
+    expect(response.status).toBe(400)
+    const detail = await response.text()
+    expect(detail).toContain('agent_message:encrypted_content')
+    expect(detail).not.toMatch(/private-|opaque/)
+    expect(app.plan.inputs.at(-1)).toMatchObject({ input })
+  }
+  expect(app.plan.inputs).toHaveLength(3)
 })
 
 it('按模型轮换已加入的账号，支持显式固定，限额时整池停止分配且只尝试一次', async () => {
