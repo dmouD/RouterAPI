@@ -18,7 +18,7 @@ import {
   type PlanPoolPolicy,
 } from '../../src/lib/workspace.ts'
 import { digest, id, type Store } from '../store.ts'
-import { PlanError, responses, type PlanEvent } from './inference.ts'
+import { PlanError, responses, safeSessionId, safeTurnState, type PlanEvent } from './inference.ts'
 import type { Management } from './management.ts'
 import { enabled } from './oauth.ts'
 import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
@@ -586,14 +586,15 @@ export class PlanPool {
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
     this.checkKey(key)
     const { model, stream } = payload
-    const candidates = this.select(
-      owner,
-      model,
-      pin,
-      policy,
-      this.order(owner),
-      payload.prompt_cache_key,
-    )
+    // OpenAI SIWC 的 Prompt Cache 节点亲和依赖 session_id 请求头；
+    // 当反向代理（如默认 Nginx）丢弃下划线头时，自动回退使用请求体里的合规 prompt_cache_key。
+    const sessionId =
+      safeSessionId(req.headers['session_id']) ??
+      safeSessionId(req.headers['x-session-id']) ??
+      safeSessionId(payload.prompt_cache_key)
+    const turnState = safeTurnState(req.headers['x-codex-turn-state'])
+    const affinityKey = sessionId ?? payload.prompt_cache_key
+    const candidates = this.select(owner, model, pin, policy, this.order(owner), affinityKey)
     const deadline = AbortSignal.timeout(this.config.timeout)
     const ip = clientIp(this.config, req)
     let clientClosed = false
@@ -633,9 +634,11 @@ export class PlanPool {
             409,
             '套餐号池已变更，已取消此次调用',
           )
+          let responseTurnState: string | undefined
           const write = async (frame: PlanEvent) => {
             if (!res.headersSent) {
               res.setHeader('x-routerapi-profile', profileId)
+              if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
               res.writeHead(200, {
                 'Content-Type': 'text/event-stream; charset=utf-8',
                 'X-Accel-Buffering': 'no',
@@ -648,28 +651,46 @@ export class PlanPool {
             )
               await once(res, 'drain', { signal })
           }
-          const completed = await responses(network, token, signal, payload, async (frame) => {
-            if (!stream) return
-            // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
-            // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
-            const output = frame.response?.output
-            if (!res.headersSent && frame.type === 'response.completed' && Array.isArray(output)) {
-              for (const [index, item] of output.entries()) {
-                if (isRecord(item) && (item.status === undefined || item.status === 'completed'))
-                  await write({ type: 'response.output_item.done', output_index: index, item })
+          const completed = await responses(
+            network,
+            token,
+            signal,
+            payload,
+            async (frame) => {
+              if (!stream) return
+              // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
+              // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
+              const output = frame.response?.output
+              if (
+                !res.headersSent &&
+                frame.type === 'response.completed' &&
+                Array.isArray(output)
+              ) {
+                for (const [index, item] of output.entries()) {
+                  if (isRecord(item) && (item.status === undefined || item.status === 'completed'))
+                    await write({ type: 'response.output_item.done', output_index: index, item })
+                }
               }
-            }
-            await write(frame)
-          })
+              await write(frame)
+            },
+            {
+              sessionId,
+              // 仅在首选账号尝试时附带上一轮的粘性状态，故障转移切到其他账号时不混用旧状态。
+              turnState: i === 0 ? turnState : undefined,
+              onResponseHeaders: ({ turnState: next }) => {
+                responseTurnState = next
+              },
+            },
+          )
           result = completed
           status = 200
           const finishedAt = Date.now()
           this.recordLoad(owner, profileId, completed, finishedAt)
-          if (!pin)
-            this.rememberAffinity(owner, model, payload.prompt_cache_key, profileId, finishedAt)
+          if (!pin) this.rememberAffinity(owner, model, affinityKey, profileId, finishedAt)
           if (stream) res.end()
           else {
             res.setHeader('x-routerapi-profile', profileId)
+            if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
             json(res, publicResult(completed))
           }
           return

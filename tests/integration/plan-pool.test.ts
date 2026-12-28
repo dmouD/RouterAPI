@@ -451,6 +451,56 @@ it('套餐拒绝混合密文且未给出具体输入位置时仍提供脱敏诊�
   expect(app.plan.inputs).toHaveLength(3)
 })
 
+it('透传白名单 session_id 与 x-codex-turn-state 提升缓存命中，缺头时回退 prompt_cache_key，不转发凭据头', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const { value } = await addKey()
+  await owner.call('/api/chatgpt/pool/order', { order: 'priority' })
+  await owner.call('/api/chatgpt/pool/policy', { policy: 'failover' })
+
+  // 1. 客户端仅传 prompt_cache_key（如反向代理丢失下划线 session_id 头），服务端自动补发 session_id 头并回传上游 turn-state
+  app.plan.turnState = 'ts-upstream-resp-1'
+  const viaBody = await api(
+    value,
+    'hello',
+    { Cookie: 'session=do-not-forward', 'X-Custom-Secret': 'secret' },
+    { prompt_cache_key: 'thread-from-body-1', stream: true },
+  )
+  expect(viaBody.status).toBe(200)
+  expect(viaBody.headers.get('x-codex-turn-state')).toBe('ts-upstream-resp-1')
+  expect(app.plan.headers.at(-1)?.session_id).toBe('thread-from-body-1')
+  expect(app.plan.headers.at(-1)?.cookie).toBeUndefined()
+  expect(app.plan.headers.at(-1)?.['x-custom-secret']).toBeUndefined()
+
+  // 2. 客户端显式传 session_id 与 x-codex-turn-state（非流式 JSON 同样透传与回传），并驱动本机亲和
+  app.plan.turnState = 'ts-upstream-resp-2'
+  const viaHeader = await api(value, 'follow-up', {
+    session_id: 'sess-explicit-99',
+    'x-codex-turn-state': 'ts-client-prev-1',
+  })
+  expect(viaHeader.status).toBe(200)
+  expect(viaHeader.headers.get('x-routerapi-profile')).toBe(a)
+  expect(viaHeader.headers.get('x-codex-turn-state')).toBe('ts-upstream-resp-2')
+  expect(app.plan.headers.at(-1)?.session_id).toBe('sess-explicit-99')
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBe('ts-client-prev-1')
+
+  // 3. 故障转移切到第二个账号 b 时，保留 session_id 但不把旧账号 a 的 x-codex-turn-state 混用给 b
+  app.plan.limitCount = 1
+  app.plan.turnState = 'ts-upstream-resp-3'
+  const failedOver = await api(value, 'failover-turn', {
+    session_id: 'sess-explicit-99',
+    'x-codex-turn-state': 'ts-stale-from-a',
+  })
+  expect(failedOver.status).toBe(200)
+  expect(failedOver.headers.get('x-routerapi-profile')).toBe(b)
+  expect(failedOver.headers.get('x-codex-turn-state')).toBe('ts-upstream-resp-3')
+  const attempts = app.plan.headers.slice(-2)
+  expect(attempts[0].session_id).toBe('sess-explicit-99')
+  expect(attempts[0]['x-codex-turn-state']).toBe('ts-stale-from-a')
+  expect(attempts[1].session_id).toBe('sess-explicit-99')
+  expect(attempts[1]['x-codex-turn-state']).toBeUndefined()
+})
+
 it('按模型轮换已加入的账号，支持显式固定，限额时整池停止分配且只尝试一次', async () => {
   const a = await joinPool()
   const b = await joinPool('second')

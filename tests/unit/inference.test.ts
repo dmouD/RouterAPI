@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { PlanError, respond, responses, type PlanEvent } from '../../server/chatgpt/inference'
+import {
+  PlanError,
+  respond,
+  responses,
+  safeSessionId,
+  safeTurnState,
+  type PlanEvent,
+} from '../../server/chatgpt/inference'
 import type { PlanFetch } from '../../server/chatgpt/oauth'
 import { inspectInputCapabilities, normalizePlanInput } from '../../server/chatgpt/pool'
 
@@ -302,4 +309,44 @@ test('normalizePlanInput 降级纯文本 agent_message、折叠 configuration_up
     'input_image:detail_original',
     'function_call:namespace',
   ])
+})
+
+test('safeSessionId 与 safeTurnState 严格校验路由头，responses 仅透传白名单缓存头', async () => {
+  expect(safeSessionId('550e8400-e29b-41d4-a716-446655440000')).toBe(
+    '550e8400-e29b-41d4-a716-446655440000',
+  )
+  expect(safeSessionId('bad session\r\nX-Inject: 1')).toBeUndefined()
+  expect(safeSessionId('a'.repeat(129))).toBeUndefined()
+  expect(safeTurnState('ts_v1.abc+def/ghi=123:456')).toBe('ts_v1.abc+def/ghi=123:456')
+  expect(safeTurnState('bad value with space')).toBeUndefined()
+
+  let sentHeaders: Headers | undefined
+  const network: PlanFetch = async (_url, init) => {
+    sentHeaders = new Headers(init.headers)
+    return new Response(JSON.stringify({ id: 'resp_cache_hdr', status: 'completed', output: [] }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-codex-turn-state': 'turn-state-next-123',
+      },
+    })
+  }
+  let receivedTurnState: string | undefined
+  await responses(
+    network,
+    'test-token',
+    AbortSignal.timeout(5000),
+    { model: 'test-model', input: [{ role: 'user', content: 'hi' }] },
+    async () => {},
+    {
+      sessionId: 'sess-abc-123',
+      turnState: 'turn-state-prev-456',
+      onResponseHeaders: ({ turnState }) => {
+        receivedTurnState = turnState
+      },
+    },
+  )
+  expect(sentHeaders?.get('session_id')).toBe('sess-abc-123')
+  expect(sentHeaders?.get('x-codex-turn-state')).toBe('turn-state-prev-456')
+  expect(receivedTurnState).toBe('turn-state-next-123')
 })

@@ -48,6 +48,8 @@ export function planFixture() {
     modelsWait: undefined as Promise<void> | undefined,
     quality: 'match',
     inputs: [] as unknown[],
+    headers: [] as Record<string, string>[],
+    turnState: '',
     respond: undefined as ((payload: Record<string, unknown>) => Response) | undefined,
     limitCount: 0,
     refreshError: '',
@@ -187,6 +189,7 @@ export function planFixture() {
     if (url === api + '/responses') {
       const payload = JSON.parse(String(init.body))
       stats.inputs.push(payload)
+      stats.headers.push(Object.fromEntries(new Headers(init.headers).entries()))
       if (stats.respond) return stats.respond(payload)
       const unsupportedItem = Array.isArray(payload.input)
         ? payload.input.find(
@@ -275,7 +278,12 @@ export function planFixture() {
             else controller.close()
           },
         }),
-        { headers: { 'Content-Type': 'text/event-stream' } },
+        {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            ...(stats.turnState ? { 'x-codex-turn-state': stats.turnState } : {}),
+          },
+        },
       )
     }
     throw Error('发现未声明的网络请求')
