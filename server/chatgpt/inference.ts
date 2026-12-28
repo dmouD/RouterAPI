@@ -93,17 +93,50 @@ function upstreamError(response: Response, data: unknown) {
   return error
 }
 
+const sessionIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/
+const turnStatePattern = /^[A-Za-z0-9+/=._:-]{1,2048}$/
+
+export type PlanRoutingMeta = {
+  sessionId?: string
+  turnState?: string
+  onResponseHeaders?: (headers: { turnState?: string }) => void
+}
+
+function firstHeader(value: string | string[] | null | undefined): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim()
+  return ''
+}
+
+// 仅放行合规的缓存路由标识与轮内状态令牌，拒绝空白、换行或任意凭据头透传。
+export function safeSessionId(value: string | string[] | null | undefined): string | undefined {
+  const raw = firstHeader(value)
+  return raw && sessionIdPattern.test(raw) ? raw : undefined
+}
+
+export function safeTurnState(value: string | string[] | null | undefined): string | undefined {
+  const raw = firstHeader(value)
+  return raw && turnStatePattern.test(raw) ? raw : undefined
+}
+
 async function send(
   network: PlanFetch,
   token: string,
   signal: AbortSignal,
   payload?: Record<string, unknown>,
+  meta?: PlanRoutingMeta,
 ) {
   const headers = new Headers({
     Authorization: 'Bearer ' + token,
     Accept: payload ? 'text/event-stream' : 'application/json',
   })
-  if (payload) headers.set('Content-Type', 'application/json')
+  if (payload) {
+    headers.set('Content-Type', 'application/json')
+    const sessionId = safeSessionId(meta?.sessionId)
+    if (sessionId) headers.set('session_id', sessionId)
+    const turnState = safeTurnState(meta?.turnState)
+    if (turnState) headers.set('x-codex-turn-state', turnState)
+  }
   const response = await network(resource + (payload ? '/responses' : '/models'), {
     method: payload ? 'POST' : 'GET',
     headers,
@@ -256,8 +289,12 @@ export async function responses(
   signal: AbortSignal,
   payload: Record<string, unknown>,
   write: (event: PlanEvent) => Promise<void>,
+  meta?: PlanRoutingMeta,
 ) {
-  const response = await send(network, token, signal, payload)
+  const response = await send(network, token, signal, payload, meta)
+  meta?.onResponseHeaders?.({
+    turnState: safeTurnState(response.headers.get('x-codex-turn-state')),
+  })
   const media = safeMediaType(response.headers.get('content-type'))
   if (media === 'application/json') {
     if (!response.body) throw nonStreamError(response, media, '空响应体')
