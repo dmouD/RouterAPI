@@ -35,6 +35,11 @@ export type LineRow = {
 }
 export type APIKey = Identity & { active: number; sealed: string; scope: 'api' | 'chatgpt' }
 export type JobRow = { owner: string; config: string; next: number; error: string }
+type UsageRow = Omit<Usage, 'stream' | 'variant' | 'cacheReported'> & {
+  stream: number
+  variant: number
+  cacheReported: number | null
+}
 
 export function lineById(db: Store, owner: string, lineId: string, healthy = true) {
   const row = db.one<LineRow>('SELECT * FROM lines WHERE owner=? AND id=?', owner, lineId)
@@ -152,12 +157,18 @@ export function publicState(
     view.history === 'none'
       ? []
       : db
-          .all<Usage>(
+          .all<UsageRow>(
             'SELECT * FROM usage WHERE owner=? ORDER BY time DESC,rowid DESC' +
               (view.history === 'all' ? '' : ' LIMIT 100'),
             owner,
           )
-          .map((h) => ({ ...h, stream: !!h.stream, variant: !!h.variant }))
+          .map((h) => ({
+            ...h,
+            stream: !!h.stream,
+            variant: !!h.variant,
+            // 旧记录的缓存数为零时，无法区分上游未报告和明确的零命中。
+            cacheReported: h.cacheReported === null ? h.cached > 0 : !!h.cacheReported,
+          }))
   const totals = db.one<Workspace['totals']>(
     `SELECT count(*) AS requests,coalesce(sum(input+output),0) AS tokens,
     count(*) FILTER(WHERE time>=?) AS todayRequests,coalesce(sum(input+output) FILTER(WHERE time>=?),0) AS todayTokens FROM usage WHERE owner=?`,

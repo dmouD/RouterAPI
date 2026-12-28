@@ -4,12 +4,15 @@ import { ManageUsage } from '../components/PlanChat'
 import { useWorkspace } from '../components/Workspace'
 import { Choices, Modal, PageTitle, Refresh, Select, Skeleton } from '../components/ui'
 import {
+  addCacheUsage,
   allColumns,
+  cacheTotals,
   columns,
   cost,
   distribution,
   exportUsage,
   intervals,
+  share,
   summary,
   tokens,
   within,
@@ -21,20 +24,26 @@ import '../styles/usage.css'
 
 type Metric = '按 Token' | '按估算费用'
 
+function cacheNote(cached: number, cacheInput: number) {
+  return cacheInput
+    ? `缓存 ${cached.toLocaleString()} / 输入 ${cacheInput.toLocaleString()} · 仅统计已上报数据`
+    : '仅统计已上报数据'
+}
+
 function Trend({ history }: { history: Record[] }) {
   const [granularity, setGranularity] = useState('按小时')
   const hourly = granularity === '按小时'
   const buckets = new Map<
     number,
-    { input: number; output: number; cached: number; count: number }
+    { input: number; output: number; cached: number; cacheInput: number; count: number }
   >()
   for (const h of history) {
     const date = new Date(h.time)
     const key = hourly ? date.setMinutes(0, 0, 0) : date.setHours(0, 0, 0, 0)
-    const bucket = buckets.get(key) ?? { input: 0, output: 0, cached: 0, count: 0 }
+    const bucket = buckets.get(key) ?? { input: 0, output: 0, cached: 0, cacheInput: 0, count: 0 }
     bucket.input += h.input
     bucket.output += h.output
-    bucket.cached += h.cached
+    addCacheUsage(bucket, h)
     bucket.count++
     buckets.set(key, bucket)
   }
@@ -79,7 +88,13 @@ function Trend({ history }: { history: Record[] }) {
               {slots.map(([time, item], i) => {
                 const total = item.input + item.output
                 const date = tick(time)
-                const tip = `${date} · ${item.count} 次请求 · 输入 ${item.input} / 输出 ${item.output} / 缓存 ${item.cached}`
+                const tip = [
+                  date,
+                  `${item.count} 次请求`,
+                  `输入 ${item.input} / 输出 ${item.output}`,
+                  `缓存命中率 ${share(item.cached, item.cacheInput)}`,
+                  cacheNote(item.cached, item.cacheInput),
+                ].join(' · ')
                 return (
                   <div className="bin" key={time} title={tip} tabIndex={0} aria-label={tip}>
                     <div style={{ height: (total / max) * 100 + '%' }}>
@@ -96,14 +111,6 @@ function Trend({ history }: { history: Record[] }) {
       )}
     </section>
   )
-}
-
-function share(value: number, total: number) {
-  if (!total) return '—'
-  const ratio = value / total
-  if (ratio > 0 && ratio < 0.001) return '<0.1%'
-  if (ratio < 1 && ratio > 0.999) return '>99.9%'
-  return ratio.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
 }
 
 function Distribution({
@@ -195,6 +202,7 @@ function LogTable({ history }: { history: Record[] }) {
   const pages = Math.max(1, Math.ceil(filtered.length / limit))
   const activePage = Math.min(page, pages)
   const rows = filtered.slice((activePage - 1) * limit, activePage * limit)
+  const selectedCache = filters.some(Boolean) ? cacheTotals(filtered) : null
   const resetFilters = () => {
     setFilters([])
     setPage(1)
@@ -246,6 +254,13 @@ function LogTable({ history }: { history: Record[] }) {
           </div>
         ))}
       </div>
+      {selectedCache && (
+        <small className="usage-filter-cache" aria-live="polite">
+          筛选结果 · 缓存命中率{' '}
+          <strong>{share(selectedCache.cached, selectedCache.cacheInput)}</strong> ·{' '}
+          {cacheNote(selectedCache.cached, selectedCache.cacheInput)}
+        </small>
+      )}
       <div className="tablebox" role="region" aria-label="请求明细表" tabIndex={0}>
         <table>
           <thead>
@@ -379,7 +394,7 @@ function UsageContent({ interval }: { interval: Interval }) {
     [
       '总 Token',
       info.tokens.toLocaleString(),
-      `输入 ${info.input.toLocaleString()} · 输出 ${info.output.toLocaleString()} · 缓存 ${info.cached.toLocaleString()}`,
+      `输入 ${info.input.toLocaleString()} · 输出 ${info.output.toLocaleString()}`,
     ],
     [
       '估算费用',
@@ -387,6 +402,7 @@ function UsageContent({ interval }: { interval: Interval }) {
       info.cost === null ? (!history.length ? '暂无记录' : '部分请求未计价') : '以上游账单为准',
     ],
     ['平均耗时', history.length ? info.duration + ' ms' : '—', '含网络与上游耗时'],
+    ['缓存命中率', share(info.cached, info.cacheInput), cacheNote(info.cached, info.cacheInput)],
   ]
   return (
     <div className="usage">
@@ -437,7 +453,7 @@ function UsageLoading() {
     <div className="usage usage-loading" role="status">
       <span className="loading-label">正在加载使用记录…</span>
       <div className="metrics stats" aria-hidden="true">
-        {[0, 1, 2, 3].map((i) => (
+        {[0, 1, 2, 3, 4].map((i) => (
           <div className="skeleton-item" key={i}>
             <i />
             <span />

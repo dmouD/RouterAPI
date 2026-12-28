@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { test, expect, post, provision, state, chooseOption } from './fixture'
 const pages = [
   ['/', '工作台'],
@@ -194,7 +195,13 @@ test('模型测试与统计、筛选、导出及工作台联动', async ({ page 
   await expect(page.getByRole('columnheader', { name: 'IP' })).toHaveCount(0)
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: '导出 CSV' }).click()
-  expect((await download).suggestedFilename()).toBe('usage.csv')
+  const file = await download
+  expect(file.suggestedFilename()).toBe('usage.csv')
+  const csv = await readFile(await file.path(), 'utf8')
+  const [header, ...records] = csv.trim().split(/\r?\n/)
+  expect(header).toContain('"缓存","缓存命中率"')
+  expect(records).toHaveLength(3)
+  for (const record of records) expect(record).toContain('"3","25%"')
   await page.getByRole('link', { name: '工作台' }).click()
   await expect(page.locator('.stats a').nth(1).locator('strong')).toHaveText('3')
 })

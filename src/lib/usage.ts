@@ -14,6 +14,31 @@ export function tokens(h: Usage) {
 export function cost(h: Usage) {
   return h.cost ?? 0
 }
+
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+
+export function share(value: number, total: number) {
+  if (total <= 0) return '—'
+  const ratio = value / total
+  if (ratio > 0 && ratio < 0.001) return '<0.1%'
+  if (ratio < 1 && ratio > 0.999) return '>99.9%'
+  return percent.format(ratio)
+}
+
+type CacheTotals = { cached: number; cacheInput: number }
+
+export function addCacheUsage(totals: CacheTotals, h: Usage) {
+  if (h.cacheReported === false || h.input <= 0) return
+  totals.cached += h.cached
+  totals.cacheInput += h.input
+}
+
+export function cacheTotals(history: Usage[]) {
+  const totals = { cached: 0, cacheInput: 0 }
+  for (const h of history) addCacheUsage(totals, h)
+  return totals
+}
+
 export function summary(history: Usage[]) {
   const sum = (fn: (h: Usage) => number) => history.reduce((n, h) => n + fn(h), 0)
   return {
@@ -21,7 +46,7 @@ export function summary(history: Usage[]) {
     input: sum((h) => h.input),
     output: sum((h) => h.output),
     tokens: sum(tokens),
-    cached: sum((h) => h.cached),
+    ...cacheTotals(history),
     cost: history.length && history.every((h) => h.cost !== null) ? sum(cost) : null,
     duration: history.length ? Math.round(sum((h) => h.duration) / history.length) : 0,
   }
@@ -54,7 +79,8 @@ export const columns = {
     isPlanTask(h.task) ? 'ChatGPT 套餐' : h.cost === null ? '未估算' : '按量估算',
   输入: (h: Usage) => String(h.input),
   输出: (h: Usage) => String(h.output),
-  缓存: (h: Usage) => String(h.cached),
+  缓存: (h: Usage) => (h.cacheReported === false ? '—' : String(h.cached)),
+  缓存命中率: (h: Usage) => (h.cacheReported === false ? '—' : share(h.cached, h.input)),
   TOKEN: (h: Usage) => String(tokens(h)),
   费用: (h: Usage) => (h.cost === null ? '—' : '$' + h.cost.toFixed(6)),
   延迟: (h: Usage) => h.duration + 'ms',

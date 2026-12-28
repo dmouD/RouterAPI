@@ -107,6 +107,7 @@ const usage = z.object({
   input: num,
   output: num,
   cached: num,
+  cacheReported: z.optional(bool),
   status: num,
   endpoint: str,
   ip: str,

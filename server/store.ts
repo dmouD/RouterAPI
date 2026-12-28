@@ -161,7 +161,7 @@ export class Store {
           backupExitIp: 'TEXT',
           policy: "TEXT NOT NULL DEFAULT 'primary' CHECK(policy IN ('primary','auto','backup'))",
         })
-      addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER' })
+      addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER', cacheReported: 'INTEGER' })
       addColumns('users', {
         planPolicy:
           "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",
