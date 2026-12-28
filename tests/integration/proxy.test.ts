@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { SpawnOptions } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttp } from 'node:http'
 import { createServer as createTcp, connect } from 'node:net'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { router } from '../../server/app.ts'
 import { settings } from '../../server/config.ts'
 import { startSocksBridge } from '../../server/chatgpt/bridge.ts'
@@ -14,6 +15,27 @@ import { Store } from '../../server/store.ts'
 import { fixture } from './fixture.ts'
 import { client } from './client.ts'
 
+// Windows 不解析 shebang。仅给本测试生成的脚本补上 Node 解释器，保留真实的子进程和启动选项。
+const coreScripts = vi.hoisted(() => new Set<string>())
+vi.mock('node:child_process', async (importOriginal) => {
+  const child = await importOriginal<typeof import('node:child_process')>()
+  if (process.platform !== 'win32') return child
+  return {
+    ...child,
+    spawn(bin: string, args: string[], options: SpawnOptions) {
+      if (coreScripts.has(bin)) return child.spawn(process.execPath, [bin, ...args], options)
+      return child.spawn(bin, args, options)
+    },
+  }
+})
+
+function writeCoreScript(dir: string, code: string) {
+  const script = join(dir, 'fake-sing-box.mjs')
+  writeFileSync(script, `#!${process.execPath}\n${code}`, { mode: 0o700 })
+  coreScripts.add(script)
+  return script
+}
+
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
   while (cleanups.length) {
@@ -21,6 +43,7 @@ afterEach(async () => {
       .pop()?.()
       .catch(() => {})
   }
+  coreScripts.clear()
 })
 
 function tempDir() {
@@ -91,8 +114,7 @@ async function startMockSocks(targetPort: number, username: string, password: st
 
 // 模拟 sing-box：从 stdin 读取 JSON、断言无 direct/block outbound、并把受鉴权 SOCKS5H 流量转发给上游模拟 SOCKS5H。
 function createFakeSingBoxScript(dir: string, upstreamSocksPort: number, logFile: string) {
-  const script = join(dir, 'fake-sing-box.mjs')
-  const code = `#!${process.execPath}
+  const code = `
 import { appendFileSync } from 'node:fs'
 import { createServer, connect } from 'node:net'
 let raw = ''
@@ -153,9 +175,7 @@ process.stdin.on('end', () => {
   process.on('SIGTERM', () => server.close(() => process.exit(0)))
 })
 `
-  writeFileSync(script, code, { encoding: 'utf8', mode: 0o755 })
-  chmodSync(script, 0o755)
-  return script
+  return writeCoreScript(dir, code)
 }
 
 test('模式 2（local-core）：stdin 注入、禁止 direct、导出/保存/重启兼容/删除全流程', async () => {
@@ -511,10 +531,9 @@ test('回归修复：双租约删除不泄漏进程、env 白名单不继承密�
 
   const envDump = join(dir, 'child-env.json')
   const pidDump = join(dir, 'child-pid.txt')
-  const fakeBin = join(dir, 'env-check-core.mjs')
-  writeFileSync(
-    fakeBin,
-    `#!${process.execPath}
+  const fakeBin = writeCoreScript(
+    dir,
+    `
 import { writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 let raw = ''
@@ -543,7 +562,6 @@ process.stdin.on('end', () => {
   process.on('SIGTERM', () => server.close(() => process.exit(0)))
 })
 `,
-    { mode: 0o755 },
   )
 
   const prevSecret = process.env.ROUTER_MASTER_KEY
@@ -562,6 +580,7 @@ process.stdin.on('end', () => {
       ROUTER_PROXY_EXTERNAL_RELOAD_URL: `http://127.0.0.1:${rlAddr.port}/reload`,
     })
     const rt = createEgressRuntime(cfg)
+    cleanups.push(() => rt.close())
     const hyLocal = {
       protocol: 'hysteria2' as const,
       backend: 'local' as const,
@@ -625,7 +644,6 @@ process.stdin.on('end', () => {
       }
     }
     expect(exited).toBe(true)
-    await rt.close()
   } finally {
     if (prevSecret === undefined) delete process.env.ROUTER_MASTER_KEY
     else process.env.ROUTER_MASTER_KEY = prevSecret
