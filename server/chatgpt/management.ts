@@ -10,7 +10,7 @@ import { matchAccount, readAccount, verifyAccount, readQuota } from './quota.ts'
 const lifetime = 10 * 60000
 const interval = 5 * 60000
 const usageDelay = 2000
-const minSyncInterval = 15000
+const minSyncInterval = 60000
 const maxAutoReads = 3
 const login = z.object({
   type: z.literal('chatgpt'),

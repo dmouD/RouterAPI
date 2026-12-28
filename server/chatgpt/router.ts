@@ -189,6 +189,7 @@ export class ChatGPT {
         this.management.cancel(binding.sid, ticket.parse(body).flow)
         return json(res, {})
       case '/api/chatgpt/management/snapshots':
+        this.auth.limiter.allow('codex-snapshots:' + owner, 90)
         return json(res, this.management.snapshots(owner))
       case '/api/chatgpt/management/refresh': {
         this.auth.limiter.allow('codex-refresh:' + owner, 10)

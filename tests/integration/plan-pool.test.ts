@@ -628,14 +628,17 @@ it(
     expect(results.map((r) => r.status)).toEqual([200, 200])
     await pause(2200)
     expect(app.codex.reads).toBe(1)
-    now.mockReturnValue(initial.checkedAt + 16000)
+    now.mockReturnValue(initial.checkedAt + 30000)
+    await pause(2200)
+    expect(app.codex.reads).toBe(1)
+    now.mockReturnValue(initial.checkedAt + 61000)
     await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
     const latest = (await snapshots()).profiles[0].management
     expect(latest.checkedAt).toBeGreaterThan(initial.checkedAt)
     expect(latest.snapshot.buckets[0].balance).toBe('0')
     expect(latest.snapshot.buckets[0].windows[0].remaining).toBe(39)
     app.codex.used = 65
-    now.mockReturnValue(latest.checkedAt + 20000)
+    now.mockReturnValue(latest.checkedAt + 65000)
     expect((await api(value, 'limited')).status).toBe(429)
     await vi.waitFor(() => expect(app.codex.reads).toBe(3), { timeout: 5000 })
     expect((await current()).snapshot.buckets[0].windows[0].remaining).toBe(35)
@@ -649,7 +652,7 @@ it(
   async () => {
     const id = await connect()
     const initial = await manageAccount(id)
-    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt + 20000)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt + 65000)
     app.codex.failure = true
     await check(id)
     await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
@@ -673,11 +676,11 @@ it(
       }),
     })
     expect(await chat.text()).toContain('"done":true')
-    now.mockReturnValue(Date.now() + 20000)
+    now.mockReturnValue(Date.now() + 65000)
     await vi.waitFor(() => expect(app.codex.reads).toBe(4), { timeout: 5000 })
     await check(id)
     await owner.call(manage + 'disconnect', { id, confirm: true })
-    now.mockReturnValue(Date.now() + 20000)
+    now.mockReturnValue(Date.now() + 65000)
     await pause(2200)
     expect(app.codex.reads).toBe(4)
     expect(await owner.call(manage + 'snapshots', {})).toEqual({ profiles: [] })
