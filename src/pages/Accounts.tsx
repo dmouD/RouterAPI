@@ -514,7 +514,7 @@ export function Accounts() {
   const { workspace: w, perform, notify } = useWorkspace()
   const navigate = useNavigate()
   const [connecting, setConnecting] = useState<{ profile?: PlanProfile }>()
-  const { personal, profiles, issue, retry, loading } = usePlans()
+  const { personal, profiles, issue, retry, loading } = usePlans({ syncQuota: true })
   const [switching, setSwitching] = useState(false)
   const total = w.accounts.length + profiles.length
   const [managementId, setManagementId] = useState('')
@@ -876,7 +876,6 @@ export function Accounts() {
                       <b>{p.email || p.label}</b>
                       <small>{p.label + ' · ' + poolText}</small>
                       <small>{authText + ' · OS OAuth ' + osText}</small>
-                      {p.management && <QuotaSummary value={p.management} />}
                     </div>
                   </div>
                   <span className="out">
@@ -902,6 +901,7 @@ export function Accounts() {
                     <small>{policyNames[p.policy ?? 'primary']}</small>
                   </span>
                   <ChevronRight size={16} aria-hidden="true" className="acct-chevron" />
+                  {p.management && <QuotaSummary value={p.management} />}
                   <div className="acct-actions">
                     <button
                       type="button"

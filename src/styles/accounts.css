@@ -165,15 +165,10 @@
   color: var(--mut);
   justify-self: end;
 }
-.accounts-page .identity .quota-summary {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--mut);
-}
-.accounts-page .identity .quota-summary strong,
-.accounts-page .identity .quota-summary b {
-  color: inherit;
-  font-weight: 500;
+.accounts-page .record.acct > .quota-summary {
+  grid-column: 1 / -1;
+  margin-top: 0;
+  min-width: 0;
 }
 
 /* 行内次级操作：安静的纯文字小链接，不占表头列 */

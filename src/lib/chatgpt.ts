@@ -118,7 +118,25 @@ export const planPoolOrderMeta: Record<
     label: '主号优先',
     summary: '优先固定调用主账号，异常或不可用时再顺延',
     detail:
-      '始终优先调用排在最前的可用账号（可在「我的号池」点击「设为优先」置顶主号），有利于保持 Prompt Cache 命中率；仅在该账号暂停、移出或线路不可用时，按异常策略顺延至下一个可用账号。',
+      '始终优先调用排在最前的可用账号（可在「我的号池」点击「设为优先」置顶主号），同会话保持亲和以提升 Prompt Cache 命中率；仅在该账号暂停、移出或线路不可用时顺延至下一个可用账号。',
+  },
+  smart: {
+    label: '智能到期优先（Smart）',
+    summary: '优先消耗最快重置且未临限额的账号，支持会话亲和',
+    detail:
+      '借鉴 Magpie Smart 策略：将 5 小时窗口已用 ≥ 90% 的账号降档保护，优先分配给余量充裕且周窗口最快重置的账号（重置时间按小时归并防抖），避免到期浪费；带 prompt_cache_key 的同会话在 60 分钟内自动粘住原账号（耗尽或手动切换时释放）。',
+  },
+  pace: {
+    label: '节奏防浪费（Pace）',
+    summary: '按每小时剩余额度排序，10% 带宽防抖 + 会话亲和',
+    detail:
+      '借鉴 Magpie Pace 策略：按「剩余周额度 ÷ 距重置小时数」降序优先消耗最容易在重置前浪费掉的账号，同时以 10% 带宽合并相近账号并结合近期 Token 负载与 60 分钟会话亲和，减少频繁切号。',
+  },
+  least_used: {
+    label: '余量最充裕（Least Used）',
+    summary: '优先分配给当前已用比例最低的已知账号，均衡消耗',
+    detail:
+      '借鉴 Magpie Least Used 策略：优先选择已同步额度中已用比例最低的账号（未同步额度的账号不会误当 0% 抢在已知充裕账号之前），同比例按近期 Token 负载较轻者优先，并保留 60 分钟会话亲和。',
   },
 }
 
@@ -192,6 +210,9 @@ export async function readPlanStream(
 }
 
 const mgmt = 'chatgpt/management/'
+const snapshots = z.object({ profiles: z.array(z.object({ id: str, management })) })
+export const quotaSnapshots = (signal: AbortSignal) =>
+  post(mgmt + 'snapshots', {}, snapshots, signal)
 const flowTicket = z.object({
   flow: str,
   until: z.number(),

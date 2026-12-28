@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS users (
  invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
  totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
  planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')),
- planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority')));
+ planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority','smart','pace','least_used')));
 CREATE TABLE IF NOT EXISTS votes(
  owner TEXT NOT NULL REFERENCES users(id),version TEXT NOT NULL,reaction TEXT NOT NULL,PRIMARY KEY(owner,version,reaction));
 CREATE TABLE IF NOT EXISTS views(
@@ -166,7 +166,7 @@ export class Store {
         planPolicy:
           "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",
         planOrder:
-          "TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority'))",
+          "TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority','smart','pace','least_used'))",
       })
       addColumns('chatgpt_pool', { priority: 'INTEGER NOT NULL DEFAULT 0' })
       this.run(
@@ -176,6 +176,37 @@ export class Store {
         'CREATE INDEX IF NOT EXISTS due_lines ON lines(checkedAt + intervalMinutes * 60000) WHERE intervalMinutes > 0',
       )
     })
+    // 兼容旧版仅允许 round_robin/priority 的 users.planOrder CHECK 约束，安全放宽为 5 种调度策略。
+    const usersSql =
+      this.one<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'")
+        ?.sql ?? ''
+    if (!usersSql.includes("'smart'")) {
+      this.conn.exec('PRAGMA foreign_keys=OFF')
+      try {
+        this.atomic(() => {
+          this.conn.exec(`
+            CREATE TABLE users_next (
+              id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
+              invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
+              totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
+              planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')),
+              planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority','smart','pace','least_used'))
+            );
+            INSERT INTO users_next(id,email,password,admin,invite,inviter,joined,activated,totp,counter,planPolicy,planOrder)
+              SELECT id,email,password,admin,invite,inviter,joined,activated,totp,counter,planPolicy,planOrder FROM users;
+            DROP TABLE users;
+            ALTER TABLE users_next RENAME TO users;
+          `)
+        })
+      } finally {
+        this.conn.exec('PRAGMA foreign_keys=ON')
+      }
+      requireThat(
+        !this.all('PRAGMA foreign_key_check').length,
+        500,
+        '升级工作空间调度表后外键校验未通过',
+      )
+    }
     const tag = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'check')
     if (!tag) this.run('INSERT INTO meta VALUES (?,?)', 'check', this.seal('meta', 'routerapi'))
     else {

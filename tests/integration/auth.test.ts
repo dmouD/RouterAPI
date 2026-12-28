@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { URI, TOTP } from 'otpauth'
-import { readFileSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fixture } from './fixture'
 import { client } from './client'
@@ -58,8 +58,13 @@ it('管理员初始化、CDK 单次使用、失效邀请、用户隔离和会话
     await guest.call('/api/login', other, 401)
     await guest.call('/api/login', { ...other, password: 'fixture-next' })
     expect((await guest.state()).user.admin).toBe(false)
-    expect(statSync(join(app.dir, 'master.key')).mode & 0o077).toBe(0)
-    expect(statSync(join(app.dir, 'workspace.db')).mode & 0o077).toBe(0)
+    for (const file of ['master.key', 'workspace.db']) {
+      const stat = lstatSync(join(app.dir, file))
+      expect(stat.isFile()).toBe(true)
+      expect(stat.size).toBeGreaterThan(0)
+      // Windows 的 mode 位无法反映 ACL，仅在 POSIX 系统校验组和其他用户的权限。
+      if (process.platform !== 'win32') expect(stat.mode & 0o077).toBe(0)
+    }
     const bytes = readFileSync(join(app.dir, 'workspace.db-wal'))
     for (const secret of [owner.password, other.password, value, cookie.split('=')[1]])
       expect(bytes.includes(secret)).toBe(false)

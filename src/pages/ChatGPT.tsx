@@ -14,6 +14,8 @@ import {
 import { ConnectChatGPT } from '../components/ConnectChatGPT'
 import { PlanTerminal } from '../components/PlanTerminal'
 import { ManageUsage, PlanChat } from '../components/PlanChat'
+import { QuotaSummary } from '../components/QuotaDetails'
+import { useQuotaSync } from '../components/usePlans'
 import { message, submit } from '../lib/api'
 import {
   authorize,
@@ -151,6 +153,7 @@ export function ChatGPTPage() {
   const [search, setSearch] = useSearchParams()
   const [notice, setNotice] = useState(() => search.get('notice') ?? '')
   const [state, setState] = useState<PlanState>()
+  useQuotaSync(state, setState)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -409,6 +412,7 @@ export function ChatGPTPage() {
                     <i />
                     {statuses[current.status]}
                   </span>
+                  {current.management && <QuotaSummary value={current.management} />}
                 </div>
                 <div id="plan-management" className={'plan-management' + (expanded ? ' open' : '')}>
                   <div className="record pref">
@@ -536,8 +540,8 @@ export function ChatGPTPage() {
                   <div>
                     <b>应用可用额度</b>
                     <small>
-                      本机对话只使用当前账号的额度。达到限额后会暂停发送，不自动切换其他账号或 API
-                      Key。
+                      应用实际可用额度请在 ChatGPT
+                      用量页核对。达到限额后会暂停发送，不自动切换其他账号或 API Key。
                     </small>
                   </div>
                   <Link className="btn small" to="/usage">

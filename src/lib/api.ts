@@ -62,8 +62,13 @@ export function getSession(pathname: string, signal: AbortSignal) {
   const view = path === '/usage' ? 'usage' : path === '/iq-test' ? 'tests' : 'summary'
   return request('session?view=' + view, session, undefined, signal)
 }
-export function post<T>(path: string, body: object, schema: z.ZodMiniType<T>) {
-  return request(path, schema, body)
+export function post<T>(
+  path: string,
+  body: object,
+  schema: z.ZodMiniType<T>,
+  signal?: AbortSignal,
+) {
+  return request(path, schema, body, signal)
 }
 export function submit(path: string, body: object = {}) {
   return post(path, body, z.object({}))

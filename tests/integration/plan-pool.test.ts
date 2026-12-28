@@ -1,6 +1,7 @@
 import OpenAI from 'openai'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { client } from './client'
 import { fixture } from './fixture'
@@ -149,9 +150,9 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
   expect(codexReply.status).toBe(200)
   expect(app.plan.inputs.at(-1)).not.toHaveProperty('client_metadata')
   expect(app.plan.inputs.at(-1)).toMatchObject({
-    prompt_cache_retention: '24h',
-    tools: [{ type: 'tool_search' }, { type: 'apply_patch' }],
+    tools: [{ type: 'apply_patch' }],
   })
+  expect(app.plan.inputs.at(-1)).not.toHaveProperty('prompt_cache_retention')
   const subagentReply = await api(
     key.value,
     [
@@ -248,6 +249,206 @@ it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不�
     /hello secret|private-|fixture-access|person@example|oaiapp_/,
   )
   expect(app.calls).toEqual([])
+})
+
+it('Codex 能从套餐流式调用派发明文任务，在子代理与父会话之间保留任务和回复', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const tools = [
+    {
+      type: 'namespace',
+      name: 'collaboration',
+      tools: [
+        {
+          type: 'function',
+          name: 'spawn_agent',
+          parameters: {
+            type: 'object',
+            properties: { message: { type: 'string' } },
+          },
+        },
+      ],
+    },
+  ]
+  const declaration = { type: 'additional_tools', role: 'developer', tools }
+  const task = '请核对这个例子中的路径。'
+  const call = {
+    type: 'function_call',
+    namespace: 'collaboration',
+    name: 'spawn_agent',
+    call_id: 'call_spawn',
+    id: 'fc_spawn',
+    status: 'completed',
+    arguments: JSON.stringify({ task_name: 'worker', message: task }),
+  }
+  const completed = { id: 'resp_spawn', status: 'completed', output: [call] }
+  app.plan.respond = () =>
+    new Response(
+      [
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { ...call, arguments: '', status: 'in_progress' },
+        },
+        { type: 'response.output_item.done', output_index: 0, item: call },
+        { type: 'response.completed', response: completed },
+      ]
+        .map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n')
+        .join(''),
+      {
+        headers: { 'Content-Type': 'text/event-stream' },
+      },
+    )
+  const history = [
+    { ...declaration, tools: [...tools, { type: 'tool_search', execution: 'client' }] },
+    { role: 'user', content: '派发任务' },
+  ]
+  const reply = await api(value, history, {}, { stream: true })
+  expect(reply.status).toBe(200)
+  const frames = (await reply.text())
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)))
+  const done = frames.filter((frame) => frame.type === 'response.output_item.done')
+  expect(done).toHaveLength(1)
+  expect(done[0].item).toEqual({ ...call, encrypted_function_args: [] })
+  expect(frames.at(-1).response.output).toEqual([done[0].item])
+  expect(app.plan.inputs.at(-1)).toMatchObject({ input: [declaration, history[1]] })
+
+  app.plan.respond = undefined
+  const assignment = JSON.parse(done[0].item.arguments).message
+  const child = await api(value, [
+    ...history,
+    call,
+    { type: 'function_call_output', call_id: call.call_id, output: 'aborted' },
+    {
+      type: 'agent_message',
+      author: '/root',
+      recipient: '/root/worker',
+      content: [{ type: 'input_text', text: 'Message Type: NEW_TASK\nPayload:\n' + assignment }],
+    },
+  ])
+  expect(child.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [
+      declaration,
+      history[1],
+      call,
+      { call_id: call.call_id },
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining(task) }],
+      },
+    ],
+  })
+  const result = (await child.json()).output[0].content[0].text
+  const parent = await api(value, [
+    ...history,
+    call,
+    { type: 'function_call_output', call_id: call.call_id, output: '{"task_name":"/root/worker"}' },
+    {
+      type: 'agent_message',
+      author: '/root/worker',
+      recipient: '/root',
+      content: [{ type: 'output_text', text: result }],
+    },
+  ])
+  expect(parent.status).toBe(200)
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [
+      declaration,
+      history[1],
+      call,
+      { call_id: call.call_id },
+      {
+        role: 'user',
+        content: [{ type: 'input_text', text: expect.stringContaining(result) }],
+      },
+    ],
+  })
+  expect(app.plan.inputs).toHaveLength(4)
+  expect(JSON.stringify((await owner.state()).history)).not.toContain(task)
+})
+
+it('套餐上游只返回完整结果时，流式客户端也能收到协作调用，普通 JSON 保持相同标记', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const call = {
+    type: 'function_call',
+    namespace: 'collaboration',
+    name: 'send_message',
+    call_id: 'call_reply',
+    arguments: JSON.stringify({ target: '/root', message: '核对完成' }),
+  }
+  const result = {
+    id: 'resp_reply',
+    status: 'completed',
+    output: [call],
+    private: 'private-result',
+  }
+  const expected = { ...call, encrypted_function_args: [] }
+  app.plan.respond = () => Response.json(result)
+  const json = await (await api(value, 'reply')).json()
+  expect(json.output).toEqual([expected])
+  expect(json).not.toHaveProperty('private')
+  for (const kind of ['json', 'sse']) {
+    if (kind === 'sse') {
+      app.plan.respond = () =>
+        new Response(
+          'data: ' + JSON.stringify({ type: 'response.completed', response: result }) + '\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+    }
+    const stream = await (await api(value, 'reply', {}, { stream: true })).text()
+    expect(stream).not.toContain('private-result')
+    expect(
+      stream
+        .split('\n')
+        .filter((line) => line.startsWith('data: '))
+        .map((line) => JSON.parse(line.slice(6))),
+    ).toEqual([
+      { type: 'response.output_item.done', output_index: 0, item: expected },
+      {
+        type: 'response.completed',
+        response: { id: result.id, status: result.status, output: [expected] },
+      },
+    ])
+  }
+})
+
+it('套餐拒绝混合密文且未给出具体输入位置时仍提供脱敏诊断，不丢弃任务或重放', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const input = [
+    {
+      type: 'agent_message',
+      content: [
+        { type: 'input_text', text: 'private-task' },
+        { type: 'encrypted_content', encrypted_content: 'opaque' },
+      ],
+    },
+  ]
+  for (const param of [undefined, 'input[0].content']) {
+    app.plan.respond = () =>
+      Response.json(
+        {
+          error: {
+            code: 'subscription_sharing_unsupported_capability',
+            param,
+            message: 'private-upstream',
+          },
+        },
+        { status: 400 },
+      )
+    const response = await api(value, input)
+    expect(response.status).toBe(400)
+    const detail = await response.text()
+    expect(detail).toContain('agent_message:encrypted_content')
+    expect(detail).not.toMatch(/private-|opaque/)
+    expect(app.plan.inputs.at(-1)).toMatchObject({ input })
+  }
+  expect(app.plan.inputs).toHaveLength(3)
 })
 
 it('按模型轮换已加入的账号，支持显式固定，限额时整池停止分配且只尝试一次', async () => {
@@ -404,6 +605,88 @@ it('双授权阶段仅原会话可查看或确认，校验两边身份并保存�
   expect((await status()).profiles[0].status).toBe('ready')
 })
 
+it(
+  '套餐用量合并同步，只读快照隔离账号，限额后仍按 Codex 的实际返回更新',
+  { timeout: 15000 },
+  async () => {
+    const id = await joinPool()
+    const { value } = await addKey()
+    const other = await guest()
+    const initial = await manageAccount(id)
+    const snapshots = () => owner.call(manage + 'snapshots', {})
+    expect(await snapshots()).toEqual({ profiles: [{ id, management: initial }] })
+    expect(await other.call(manage + 'snapshots', { owner: user.email, id })).toEqual({
+      profiles: [],
+    })
+    await client(app.base).call(manage + 'snapshots', {}, 401)
+    expect(app.codex.reads).toBe(1)
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt)
+    app.codex.used = 61
+    app.codex.balance = '0'
+    const results = await Promise.all([api(value, 'first'), api(value, 'second')])
+    expect(results.map((r) => r.status)).toEqual([200, 200])
+    await pause(2200)
+    expect(app.codex.reads).toBe(1)
+    now.mockReturnValue(initial.checkedAt + 30000)
+    await pause(2200)
+    expect(app.codex.reads).toBe(1)
+    now.mockReturnValue(initial.checkedAt + 61000)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
+    const latest = (await snapshots()).profiles[0].management
+    expect(latest.checkedAt).toBeGreaterThan(initial.checkedAt)
+    expect(latest.snapshot.buckets[0].balance).toBe('0')
+    expect(latest.snapshot.buckets[0].windows[0].remaining).toBe(39)
+    app.codex.used = 65
+    now.mockReturnValue(latest.checkedAt + 65000)
+    expect((await api(value, 'limited')).status).toBe(429)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(3), { timeout: 5000 })
+    expect((await current()).snapshot.buckets[0].windows[0].remaining).toBe(35)
+    expect(app.plan.inputs).toHaveLength(4)
+  },
+)
+
+it(
+  '质检和对话触发额度同步，失败保留快照并退避，断开授权取消排队更新',
+  { timeout: 15000 },
+  async () => {
+    const id = await connect()
+    const initial = await manageAccount(id)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(initial.checkedAt + 65000)
+    app.codex.failure = true
+    await check(id)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(2), { timeout: 5000 })
+    const stale = await current()
+    expect(stale.error).toContain('自动重试')
+    expect(stale.snapshot).toEqual(initial.snapshot)
+    app.codex.failure = false
+    await check(id)
+    await pause(2200)
+    expect(app.codex.reads).toBe(2)
+    await owner.call(manage + 'refresh', { id })
+    expect(app.codex.reads).toBe(3)
+    const chat = await fetch(app.base + base + 'chat', {
+      method: 'POST',
+      headers: { Cookie: owner.cookie(), 'X-RouterApi': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        model,
+        confirm: true,
+        input: [{ role: 'user', content: 'hello' }],
+      }),
+    })
+    expect(await chat.text()).toContain('"done":true')
+    now.mockReturnValue(Date.now() + 65000)
+    await vi.waitFor(() => expect(app.codex.reads).toBe(4), { timeout: 5000 })
+    await check(id)
+    await owner.call(manage + 'disconnect', { id, confirm: true })
+    now.mockReturnValue(Date.now() + 65000)
+    await pause(2200)
+    expect(app.codex.reads).toBe(4)
+    expect(await owner.call(manage + 'snapshots', {})).toEqual({ profiles: [] })
+  },
+)
+
 it('二次授权拒绝不可信 URL、不同账号和取消结果，保留原连接。刷新失效后停止自动查询', async () => {
   const id = await connect()
   const url = app.codex.url
@@ -546,6 +829,7 @@ it('启用公网源后封闭所有套餐接口与专用密钥导出，连后台�
   await owner.call('/api/keys/create', { name: 'other', scope: 'chatgpt', confirm: true }, 403)
   await owner.call('/api/keys/reveal', { id: key.id }, 403)
   await owner.call(manage + 'refresh', { id }, 403)
+  await owner.call(manage + 'snapshots', {}, 403)
   expect((await api(key.value)).status).toBe(403)
   expect((await api(key.value, 'no')).status).toBe(403)
   expect(app.plan.inputs).toHaveLength(1)

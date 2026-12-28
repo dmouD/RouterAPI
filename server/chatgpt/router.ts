@@ -63,8 +63,8 @@ export class ChatGPT {
     this.auth = auth
     this.resources = resources
     this.profiles = new Profiles(db, config, direct, egress)
-    this.pool = new PlanPool(db, this.profiles, config)
     this.management = new Management(db, this.profiles, codex)
+    this.pool = new PlanPool(db, this.profiles, config, this.management)
     this.profiles.onReset = (owner, profileId) => {
       this.pool.remove(owner, profileId)
       void this.management.disconnect(owner, profileId)
@@ -188,6 +188,9 @@ export class ChatGPT {
       case '/api/chatgpt/management/cancel':
         this.management.cancel(binding.sid, ticket.parse(body).flow)
         return json(res, {})
+      case '/api/chatgpt/management/snapshots':
+        this.auth.limiter.allow('codex-snapshots:' + owner, 90)
+        return json(res, this.management.snapshots(owner))
       case '/api/chatgpt/management/refresh': {
         this.auth.limiter.allow('codex-refresh:' + owner, 10)
         const { id } = picked.parse(body)
@@ -446,6 +449,7 @@ export class ChatGPT {
         result,
       )
       this.pool.pause(owner, id, status)
+      this.management.afterUsage(owner, id, status)
       if (status !== 499 && status !== 409)
         this.profiles.recordCheck(owner, id, access.sealed, {
           model,
@@ -512,6 +516,7 @@ export class ChatGPT {
     } finally {
       res.off('close', stop)
       this.pool.pause(owner, id, status)
+      this.management.afterUsage(owner, id, status)
       measure(
         this.db,
         this.config,

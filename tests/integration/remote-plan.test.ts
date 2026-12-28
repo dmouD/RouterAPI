@@ -830,3 +830,128 @@ it('支持套餐号池「主号优先」分配与置顶主号，结合单账号�
   expect((await owner.state()).user.planOrder).toBe('round_robin')
   expect((await owner.call('/api/chatgpt/status', {})).poolOrder).toBe('round_robin')
 })
+
+it('支持 Magpie 风格智能调度（Smart/Pace/LeastUsed）、会话亲和、旧库 CHECK 迁移与快照接口限流', async () => {
+  const local = client(app.base)
+  await local.call('/api/register', { email: 'owner@example.org', password: 'owner-password' })
+  const origin = 'https://workspace.test'
+  app.config.origin = origin
+  app.config.allowRemotePlan = true
+  const owner = remoteClient(app.base, origin, { 'X-Forwarded-For': '203.0.113.31' })
+  await owner.call('/api/login', { email: 'owner@example.org', password: 'owner-password' })
+
+  async function joinWithQuota(
+    mode: string,
+    email: string,
+    used: number,
+    secondaryUsed: number,
+    secondaryResetsInHours: number,
+  ) {
+    const started = await owner.call('/api/chatgpt/start', {})
+    const cb = simulatedCallback(new URL(started.url), mode).href
+    await owner.call('/api/chatgpt/callback', { flow: started.flow, callbackUrl: cb })
+    const status = await owner.call('/api/chatgpt/status', {})
+    const id = String(status.profiles.find((p: { active: boolean }) => p.active).id)
+    await owner.call('/api/chatgpt/check', { id, model, confirm: true })
+    await owner.call('/api/chatgpt/pool', { id, join: true, confirm: true })
+
+    app.codex.email = email
+    app.codex.used = used
+    app.codex.secondaryUsed = secondaryUsed
+    app.codex.secondaryResetsAt = Math.ceil(Date.now() / 1000) + secondaryResetsInHours * 3600
+    app.codex.url =
+      'https://auth.openai.com/authorize?state=codex-ok&redirect_uri=' +
+      encodeURIComponent('http://127.0.0.1:44556/auth/callback')
+    const mgmt = await owner.call('/api/chatgpt/management/start', { id, confirm: true })
+    app.codex.finish(true)
+    await vi.waitFor(async () => {
+      const p = await owner.call('/api/chatgpt/management/progress', { flow: mgmt.flow })
+      expect(p.phase).toBe('verified')
+    })
+    await owner.call('/api/chatgpt/management/confirm', { flow: mgmt.flow, confirm: true })
+    return id
+  }
+
+  // a：周剩 3%，1h 后重置（Smart 最优先，Pace 仅 3%/h）
+  const a = await joinWithQuota('success', 'person@example.org', 20, 97, 1)
+  // b：周剩 90%，2h 后重置（Pace 高达 45%/h，LeastUsed 已用仅 20% 与 10% 最充裕）
+  const b = await joinWithQuota('second', 'second@example.org', 10, 10, 2)
+
+  const key = await owner.call('/api/keys/create', {
+    name: 'magpie-plan-key',
+    scope: 'chatgpt',
+    confirm: true,
+  })
+  const callPool = (input: string, promptCacheKey?: string) =>
+    rawRequest(app.base, '/v1/responses', {
+      method: 'POST',
+      headers: {
+        Host: 'workspace.test',
+        'X-Forwarded-For': '203.0.113.31',
+        Authorization: 'Bearer ' + key.value,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        input,
+        ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      }),
+    })
+
+  // 1. Smart：最快重置优先 -> 选 a（1h < 2h）
+  await owner.call('/api/chatgpt/pool/order', { order: 'smart' })
+  expect((await callPool('smart-1')).headers['x-routerapi-profile']).toBe(a)
+
+  // 2. Pace：每小时剩余周额度最大优先 -> 选 b（45%/h > 3%/h），并记录会话亲和
+  await owner.call('/api/chatgpt/pool/order', { order: 'pace' })
+  expect((await callPool('pace-1', 'thread-sticky-1')).headers['x-routerapi-profile']).toBe(b)
+
+  // 3. LeastUsed：余量最充裕 -> 选 b（10% < 97%）
+  await owner.call('/api/chatgpt/pool/order', { order: 'least_used' })
+  expect((await callPool('least-1')).headers['x-routerapi-profile']).toBe(b)
+
+  // 4. 会话亲和：切换回 Smart（无亲和时选 a），带新会话选 a，而带 thread-sticky-2 先建立在 b 后再切 Smart 应被重置
+  await owner.call('/api/chatgpt/pool/order', { order: 'priority' })
+  await owner.call('/api/chatgpt/pool/prioritize', { id: b })
+  expect((await callPool('stick-init', 'thread-stick')).headers['x-routerapi-profile']).toBe(b)
+  // 同一策略下即使另一个账号优先度变化前仍粘住 b；手动置顶 a 后（NoteReordered）立即打破旧亲和切到 a
+  expect((await callPool('stick-keep', 'thread-stick')).headers['x-routerapi-profile']).toBe(b)
+  await owner.call('/api/chatgpt/pool/prioritize', { id: a })
+  expect((await callPool('stick-reordered', 'thread-stick')).headers['x-routerapi-profile']).toBe(a)
+
+  // 5. 重启持久化 + 旧库窄 CHECK 约束自动升级
+  await owner.call('/api/chatgpt/pool/order', { order: 'pace' })
+  await app.restart()
+  expect((await owner.state()).user.planOrder).toBe('pace')
+
+  // 模拟旧版仅允许 round_robin/priority 的 CHECK 约束，验证重启升级后可保存 smart 并保持外键完整
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.exec('PRAGMA foreign_keys=OFF')
+    db.exec(`
+      CREATE TABLE users_legacy (
+        id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
+        invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
+        totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
+        planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')),
+        planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority'))
+      );
+      INSERT INTO users_legacy SELECT id,email,password,admin,invite,inviter,joined,activated,totp,counter,planPolicy,'priority' FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_legacy RENAME TO users;
+    `)
+    db.exec('PRAGMA foreign_keys=ON')
+  } finally {
+    db.close()
+  }
+  await app.restart()
+  expect((await owner.state()).user.planOrder).toBe('priority')
+  await owner.call('/api/chatgpt/pool/order', { order: 'smart' })
+  expect((await owner.state()).user.planOrder).toBe('smart')
+
+  // 6. snapshots 接口限流（90 次/分钟内放行，超出返回 429）
+  for (let i = 0; i < 90; i++) {
+    await owner.call('/api/chatgpt/management/snapshots', {})
+  }
+  await owner.call('/api/chatgpt/management/snapshots', {}, 429)
+})

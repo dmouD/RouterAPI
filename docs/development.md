@@ -58,7 +58,8 @@ npm start
 
 - [参考站](https://pool.g-c.cc/changelog)把主授权与管理权限分开。这里沿用步骤名称，使用本机 Codex 的公开账号接口，未使用参考站的客户端注册或私有服务。安装 [Codex CLI](https://developers.openai.com/codex/cli)，确保运行 RouterAPI 的系统用户可以执行 `codex app-server --help`。只需安装，原有 Codex 登录不会用于管理授权。
 - 本机通过独立的 `CODEX_HOME` 执行 `account/login/start`。浏览器在本机打开一次性链接，Codex 接收回调。RouterAPI 使用 `account/read` 对比两次授权的邮箱。当前可用的公开接口没有返回足以同时核对两边工作区的标识，需要本人在保存前确认。邮箱不同、未返回邮箱、会话不符或超过十分钟都不能绑定。取消管理授权不会删除已保存的主授权。
-- 管理授权确认前会首次查询 `account/rateLimits/read`。保存后，服务运行期间约每 5 分钟同步一次，包括关闭浏览器后。也可从「我的号池 → 管理额度」手动刷新。显示每个窗口的剩余百分比、重置时间，及供应商实际返回的点数、可用重置次数。缺失数据保持未知，服务不会消费重置券。
+- 管理授权确认前会首次查询 `account/rateLimits/read`。保存后，套餐 API、网页对话、配对终端或模型质检成功或触发 429 时，服务会排队同步该账号的 Codex 额度。同一账号的密集请求合并处理，两次自动查询至少相隔 60 秒。空闲时约每 5 分钟同步一次，关闭浏览器后仍会同步。
+- 「我的号池」和「ChatGPT 套餐」页在可见时每 5 秒读取一次本实例的额度快照，显示剩余百分比、可用点数和同步时间。上游更新可能延迟。可在「我的号池 → 管理额度」手动刷新并查看各窗口的重置时间及可用重置次数。缺失数据保持未知，服务不会消费重置券。
 - **Codex 额度与 RouterAPI 可用量可能不同。** 应用限额请到 [ChatGPT 用量设置](https://chatgpt.com/settings/usage) 核对。同步失败时标注上次成功时间并延长重试间隔，最多约一小时。管理身份失效时隐藏旧额度并停止自动查询，可单独重连。点击「断开管理授权」将停止同步、清除额度快照并尝试注销该独立登录。
 - Codex 管理登录由 CLI 使用 [本机文件存储](https://learn.chatgpt.com/docs/auth)，位于 `ROUTER_DATA_DIR/codex-sessions/` 下随机命名的私有目录，Unix 目录权限为 `0700`。这些文件可能含明文凭据，须保护数据目录和备份。RouterAPI 不读取该凭据文件，不把 Codex 登录用于号池推理。未确认的临时目录在取消、过期或正常退出时清理，异常退出后由服务再次启动时检查到期清理记录。
 
@@ -91,6 +92,14 @@ npm start
 
 - 只允许本人在同一台电脑上的客户端调用。套餐请求体限制为 16 MiB。HTTP 多轮会话请在 `input` 提交必要的历史。当前不支持 Compact、`previous_response_id`、`store: true`、`temperature` 等选项，详见[官方限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 - 同一请求只发一次，不重放，不回退到 API Key。上游明确拒绝权限或返回 429 时暂停自动分配，须到号池核对授权与额度后处理。按[官方错误说明](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)检查当前账号及应用限额。客户端也应关闭自动重试。不能通过管理授权为不符合条件的账号开通主授权权限。
+
+#### 在套餐接口使用 Codex 子代理
+
+子代理由 Codex 在客户端启动。请确认父会话和子代理所选的模型都在套餐密钥的 `GET /v1/models` 列表中。设置了 `X-RouterAPI-Profile` 时，指定账号须对两个模型都通过质检。
+
+- 网关保留 `collaboration` 命名空间和工具调用编号。对于 `spawn_agent`、`send_message` 和 `followup_task` 返回的可识别明文任务，若上游省略标记，网关会补充 [Codex 使用的明文标记](https://github.com/openai/codex/pull/35845)。子代理的明文消息会转换成带收发方的普通用户消息。
+- 依据[套餐接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，网关省略 `prompt_cache_retention`，并从混合工具声明中移除可选的 Responses `tool_search`。只有检索工具或显式指定它时，请改为直接声明需要的工具。
+- 旧会话若仍报 `subscription_sharing_unsupported_capability`，且提示含 `agent_message:encrypted_content`，请新建会话重新派发任务。网关不解密、不丢弃已有密文，也不会将不透明的单串参数推定为明文。若新会话仍失败，排查时只需提供错误码、参数名、结构标签和请求编号。
 
 ### 不绑定 ISP 的个人连接
 
