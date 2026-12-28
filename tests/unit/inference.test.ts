@@ -340,13 +340,15 @@ test('safeSessionId 与 safeTurnState 严格校验路由头，responses 仅透�
     async () => {},
     {
       sessionId: 'sess-abc-123',
+      threadId: 'thread-xyz-789',
       turnState: 'turn-state-prev-456',
       onResponseHeaders: ({ turnState }) => {
         receivedTurnState = turnState
       },
     },
   )
-  expect(sentHeaders?.get('session_id')).toBe('sess-abc-123')
+  expect(sentHeaders?.get('session-id')).toBe('sess-abc-123')
+  expect(sentHeaders?.get('thread-id')).toBe('thread-xyz-789')
   expect(sentHeaders?.get('x-codex-turn-state')).toBe('turn-state-prev-456')
   expect(receivedTurnState).toBe('turn-state-next-123')
 })

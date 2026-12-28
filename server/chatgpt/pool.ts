@@ -586,14 +586,17 @@ export class PlanPool {
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
     this.checkKey(key)
     const { model, stream } = payload
-    // OpenAI SIWC 的 Prompt Cache 节点亲和依赖 session_id 请求头；
-    // 当反向代理（如默认 Nginx）丢弃下划线头时，自动回退使用请求体里的合规 prompt_cache_key。
+    // OpenAI SIWC 的 Prompt Cache 节点亲和依赖 session-id / thread-id 请求头；
+    // 兼容新旧 Codex 拼写，并在反向代理丢弃自定义头时自动回退使用请求体里的合规 prompt_cache_key。
     const sessionId =
+      safeSessionId(req.headers['session-id']) ??
       safeSessionId(req.headers['session_id']) ??
       safeSessionId(req.headers['x-session-id']) ??
       safeSessionId(payload.prompt_cache_key)
+    const threadId =
+      safeSessionId(req.headers['thread-id']) ?? safeSessionId(req.headers['thread_id'])
     const turnState = safeTurnState(req.headers['x-codex-turn-state'])
-    const affinityKey = sessionId ?? payload.prompt_cache_key
+    const affinityKey = sessionId ?? threadId ?? payload.prompt_cache_key
     const candidates = this.select(owner, model, pin, policy, this.order(owner), affinityKey)
     const deadline = AbortSignal.timeout(this.config.timeout)
     const ip = clientIp(this.config, req)
@@ -675,6 +678,7 @@ export class PlanPool {
             },
             {
               sessionId,
+              threadId,
               // 仅在首选账号尝试时附带上一轮的粘性状态，故障转移切到其他账号时不混用旧状态。
               turnState: i === 0 ? turnState : undefined,
               onResponseHeaders: ({ turnState: next }) => {
