@@ -19,6 +19,92 @@ async function simulate(page: Page, modes: string[] = []) {
     })
   })
 }
+test('CC Switch 指南按所选套餐密钥、模型和账号生成无密钥配置，不主动请求模型', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await simulate(page)
+  await page.goto('/chatgpt')
+  await page.getByRole('button', { name: 'Continue with ChatGPT' }).click()
+  await page.getByRole('dialog').getByText('知道了').click()
+  const { profiles } = await post(page.request, 'chatgpt/status')
+  const id = profiles[0].id
+  for (const model of ['test-model', 'second-model']) {
+    await post(page.request, 'chatgpt/check', { id, model, confirm: true })
+  }
+  await post(page.request, 'chatgpt/pool', { id, join: true, confirm: true })
+  const plan = await post(page.request, 'keys/create', {
+    name: '桌面套餐',
+    scope: 'chatgpt',
+    confirm: true,
+  })
+  const ordinary = await post(page.request, 'keys/create', { name: '普通客户端' })
+  const calls: string[] = []
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname
+    if (['/api/keys/reveal', '/api/chatgpt/check', '/v1/models', '/v1/responses'].includes(path))
+      calls.push(path)
+  })
+  await page.goto('/guide?scope=chatgpt&keyId=' + plan.id)
+  const cc = page.getByRole('button', { name: 'CC Switch', exact: true })
+  await cc.click()
+  expect(new URL(page.url()).searchParams.get('keyId')).toBe(plan.id)
+  const guide = page.locator('.switch-guide')
+  const template = guide.locator('pre')
+  const copy = guide.getByRole('button', { name: '复制 CC Switch 套餐配置' })
+  const read = () =>
+    page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll('\r\n', '\n'))
+  await expect(guide).toContainText('桌面套餐')
+  await expect(guide).not.toContainText('普通客户端')
+  await expect(template).toContainText('base_url = "' + baseURL + '/v1"')
+  await expect(template).not.toContainText('X-RouterAPI-Profile')
+  await guide.getByRole('button', { name: '复制供应商地址' }).click()
+  await expect.poll(read).toBe(baseURL + '/v1')
+  for (const model of ['test-model', 'second-model']) {
+    await chooseOption(page.getByRole('combobox', { name: '套餐模型' }), model)
+    await expect(template).toContainText('model = "' + model + '"')
+    await guide.getByRole('button', { name: '复制套餐模型' }).click()
+    await expect.poll(read).toBe(model)
+  }
+  await chooseOption(page.getByLabel('选择账号'), id)
+  await expect(template).toContainText('X-RouterAPI-Profile')
+  await expect(template).toContainText(id)
+  await copy.click()
+  await expect.poll(read).toBe(await template.innerText())
+  expect((await read()).includes(plan.value)).toBe(false)
+  expect(page.url().includes(id)).toBe(false)
+  for (const [width, height] of [
+    [1440, 960],
+    [1024, 768],
+    [390, 844],
+    [320, 700],
+  ]) {
+    await page.setViewportSize({ width, height })
+    if (width === 390) await page.getByRole('button', { name: '切换为暗色模式' }).click()
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+    ).toBeLessThanOrEqual(0)
+  }
+  await page.getByRole('link', { name: '选择密钥、账号和模型' }).click()
+  await expect(page.getByLabel('选择账号')).toBeInViewport()
+  await chooseOption(page.getByLabel('选择账号'), { index: 0 })
+  await expect(template).not.toContainText('X-RouterAPI-Profile')
+  await page.goto('/guide?scope=chatgpt&client=cc-switch&keyId=' + ordinary.id)
+  await expect(copy).toBeDisabled()
+  await expect(guide).not.toContainText('普通客户端')
+  await chooseOption(page.getByLabel('示例密钥'), plan.id)
+  await expect(copy).toBeEnabled()
+  await post(page.request, 'keys/disable', { id: plan.id })
+  await page.reload()
+  await expect(copy).toBeDisabled()
+  await expect(page.getByRole('combobox', { name: '套餐模型' })).toBeDisabled()
+  await expect(page.getByRole('combobox', { name: '套餐模型' })).toHaveAttribute('data-value', '')
+  await expect(template).not.toContainText('second-model')
+  expect(calls).toEqual([])
+})
+
 test('从我的号池连接套餐，确认用量，选择模型并发送，清空与限额处理', async ({ page }, info) => {
   await simulate(page)
   await page.goto('/accounts')

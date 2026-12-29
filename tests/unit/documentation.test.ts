@@ -1,10 +1,28 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { expect, test } from 'vitest'
+import tutorial from '../../src/assets/tutorial.json'
+import { planClientPath, planSwitchConfig } from '../../src/lib/examples'
 
 const read = (file: string) => readFileSync(file, 'utf8')
 const architecture = read('docs/仓库架构.md')
 const maintenance = read('docs/维护指南.md')
+
+test('CC Switch 教程中的配置、时间点和链接与套餐指南及录制章节同步', () => {
+  const guide = read('docs/development.md')
+  const path = planClientPath('CC Switch')
+  const chapter = tutorial.chapters.find((item) => item.path === path)
+  expect(chapter?.route).toBe('plan')
+  if (!chapter) throw Error('缺少 CC Switch 视频章节')
+  const timestamp = new Date(chapter.time * 1000).toISOString().slice(14, 19)
+  expect(read('README.md')).toContain(timestamp)
+  expect(guide).toContain(timestamp + ' 演示[套餐号池接入 CC Switch]')
+  expect(guide).toContain(path)
+  expect(guide).toContain('/tutorial?chapter=cc-switch')
+  expect(guide.replaceAll('\r\n', '\n')).toContain(
+    planSwitchConfig('http://127.0.0.1:5173/v1', '', ''),
+  )
+})
 
 test('架构文档列出本地管理和网关接口，区分外部 OAuth 地址', () => {
   // 只检查本地分发入口，排除供应商地址和临时回环监听器。

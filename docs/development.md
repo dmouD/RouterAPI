@@ -148,6 +148,45 @@ npm start
 - 只允许本人在同一台电脑上的客户端调用。套餐请求体限制为 16 MiB。HTTP 多轮会话请在 `input` 提交必要的历史。当前不支持 Compact、`previous_response_id`、`store: true`、`temperature` 等选项，详见[官方限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 - 默认遇到 401、403 或 429 时暂停本渠道的全部套餐账号。仅在明确选择「当次无感自动切换」、未指定账号且上游明确拒绝、尚未产生输出时，才会尝试同一渠道的另一个可用套餐账号。断流和超时不会重放。暂停账号需手动恢复，客户端也应关闭自动重试。按[官方错误说明](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)检查当前账号及应用限额。
 
+#### 套餐号池接入 CC Switch
+
+适用于用 CC Switch 管理 Codex CLI 或桌面版的用户。配置完成后，Codex 向自己的 RouterAPI 实例发送 Responses 请求，RouterAPI 依照套餐密钥权限和渠道策略选择账号。下文以 CC Switch v4.0.65 的直连模式为例。[添加供应商说明](https://github.com/farion1231/cc-switch/blob/v4.0.65/docs/user-manual/zh/2-providers/2.1-add.md)
+
+1. **准备套餐号池。** 在「我的号池」完成 ChatGPT 主授权，确认消耗额度后对目标模型进行质检，再将账号加入套餐号池。在[密钥页](http://127.0.0.1:5173/keys?scope=chatgpt)给 CC Switch 单独签发一把套餐密钥，授权对应的套餐渠道和模型。已有可用套餐密钥时可复用。
+2. **打开配置示例。** 在[套餐接入指南](http://127.0.0.1:5173/guide?scope=chatgpt&client=cc-switch)选择示例密钥、账号和模型。初次接入建议保留「按渠道策略分配」。也可以从[视频章节](http://127.0.0.1:5173/tutorial?chapter=cc-switch)进入同一页面。
+3. **添加供应商。** 在 CC Switch 中依次选择「Codex → 直连 → 添加供应商 → 自定义配置」。直连表示 Codex 直接请求 RouterAPI，RouterAPI 到上游的出口仍由账号和渠道设置决定。
+
+| CC Switch 字段 | 填写内容                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------- |
+| 供应商名称     | `RouterAPI Plan`，可自行命名                                                                                  |
+| 请求地址       | 复制接入指南中的地址，例如 `http://127.0.0.1:5173/v1`。只保留一个 `/v1`，不要追加 `/responses`                |
+| API Key        | 在 RouterAPI 的「API 密钥」页核对密钥名称及「ChatGPT 套餐」标记，点击「查看并复制」，手动粘贴到本机 CC Switch |
+| 上游格式       | Responses（原生）                                                                                             |
+| 默认模型       | 从接入指南复制已通过质检的模型 ID。如有模型列表，把它排在首位                                                 |
+
+4. **核对配置。** 在 CC Switch 的 `config.toml` 编辑区合并「复制配置」得到的供应商片段。保留其他设置，同名项只保留一份。模板不含密钥，保存前请核对 CC Switch 中的 API Key 栏。CC Switch 会在本机保存密钥，请勿上传实际配置或截图。
+5. **切换并验证。** 保存后点击供应商卡片的「切换」，确认它显示「使用中」。完全退出并重新打开 Codex，CLI 用户可退出后重新运行 `codex`。新建会话，在确认愿意消耗套餐额度后发送一条简短消息。回到「使用记录」，将请求类别设为「ChatGPT API」，核对密钥名称、模型和状态。[切换供应商说明](https://github.com/farion1231/cc-switch/blob/v4.0.65/docs/user-manual/zh/2-providers/2.2-switch.md)
+
+页面按当前部署地址生成配置。下面的示例仅供对照，`MODEL_ID` 要换成所选模型。模板使用 HTTP 流式 Responses，关闭 WebSocket 和请求、断流自动重试。[Codex 配置字段](https://developers.openai.com/codex/config-reference/)
+
+```toml
+model_provider = "custom"
+model = "MODEL_ID"
+
+[model_providers.custom]
+name = "RouterAPI Plan"
+base_url = "http://127.0.0.1:5173/v1"
+wire_api = "responses"
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+```
+
+- **固定账号。** 在指南中指定账号，生成的 `http_headers` 会带上 `X-RouterAPI-Profile`。切回自动分配时，记得在 CC Switch 中移除这个请求头。修改指南里的选项不会自动改写本机客户端配置。
+- **遇到 401。** 单独复制模板到 Codex 无法完成鉴权。回到 CC Switch，确认填入的是已启用的「ChatGPT 套餐」密钥，保存并切换到该供应商，再重启 Codex。切换时 CC Switch 会为供应商配置鉴权，无需手动改写 Codex 的 `auth.json`。[CC Switch 的 Codex 配置实现](https://github.com/farion1231/cc-switch/blob/v4.0.65/src-tauri/src/live/project/codex.rs)
+- **看不到可用模型。** 核对密钥是否启用、密钥与账号是否属于同一套餐渠道、目标模型是否获准并质检通过、线路是否可用、号池是否暂停。遇到授权或限额拒绝时先核对原因，避免反复重试。
+- **连接失败或请求未出现。** 本机回环地址仅在 Codex 与 RouterAPI 同机时适用。远程使用需由管理员显式启用 `ROUTER_ALLOW_REMOTE_PLAN=1`，使用当前部署的 HTTPS 地址。检查实际生效的供应商、路径和模型，并确认已重启 Codex。
+
 #### 在套餐接口使用 Codex 子代理
 
 子代理由 Codex 在客户端启动。请确认父会话和子代理所选的模型都在套餐密钥的 `GET /v1/models` 列表中。设置了 `X-RouterAPI-Profile` 时，指定账号须对两个模型都通过质检。
@@ -323,6 +362,6 @@ npm run test:e2e
 
 - `npm test` 使用 Vitest。集成测试需要 OpenSSL 命令行，临时创建带用户名密码的本机 SOCKS5H 代理、仅测试环境信任的 TLS 上游和隔离数据库。使用官方 OpenAI Node SDK 验证公开协议，不需要公网 API Key。个人套餐测试使用隔离的 OpenAI 替身、临时签名密钥和真实本机回调，禁止访问实际授权页或执行真实推理。渠道权限、跨上游隔离与并发测试见 `tests/integration/channels.test.ts` 和 `tests/integration/upstreams.test.ts`。主授权测试见 `tests/integration/connection.test.ts`，双授权、额度同步和套餐调度测试见 `tests/integration/plan-pool.test.ts`，浏览器测试见 `tests/e2e/connection.spec.ts`。
 - `npm run test:e2e` 自动构建并在 `127.0.0.1:4178` 和 `4179` 启动测试服务与代理，另用临时端口测试独立进程重启。使用 Google Chrome、`CHROMIUM_PATH` 指定的浏览器或 Playwright Chromium。可用 `npx playwright install chromium` 安装。
-- 登录后访问 `/tutorial`，可在 10 个章节中选看普通 API Key 或套餐 API 接入流程。视频时长 3 分 26 秒，从 01:07 开始演示 ChatGPT 授权、质检入池和套餐密钥，02:34 演示手动发起智商测试，03:06 演示用量筛选和缓存命中率。点击章节跳转播放，点击旁边的箭头打开对应页面。
+- 登录后访问 `/tutorial`，可在 11 个章节中选看普通 API Key 或套餐 API 接入流程。视频时长 4 分 07 秒，从 01:07 开始演示 ChatGPT 授权、质检入池和套餐密钥，02:34 演示[套餐号池接入 CC Switch](#套餐号池接入-cc-switch)，03:15 演示手动发起智商测试，03:47 演示用量筛选和缓存命中率。点击章节跳转播放，点击旁边的箭头打开对应页面。
 - `npm run record:tutorial` 使用与浏览器测试相同的 Chromium 选择方式，另需支持 `libvpx-vp9` 的 FFmpeg（可通过 `FFMPEG_PATH` 指定可执行文件）和可用端口 `5189`、`5190`。录制使用临时账号和本机模拟的线路、授权、额度与推理服务，不消耗真实额度。视频、中文字幕和章节时间由同一份录制流程生成，更新 `src/assets/tutorial.webm`、`tutorial.vtt` 和 `tutorial.json`。重新构建后运行浏览器测试，检查视频、字幕和章节是否同步。本机预览图与测试报告不随仓库发布。
 - 本地测试可以验证代理握手、TLS、鉴权、调度、流式事件、使用记录和界面交互。外部 ISP 的质量、真实上游权限与计费，以及桌面客户端能否成功接管外部协议，需在实际部署环境验证。

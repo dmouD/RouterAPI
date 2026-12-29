@@ -135,6 +135,7 @@ test('教程的两种接入路线、跨分钟跳转和中文字幕与视频同�
   )
   for (const [name, caption] of [
     ['连接 ChatGPT', '套餐 API'],
+    ['套餐接入 CC Switch', 'CC Switch'],
     ['运行智商测试', '工作空间测试模型'],
     ['用量与缓存命中率', '输入 Token'],
   ]) {
@@ -165,6 +166,10 @@ test('教程的两种接入路线、跨分钟跳转和中文字幕与视频同�
   await expect(diagram.getByRole('link', { name: '套餐密钥与接入' })).toHaveAttribute(
     'href',
     '/keys?scope=chatgpt',
+  )
+  await expect(diagram.getByRole('link', { name: '套餐接入 CC Switch' })).toHaveAttribute(
+    'href',
+    '/guide?scope=chatgpt&client=cc-switch',
   )
   await page.setViewportSize({ width: 320, height: 844 })
   await diagram.getByRole('button', { name: /跳转至套餐质检与入池/ }).click()

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { ArrowUpRight, CirclePlay, Play } from 'lucide-react'
 import { Choices, PageTitle } from '../components/ui'
 import { useWorkspace } from '../components/Workspace'
+import { planClientPath } from '../lib/examples'
 import tutorial from '../assets/tutorial.json'
 import videoUrl from '../assets/tutorial.webm?url'
 import captionUrl from '../assets/tutorial.vtt?url'
@@ -44,13 +45,25 @@ function formatTime(seconds: number) {
 }
 
 export function Tutorial() {
+  const [params] = useSearchParams()
+  const requested =
+    params.get('chapter') === 'cc-switch'
+      ? chapters.find((chapter) => chapter.path === planClientPath('CC Switch'))
+      : undefined
+  const start = requested ?? chapters[0]
+  return <TutorialPlayer key={start.time} start={start} />
+}
+
+function TutorialPlayer({ start }: { start: (typeof chapters)[number] }) {
   const player = useRef<HTMLVideoElement>(null)
   const [started, setStarted] = useState(false)
   const [rate, setRate] = useState<(typeof rates)[number]>('1.0x')
   const [duration, setDuration] = useState(tutorial.duration)
-  const [route, setRoute] = useState<(typeof routes)[number]>('API Key')
+  const [route, setRoute] = useState<(typeof routes)[number]>(
+    start.route === 'plan' ? '套餐 API' : 'API Key',
+  )
   const { perform } = useWorkspace()
-  const [active, setActive] = useState(chapters[0])
+  const [active, setActive] = useState(start)
   const [error, setError] = useState(false)
   const [caption, setCaption] = useState('')
   // 让行内字幕避开演示中的表单和命令，仍由播放器的字幕开关和 WebVTT 时间控制。
@@ -86,7 +99,7 @@ export function Tutorial() {
     el.play().catch(() => setError(true))
   }
   const plan = route === '套餐 API'
-  const diagrams = plan ? [isp, accounts, quality, key] : [isp, accounts, key, terminal]
+  const diagrams = plan ? [isp, accounts, quality, key, terminal] : [isp, accounts, key, terminal]
   const steps = chapters.filter((ch) => ch.route === 'both' || ch.route === (plan ? 'plan' : 'api'))
   return (
     <>
@@ -112,7 +125,10 @@ export function Tutorial() {
               controls
               playsInline
               preload="metadata"
-              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || tutorial.duration)}
+              onLoadedMetadata={(e) => {
+                setDuration(e.currentTarget.duration || tutorial.duration)
+                if (start.time && !started) e.currentTarget.currentTime = start.time
+              }}
               onPlay={() => {
                 if (!started) {
                   void perform('tutorial/watch')
@@ -127,11 +143,11 @@ export function Tutorial() {
               <track kind="captions" srcLang="zh" label="中文" src={captionUrl} default />
             </video>
             {!started && !error && (
-              <button type="button" className="play-overlay" onClick={() => jump(0)}>
+              <button type="button" className="play-overlay" onClick={() => jump(start.time)}>
                 <span>
                   <Play />
                 </span>
-                <b>点击播放 · 接入流程与中文字幕</b>
+                <b>点击播放 · {start.time ? start.name : '接入流程与中文字幕'}</b>
               </button>
             )}
           </div>
@@ -185,7 +201,7 @@ export function Tutorial() {
           <h2>快速上手流程</h2>
           <Choices label="接入路线" items={routes} value={route} change={setRoute} />
         </div>
-        <div className="diagram">
+        <div className={plan ? 'diagram plan-diagram' : 'diagram'}>
           {steps.map(({ time, name, path }, i) => (
             <div className={'node' + (active.time === time ? ' current' : '')} key={time}>
               <svg aria-hidden="true" viewBox="0 0 100 84">

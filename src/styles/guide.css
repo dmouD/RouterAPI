@@ -345,6 +345,69 @@ small.guide-note {
   line-height: 1.65;
 }
 
+.switch-fields {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.switch-fields > div {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 7px 14px;
+  min-height: 42px;
+}
+.switch-fields > div + div {
+  border-top: 1px solid var(--border);
+}
+.switch-fields dt {
+  color: var(--mut);
+}
+.switch-fields dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+}
+.switch-fields dd code {
+  font-size: 12.5px;
+  white-space: normal;
+}
+.switch-fields .text-link {
+  font-size: 12.5px;
+}
+.switch-guide .switch-select {
+  display: none;
+}
+@media (max-width: 950px) {
+  .switch-guide .switch-select {
+    display: inline-flex;
+    justify-self: start;
+  }
+  .guide-plan-options {
+    scroll-margin-top: 72px;
+  }
+}
+@media (max-width: 600px) {
+  .guide-plan-code > .under {
+    gap: 4px;
+  }
+  .guide-plan-code > .under button {
+    font-size: 12.5px;
+    padding-inline: 5px;
+  }
+  .switch-fields > div {
+    grid-template-columns: 66px minmax(0, 1fr);
+    padding-inline: 10px;
+    gap: 6px;
+  }
+}
+
 @media (max-width: 1170px) {
   .guidelayout {
     gap: 3%;

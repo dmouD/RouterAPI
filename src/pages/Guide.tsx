@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import * as z from 'zod/mini'
 import { message, post, secretValue } from '../lib/api'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowUpRight, Check, Globe, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, Check, CirclePlay, Globe, RefreshCw } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
 import {
   apiProtocols,
@@ -33,9 +33,11 @@ import {
 } from '../lib/workspace'
 import {
   baseUrl,
+  planClientFor,
+  planClientInfo,
   planClients,
   planExample,
-  type PlanClient,
+  planSwitchConfig,
   clients,
   codexConfig,
   importConfig,
@@ -650,16 +652,132 @@ export function Guide() {
   )
 }
 
+function PlanSwitchGuide({ active, model, pin }: { active?: ApiKey; model: string; pin: string }) {
+  const ready = !!active && !!model
+  return (
+    <div className="guide-detail stack switch-guide">
+      <Example step={1} title="在 CC Switch 添加 Codex 供应商">
+        <p>
+          打开 CC Switch，选择 <strong>Codex → 直连 → 添加供应商 → 自定义配置</strong>。 Codex
+          直接连接 RouterAPI，套餐账号由 RouterAPI 调度。
+        </p>
+        <a className="text-link switch-select" href="#plan-options">
+          选择密钥、账号和模型
+        </a>
+        {!ready && (
+          <div className="warning" role="status">
+            {active
+              ? '暂无可用模型。请检查密钥权限、账号入池和模型质检状态，再复制配置。'
+              : '请先选择已启用的 ChatGPT 套餐密钥。普通 API Key 无法调用套餐号池。'}
+            <div>
+              在
+              <Link className="text-link" to="/accounts">
+                我的号池
+              </Link>
+              完成主授权、模型质检和入池， 再到
+              <Link className="text-link" to="/keys">
+                API 密钥
+              </Link>
+              创建或检查套餐密钥。
+            </div>
+          </div>
+        )}
+        <dl className="switch-fields" aria-label="CC Switch 供应商参数">
+          <div>
+            <dt>供应商名称</dt>
+            <dd>RouterAPI Plan</dd>
+          </div>
+          <div>
+            <dt>请求地址</dt>
+            <dd>
+              <code>{base}</code>
+              <CopyButton label="复制供应商地址" value={base} className="small bare">
+                复制
+              </CopyButton>
+            </dd>
+          </div>
+          <div>
+            <dt>API Key</dt>
+            <dd>
+              <span>{active ? '套餐密钥「' + active.name + '」' : '请选择套餐密钥'}</span>
+              <Link className="text-link" to="/keys" target="_blank" rel="noopener noreferrer">
+                前往密钥页 <ArrowUpRight size={14} aria-hidden="true" />
+              </Link>
+            </dd>
+          </div>
+          <div>
+            <dt>上游格式</dt>
+            <dd>Responses（原生）</dd>
+          </div>
+          <div>
+            <dt>默认模型</dt>
+            <dd>
+              <code>{ready ? model : '待选择'}</code>
+              <CopyButton
+                label="复制套餐模型"
+                value={model}
+                disabled={!ready}
+                className="small bare"
+              >
+                复制
+              </CopyButton>
+            </dd>
+          </div>
+        </dl>
+        <p>
+          地址保留一个 <code>/v1</code>，无需追加 <code>/responses</code>
+          。在密钥页找到同名的「ChatGPT 套餐」密钥，点击「查看并复制」，粘贴到 CC Switch 的 API Key
+          栏。如果有模型列表，将所选模型排在第一行。
+        </p>
+      </Example>
+      <Example step={2} title="核对 Codex 配置">
+        <p>
+          在 CC Switch 的 <code>config.toml</code> 编辑区核对或合并同名项，保留其他设置。 模板关闭了
+          WebSocket 和自动重试。CC Switch 会在本机保存密钥，请勿分享实际配置。
+        </p>
+        <CodeBlock
+          title="config.toml · 套餐号池"
+          code={planSwitchConfig(base, ready ? model : '', ready ? pin : '')}
+          disabled={!ready}
+          label="复制 CC Switch 套餐配置"
+          copy="复制配置"
+        />
+        <p className="guide-note">
+          {pin
+            ? ready
+              ? '已用 X-RouterAPI-Profile 固定所选账号。改回按渠道分配时，请同步删除该请求头。'
+              : '指定账号或密钥不可用。请重新选择，或改为「按渠道策略分配」。'
+            : '默认按渠道策略分配。若要固定账号，在「选择账号」中指定后重新复制配置。'}
+        </p>
+      </Example>
+      <Example step={3} title="切换供应商并验证">
+        <p>
+          保存后，在 RouterAPI Plan 卡片上点击「切换」，确认显示「使用中」。重启 Codex，打开新会话。
+          确认愿意消耗套餐额度后，发送一条简短消息。
+        </p>
+        <p>
+          在{' '}
+          <Link className="text-link" to="/usage">
+            使用记录
+          </Link>{' '}
+          中将请求类别选为「ChatGPT
+          API」，核对密钥名称、模型和状态。遇到限额时先检查号池，避免重复发送。
+        </p>
+      </Example>
+    </div>
+  )
+}
+
 function PlanGuide() {
   const { workspace } = useWorkspace()
   const { profiles, personal, issue, retry } = usePlans()
   const selection = useGuideKey('chatgpt')
   const keysFull = resourceFull(workspace.user, 'keys')
   const { keys } = selection
-  const [client, setClient] = useState<PlanClient>('cURL')
   const [selected, setSelected] = useState('')
   const [pin, setPin] = useState('')
-  const [, setSearchParams] = useSearchParams()
+  const [params, setSearchParams] = useSearchParams()
+  const client = planClientFor(params.get('client'))
   const policy = personal?.poolPolicy ?? workspace.user.planPolicy
   const directory = planCatalog(
     workspace,
@@ -670,7 +788,9 @@ function PlanGuide() {
   const { paused, entries } = directory
   const pinned = entries.find((entry) => entry.profile.id === pin)
   const missingPin = !!pin && !pinned
-  const models = pin ? (pinned?.models ?? []) : directory.models
+  // 没有选中套餐密钥时，不能把全池目录误作 CC Switch 可用的模型。
+  const needsKey = client === 'CC Switch' && !selection.active
+  const models = needsKey ? [] : pin ? (pinned?.models ?? []) : directory.models
   const model = models.includes(selected) ? selected : (models[0] ?? '')
   return (
     <>
@@ -701,42 +821,53 @@ function PlanGuide() {
               label="套餐调用方式"
               items={planClients}
               value={client}
-              change={setClient}
+              change={(next) => {
+                if (next === client) return
+                const query = new URLSearchParams(params)
+                query.set('client', planClientInfo[next].id)
+                setSearchParams(query)
+              }}
               variant="under"
             />
-            <p>
-              将套餐专用密钥设置为本机环境变量 <code>ROUTERAPI_PLAN_KEY</code>
-              。请勿共享密钥或将它写入前端代码。
-            </p>
-            <div className="guide-detail stack" key={client}>
-              <Example step={1} title="查看套餐模型">
-                <CodeBlock
-                  title="GET /v1/models · Bash"
-                  code={[
-                    'curl "' + base + '/models"',
-                    '  -H "Authorization: Bearer $ROUTERAPI_PLAN_KEY"',
-                    ...(pin ? ['  -H "X-RouterAPI-Profile: ' + pin + '"'] : []),
-                  ].join(' \\\n')}
-                />
-              </Example>
-              <Example step={2} title="发起套餐请求">
-                <CodeBlock
-                  title={'POST /v1/responses · ' + client}
-                  code={planExample(client, base, model, pin)}
-                  disabled={!model}
-                />
-              </Example>
-            </div>
-            <p className="guide-note">
-              默认返回 JSON，传入 <code>stream: true</code> 可接收 SSE。暂不支持{' '}
-              <code>previous_response_id</code>、<code>temperature</code> 和 Compact。
-            </p>
-            <small className="guide-note">
-              遇到权限或额度限制时会暂停分配，请关闭客户端自动重试，并在「我的号池」核对后处理。
-            </small>
+            {client === 'CC Switch' ? (
+              <PlanSwitchGuide active={selection.active} model={model} pin={pin} />
+            ) : (
+              <>
+                <p>
+                  将套餐专用密钥设置为本机环境变量 <code>ROUTERAPI_PLAN_KEY</code>
+                  。请勿共享密钥或将它写入前端代码。
+                </p>
+                <div className="guide-detail stack" key={client}>
+                  <Example step={1} title="查看套餐模型">
+                    <CodeBlock
+                      title="GET /v1/models · Bash"
+                      code={[
+                        'curl "' + base + '/models"',
+                        '  -H "Authorization: Bearer $ROUTERAPI_PLAN_KEY"',
+                        ...(pin ? ['  -H "X-RouterAPI-Profile: ' + pin + '"'] : []),
+                      ].join(' \\\n')}
+                    />
+                  </Example>
+                  <Example step={2} title="发起套餐请求">
+                    <CodeBlock
+                      title={'POST /v1/responses · ' + client}
+                      code={planExample(client, base, model, pin)}
+                      disabled={!model}
+                    />
+                  </Example>
+                </div>
+                <p className="guide-note">
+                  默认返回 JSON，传入 <code>stream: true</code> 可接收 SSE。暂不支持{' '}
+                  <code>previous_response_id</code>、<code>temperature</code> 和 Compact。
+                </p>
+                <small className="guide-note">
+                  遇到权限或额度限制时会暂停分配，请关闭客户端自动重试，并在「我的号池」核对后处理。
+                </small>
+              </>
+            )}
           </div>
           <aside className="stack guide-aside">
-            <section className="stack guide-plan-options">
+            <section className="stack guide-plan-options" id="plan-options">
               <div className="sub">
                 <h2>套餐 API</h2>
                 <span className="badge">{personal.remote ? '远程已启用' : '仅限本机'}</span>
@@ -751,7 +882,7 @@ function PlanGuide() {
                     ? '套餐号池已暂停，请先核对账号权限和用量。'
                     : missingPin
                       ? '指定账号不可用，请检查密钥权限、绑定线路和号池状态，或手动选择其他账号。'
-                      : !model
+                      : !model && !needsKey
                         ? '请核对密钥权限和渠道出口要求，在「我的号池」完成主授权、模型质检和入池。'
                         : ''}
                   {!keys.length &&
@@ -765,7 +896,7 @@ function PlanGuide() {
                 <Select
                   label="选择账号"
                   value={pin}
-                  disabled={!entries.length && !pin}
+                  disabled={needsKey || (!entries.length && !pin)}
                   onChange={setPin}
                   options={[
                     { value: '', label: '按渠道策略分配' },
@@ -789,7 +920,13 @@ function PlanGuide() {
                   options={
                     models.length
                       ? models.map((m) => ({ value: m, label: m }))
-                      : [{ value: '', label: '暂无可用模型', disabled: true }]
+                      : [
+                          {
+                            value: '',
+                            label: needsKey ? '请先选择套餐密钥' : '暂无可用模型',
+                            disabled: true,
+                          },
+                        ]
                   }
                 />
               </div>
@@ -813,6 +950,9 @@ function PlanGuide() {
             </section>
             <Protocols plan />
             <div className="stack-sm guide-aside-links">
+              <Link className="text-link" to="/tutorial?chapter=cc-switch">
+                <CirclePlay size={15} aria-hidden="true" /> 套餐接入 CC Switch 视频
+              </Link>
               <TextLink to="/chatgpt">ChatGPT 套餐号池</TextLink>
             </div>
           </aside>

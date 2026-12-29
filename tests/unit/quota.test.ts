@@ -4,7 +4,13 @@ import { quotaFailureDiagnostic } from '../../server/chatgpt/management'
 import { parseQuota } from '../../server/chatgpt/quota'
 import { Problem } from '../../server/config'
 import { remainingText, windowName } from '../../src/lib/quota'
-import { planExample } from '../../src/lib/examples'
+import {
+  planClientFor,
+  planClientPath,
+  planClients,
+  planExample,
+  planSwitchConfig,
+} from '../../src/lib/examples'
 
 it('缺失或异常额度不会被当成零或满额，服务商不返回重置时间时不推算', () => {
   expect(() => parseQuota({}, 'free')).toThrow('暂未返回')
@@ -74,6 +80,39 @@ it('本机示例只使用独立套餐环境变量，切换账号指向和代码�
       'X-RouterAPI-Profile',
     )
   }
+})
+
+it('套餐指南的客户端链接可直接打开，保留早期的编号链接', () => {
+  const base = 'https://router.example.org'
+  for (const client of planClients) {
+    const url = new URL(planClientPath(client), base)
+    expect(url.searchParams.get('scope')).toBe('chatgpt')
+    expect(planClientFor(url.searchParams.get('client'))).toBe(client)
+  }
+  expect(planClientPath('CC Switch')).toBe('/guide?scope=chatgpt&client=cc-switch')
+  expect(planClientFor('1')).toBe('Python')
+  expect(planClientFor('2')).toBe('Node.js')
+  expect(planClientFor('unknown')).toBe('cURL')
+  expect(planClientFor(null)).toBe('cURL')
+})
+
+it('CC Switch 套餐配置仅包含当前部署、模型、传输选项和可选的固定账号', () => {
+  const base = 'https://router.example.org:8443/v1'
+  const config = planSwitchConfig(base, 'test-model', '')
+  expect(config).toContain('model_provider = "custom"')
+  expect(config).toContain('[model_providers.custom]')
+  expect(config).toContain('model = "test-model"')
+  expect(config).toContain('base_url = "' + base + '"')
+  expect(config).toContain('wire_api = "responses"')
+  expect(config).toContain('supports_websockets = false')
+  expect(config).toContain('request_max_retries = 0')
+  expect(config).toContain('stream_max_retries = 0')
+  expect(config).not.toMatch(/bearer|env_key|api_key|\/responses|http_headers|ccswitch:/i)
+  const pin = 'b'.repeat(32)
+  expect(planSwitchConfig(base, 'test-model', pin)).toBe(
+    config + '\nhttp_headers = { "X-RouterAPI-Profile" = "' + pin + '" }',
+  )
+  expect(planSwitchConfig(base, '', '')).toContain('model = "MODEL_ID"')
 })
 
 it('额度同步诊断仅输出白名单结构码，不泄露上游原始文本或非白名单字段', () => {

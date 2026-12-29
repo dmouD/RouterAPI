@@ -13,6 +13,8 @@ RouterAPI 是一个可自行部署的模型工作空间。你可以在同一套�
 
 从「我的号池」连接 ChatGPT 时，主授权使用选定的主线路，登录用的浏览器需自行配置相同代理。未绑定 ISP 的个人连接从本机直连 OpenAI。详见[两种连接方式](docs/development.md#连接个人-chatgpt-套餐)。
 
+用 CC Switch 管理 Codex 的用户可参阅[套餐号池接入 CC Switch](docs/development.md#套餐号池接入-cc-switch)。在「接入指南 → 套餐 API → CC Switch」复制当前实例的请求地址和模型配置，手动填写套餐专用密钥。「教程视频」的 02:34 起有对应演示。
+
 ## 快速启动
 
 使用 Node.js 22.15 以上的 22.x 版本或 24.x 和 npm，在仓库根目录执行。

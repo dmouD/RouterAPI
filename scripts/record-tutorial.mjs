@@ -3,6 +3,7 @@ import { copyFile, mkdtemp, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { planClientPath } from '../src/lib/examples.ts'
 import { fixture } from '../tests/integration/fixture.ts'
 import { simulatedCallback } from '../tests/integration/plan-fixture.ts'
 import { renderTutorial } from './tutorial-video.mjs'
@@ -390,6 +391,61 @@ async function record(page, server) {
     '通过 Responses 调用套餐模型',
     '核对模型和输入后再运行请求。实际调用会消耗套餐额度。',
     { width: 820, seconds: 5 },
+  )
+
+  chapter('套餐接入 CC Switch', planClientPath('CC Switch'), 'plan')
+  await click(
+    button('CC Switch', main),
+    '打开 CC Switch 套餐教程',
+    '在「套餐 API」下选择 CC Switch，先核对套餐专用密钥和模型。',
+    760,
+  )
+  await expect(page).toHaveURL(server.base + planClientPath('CC Switch'))
+  const guide = page.locator('.switch-guide')
+  const fields = guide.locator('.switch-fields')
+  await show(
+    guide.locator('.stepBlock').first().locator('p').first(),
+    '为 Codex 添加自定义供应商',
+    '在 CC Switch 依次选择 Codex、直连、添加供应商和自定义配置。',
+    { width: 830, seconds: 5 },
+  )
+  await show(
+    fields.locator('div').filter({ hasText: '请求地址' }),
+    '复制当前实例的请求地址',
+    '名称填 RouterAPI Plan。复制本页地址，保留一个 /v1，不追加 /responses。',
+    { width: 825, seconds: 5 },
+  )
+  await show(
+    fields.locator('div').filter({ hasText: 'API Key' }),
+    '填写自己的套餐密钥',
+    '在密钥页找到同名的 ChatGPT 套餐密钥，手动复制到 CC Switch 的 API Key 栏。',
+    { width: 825, seconds: 5 },
+  )
+  await show(
+    fields.locator('div').filter({ hasText: '默认模型' }),
+    '选择原生 Responses 和套餐模型',
+    '上游格式选 Responses（原生）。默认模型使用已通过质检的模型 ID。',
+    { width: 825, seconds: 5 },
+  )
+  const config = guide.locator('.code-block')
+  await expect(config).toContainText('model = "test-model"')
+  await show(
+    config,
+    '核对 config.toml 供应商配置',
+    '核对地址、模型和重试设置。只合并对应配置，保留其他设置。默认由渠道分配账号。',
+    { width: 940, seconds: 6 },
+  )
+  await show(
+    guide.locator('.stepBlock').last().locator('p').first(),
+    '切换供应商并重启 Codex',
+    '保存后切换到 RouterAPI Plan。重启 Codex，确认愿意消耗额度后用新会话测试。',
+    { width: 825, seconds: 6 },
+  )
+  await show(
+    guide.locator('.stepBlock').last().locator('p').last(),
+    '回到 RouterAPI 核对请求',
+    '在使用记录中筛选「ChatGPT API」，核对密钥名称、模型和请求状态。',
+    { width: 825, seconds: 5 },
   )
 
   chapter('运行智商测试', '/iq-test')
