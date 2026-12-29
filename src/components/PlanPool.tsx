@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { planOutlet, planPoolOrderMeta, planPoolPolicyMeta, type PlanProfile } from '../lib/chatgpt'
 import { planCatalog } from '../lib/key-permissions'
+import { resourceFull } from '../lib/quota-form'
 import {
   allowsModel,
   channelAllowsOutlet,
@@ -26,6 +27,7 @@ export function PoolSummary({
   order: PlanPoolOrder
 }) {
   const { workspace } = useWorkspace()
+  const keysFull = resourceFull(workspace.user, 'keys')
   const members = profiles.filter((p) => p.pool)
   const paused = members.filter((p) => p.pool?.paused)
   const keys = workspace.keys.filter((k) => k.scope === 'chatgpt' && k.active)
@@ -49,7 +51,9 @@ export function PoolSummary({
         ? '可调用'
         : keys.length
           ? '待调整密钥权限'
-          : '待创建密钥'
+          : keysFull
+            ? '密钥名额已满'
+            : '待创建密钥'
   const tone = !models.length ? ' warn' : hasAccess ? '' : ' off'
   return (
     <section className="plan-pool-strip" aria-label="套餐号池状态">
@@ -72,7 +76,12 @@ export function PoolSummary({
               调整密钥权限
             </Link>
           )}
-          {!keys.length && (
+          {!keys.length && keysFull && (
+            <Link className="text-link" to="/keys">
+              密钥配额已满
+            </Link>
+          )}
+          {!keys.length && !keysFull && (
             <Link
               className="text-link"
               to={

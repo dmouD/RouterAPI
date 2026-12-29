@@ -12,6 +12,7 @@ import {
   protocolNames,
 } from '../lib/key-permissions'
 import { useWorkspace } from '../components/Workspace'
+import { resourceFull } from '../lib/quota-form'
 import {
   Choices,
   CopyButton,
@@ -163,6 +164,7 @@ function ImportCard({
   models: string[]
   protocols: Channel['protocol'][]
 }) {
+  const { workspace } = useWorkspace()
   const [open, setOpen] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
@@ -217,7 +219,9 @@ function ImportCard({
           导入 {tool}
         </button>
       ) : (
-        <TextLink to="/keys">前往创建 API 密钥</TextLink>
+        <TextLink to="/keys">
+          {resourceFull(workspace.user, 'keys') ? '管理 API 密钥' : '前往创建 API 密钥'}
+        </TextLink>
       )}
       {active && open && (
         <Modal
@@ -650,6 +654,7 @@ function PlanGuide() {
   const { workspace } = useWorkspace()
   const { profiles, personal, issue, retry } = usePlans()
   const selection = useGuideKey('chatgpt')
+  const keysFull = resourceFull(workspace.user, 'keys')
   const { keys } = selection
   const [client, setClient] = useState<PlanClient>('cURL')
   const [selected, setSelected] = useState('')
@@ -749,7 +754,10 @@ function PlanGuide() {
                       : !model
                         ? '请核对密钥权限和渠道出口要求，在「我的号池」完成主授权、模型质检和入池。'
                         : ''}
-                  {!keys.length && ' 请创建一把 ChatGPT 套餐密钥。'}
+                  {!keys.length &&
+                    (keysFull
+                      ? ' 工作空间密钥名额已满，请检查已有密钥或联系管理员。'
+                      : ' 请创建一把 ChatGPT 套餐密钥。')}
                 </div>
               )}
               <div className="field">
@@ -794,8 +802,11 @@ function PlanGuide() {
                 <Link className="btn small" to="/accounts">
                   管理账号
                 </Link>
-                <Link className="btn small" to={keys.length ? '/keys' : '/keys?scope=chatgpt'}>
-                  {keys.length ? '查看套餐密钥' : '创建套餐密钥'}
+                <Link
+                  className="btn small"
+                  to={keys.length || keysFull ? '/keys' : '/keys?scope=chatgpt'}
+                >
+                  {keys.length ? '查看套餐密钥' : keysFull ? '管理密钥' : '创建套餐密钥'}
                 </Link>
                 <TextLink to="/usage">查看用量</TextLink>
               </div>

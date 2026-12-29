@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { formatCheckTime, type Progress } from '../lib/connection'
+import { resourceFull } from '../lib/quota-form'
 import { describeGrant, type GrantDiagnostic } from '../lib/grant'
 import type { PlanProfile } from '../lib/chatgpt'
 import type { Line } from '../lib/workspace'
@@ -470,6 +471,15 @@ export function ConnectChatGPT({
             <p className="warning">
               当前部署未开启远程 ChatGPT 个人套餐。请在本机工作空间连接，或由管理员在服务端配置{' '}
               <code>ROUTER_ALLOW_REMOTE_PLAN=1</code> 后重试。
+            </p>
+            <button className="btn" onClick={close}>
+              知道了
+            </button>
+          </>
+        ) : !profile && !pending && resourceFull(w.user, 'profiles') ? (
+          <>
+            <p className="warning" role="status">
+              ChatGPT 账号名额已满，暂时无法新增。已有账号可以重新授权。
             </p>
             <button className="btn" onClick={close}>
               知道了

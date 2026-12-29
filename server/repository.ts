@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { stats } from './community.ts'
+import { adminAccess } from './admin-permissions.ts'
+import { resourceLimits, resourceUsage } from './resource-quotas.ts'
 import {
   session,
   selectOutlet,
@@ -157,16 +159,6 @@ export function keyById(db: Store, owner: string, keyId: string) {
   requireThat(key, 404, '未找到该 API 密钥')
   return { ...key, ...grants(key) }
 }
-export function limitFor(db: Store, owner: string) {
-  return (
-    10 +
-    2 *
-      (db.one<{ n: number }>(
-        'SELECT count(*) AS n FROM users WHERE inviter=? AND activated=1',
-        owner,
-      )?.n ?? 0)
-  )
-}
 
 export function schedule(row?: JobRow): (Job & { next: number; error: string }) | null {
   if (!row) return null
@@ -303,6 +295,8 @@ export function publicState(
         )
         .map((r) => ({ ...r, variant: !!r.variant }))
   const current = db.one<JobRow>('SELECT * FROM jobs WHERE owner=?', owner)
+  const access = adminAccess(db, owner)
+  const quotas = resourceLimits(db, owner)
   // 只序列化白名单字段，不能返回数据库记录本身。
   return session.parse({
     first: false,
@@ -315,9 +309,12 @@ export function publicState(
       user: {
         email: user.email,
         id: owner,
-        admin: !!user.admin,
+        ...access,
+        admin: access.role !== 'user',
         totp: !!user.totp,
-        limit: limitFor(db, owner),
+        limit: quotas.accounts,
+        quotas,
+        resourceUsage: resourceUsage(db, owner),
         planPolicy: user.planPolicy,
         planOrder: user.planOrder,
       },

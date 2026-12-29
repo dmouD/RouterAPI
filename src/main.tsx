@@ -4,8 +4,9 @@ import './styles/demo.css'
 import './styles/shell.css'
 import { lazy, StrictMode, Suspense, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { WorkspaceProvider, useSession } from './components/Workspace'
+import { canOpenAdminPage } from './lib/workspace'
 import { Shell } from './components/Shell'
 import { Guide } from './pages/Guide'
 import { Dashboard } from './pages/Dashboard'
@@ -33,6 +34,51 @@ const chatgpt = loadPage(' ChatGPT 套餐', async () => (await import('./pages/C
 const keys = loadPage(' API 密钥', async () => (await import('./pages/Keys')).Keys)
 const usage = loadPage('使用记录', async () => (await import('./pages/Usage')).Usage)
 const benchmark = loadPage('智商测试', async () => (await import('./pages/Benchmark')).Benchmark)
+const overview = loadPage(
+  '数据概览',
+  async () => (await import('./pages/AdminAnalytics')).AdminOverview,
+)
+const adminUsers = loadPage('用户管理', async () => (await import('./pages/AdminUsers')).AdminUsers)
+const administrators = loadPage(
+  '管理员管理',
+  async () => (await import('./pages/Administrators')).Administrators,
+)
+const quotas = loadPage('资源配额', async () => (await import('./pages/AdminQuotas')).AdminQuotas)
+const adminUser = loadPage(
+  '用户详情',
+  async () => (await import('./pages/AdminUsers')).AdminUserDetail,
+)
+const adminUsage = loadPage(
+  '全站用量',
+  async () => (await import('./pages/AdminAnalytics')).AdminUsage,
+)
+const requests = loadPage(
+  '请求日志',
+  async () => (await import('./pages/AdminAnalytics')).AdminRequests,
+)
+const invitations = loadPage(
+  '邀请与 CDK',
+  async () => (await import('./pages/AdminAccess')).AdminInvitations,
+)
+const audit = loadPage('操作审计', async () => (await import('./pages/AdminAccess')).AdminAudit)
+
+function AdminOnly() {
+  const { session } = useSession()
+  const { pathname } = useLocation()
+  const user = session.workspace?.user
+  // 同一用户从其他标签页重新登录且权限改变时，丢弃之前的查询结果和未提交的表单。
+  if (user && canOpenAdminPage(user, pathname))
+    return <Outlet key={[user.role, ...user.permissions].join('/')} />
+  return (
+    <section className="empty">
+      <h1>权限不足</h1>
+      <p>当前账号没有此项管理权限，请联系超级管理员。</p>
+      <Link to="/" className="btn primary">
+        返回工作空间
+      </Link>
+    </section>
+  )
+}
 
 function App() {
   const {
@@ -40,7 +86,13 @@ function App() {
   } = useSession()
   const location = useLocation()
   const from = location.state?.from
-  const target = typeof from === 'string' && /^\/[a-z-]*$/.test(from) ? from : '/'
+  const target =
+    typeof from === 'string' &&
+    /^\/(?:[a-z-]*|admin(?:\/(?:users(?:\/[a-f0-9]{32})?|administrators|quotas|usage|requests|invitations|audit))?\/?(?:\?[^#]*)?)$/i.test(
+      from,
+    )
+      ? from
+      : '/'
   const entry = workspace ? <Navigate to={target} replace /> : <Login key={location.pathname} />
   return (
     <Routes>
@@ -51,7 +103,15 @@ function App() {
           workspace ? (
             <Shell key={workspace.user.id} />
           ) : (
-            <Navigate to="/login" replace state={{ from: location.pathname }} />
+            <Navigate
+              to="/login"
+              replace
+              state={{
+                from:
+                  location.pathname +
+                  (location.pathname.startsWith('/admin/') ? location.search : ''),
+              }}
+            />
           )
         }
       >
@@ -68,6 +128,17 @@ function App() {
         <Route path="/settings" element={<Settings />} />
         <Route path="/changelog" element={<Changelog />} />
         <Route path="/tutorial" element={<Tutorial />} />
+        <Route element={<AdminOnly />}>
+          <Route path="/admin" element={overview} />
+          <Route path="/admin/users" element={adminUsers} />
+          <Route path="/admin/users/:userId" element={adminUser} />
+          <Route path="/admin/administrators" element={administrators} />
+          <Route path="/admin/quotas" element={quotas} />
+          <Route path="/admin/usage" element={adminUsage} />
+          <Route path="/admin/requests" element={requests} />
+          <Route path="/admin/invitations" element={invitations} />
+          <Route path="/admin/audit" element={audit} />
+        </Route>
         <Route
           path="*"
           element={

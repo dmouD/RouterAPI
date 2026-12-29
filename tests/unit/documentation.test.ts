@@ -10,6 +10,7 @@ test('架构文档列出本地管理和网关接口，区分外部 OAuth 地址'
   // 只检查本地分发入口，排除供应商地址和临时回环监听器。
   const handlers = [
     'app',
+    'admin',
     'auth',
     'benchmark',
     'channels',

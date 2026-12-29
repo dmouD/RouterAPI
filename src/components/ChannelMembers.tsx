@@ -4,6 +4,7 @@ import { ArrowRight, Plus } from 'lucide-react'
 import { message, submit } from '../lib/api'
 import { protocolNames } from '../lib/key-permissions'
 import { describeOutlet } from '../lib/outlet'
+import { resourceFull } from '../lib/quota-form'
 import { channelAllowsOutlet, type Channel, type OutletBinding } from '../lib/workspace'
 import { Confirm, LoadError, LoadingBlock, Modal, Select, type Confirmation } from './ui'
 import { usePlans } from './usePlans'
@@ -162,6 +163,8 @@ export function ChannelMembers({
           <h3>{channel.name}</h3>
           {!configured ? (
             <small>上游未配置，请联系管理员。</small>
+          ) : !plan && resourceFull(workspace.user, 'accounts') ? (
+            <small>API Key 账号名额已满，仍可移动已有账号。</small>
           ) : channel.enabled ? (
             <Link to={add} className="btn small">
               <Plus />

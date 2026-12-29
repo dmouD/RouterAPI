@@ -140,6 +140,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [refresh, pathname])
 
+  // 临时委派到期时主动向服务端复核，仍以服务端时间和登录状态为准。
+  useEffect(() => {
+    const expires = snapshot?.session.workspace?.user.expires
+    if (!expires) return
+    const delay = expires - Date.now()
+    if (delay < 0 || delay > 2_147_483_646) return
+    const timer = window.setTimeout(() => void refresh(), delay + 1)
+    return () => window.clearTimeout(timer)
+  }, [snapshot, refresh])
+
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
     const color = window.matchMedia('(prefers-color-scheme: dark)')

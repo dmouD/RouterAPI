@@ -1,0 +1,134 @@
+.quota-filters input {
+  flex: 1 1 230px;
+}
+.admin-sources.quota-summary {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.admin-sources.quota-summary button {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.admin-sources.quota-summary strong {
+  overflow-wrap: anywhere;
+}
+.quota-results .admin-table td {
+  vertical-align: top;
+}
+.quota-results .resource-meter {
+  min-width: 52px;
+}
+.quota-results .quota-identity {
+  display: inline-grid;
+  max-width: 210px;
+  white-space: normal;
+}
+.quota-identity {
+  overflow-wrap: anywhere;
+}
+.quota-identity small {
+  display: block;
+  margin-top: 2px;
+}
+.quota-dialog .modal-inner {
+  grid-template-columns: minmax(0, 1fr);
+}
+.quota-dialog .checkline {
+  align-items: center;
+}
+.quota-dialog .checkline small {
+  display: block;
+}
+.quota-reset {
+  margin-right: auto;
+}
+.quota-fields {
+  border-block: 1px solid var(--border);
+  font-size: 13.5px;
+}
+.quota-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 145px) minmax(0, 1fr);
+  gap: 8px 22px;
+  padding: 10px 0;
+  align-items: center;
+}
+.quota-field small {
+  display: block;
+}
+.quota-field small b {
+  color: var(--fg);
+}
+.quota-field + .quota-field {
+  border-top: 1px solid var(--border);
+}
+.quota-field input[aria-invalid='true'] {
+  outline: 1px solid var(--red);
+}
+.quota-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.quota-change small {
+  color: var(--warn);
+}
+@container (max-width: 760px) {
+  .quota-results .admin-metrics-table tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+  }
+  .quota-results .admin-metrics-table td:first-child {
+    grid-column: 1 / 3;
+  }
+  .quota-results .admin-metrics-table td:last-child {
+    grid-area: 1 / 3 / 2 / 4;
+    justify-self: end;
+  }
+  .quota-results .admin-metrics-table td:last-child::before {
+    display: none;
+  }
+}
+@container (max-width: 545px) {
+  .quota-results .admin-metrics-table tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quota-results .admin-metrics-table td:first-child {
+    grid-column: 1;
+  }
+  .quota-results .admin-metrics-table td:last-child {
+    grid-column: 2;
+  }
+}
+@media (max-width: 600px) {
+  .quota-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .admin-sources.quota-summary {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .quota-summary button {
+    grid-column: span 2;
+  }
+  .quota-summary button:nth-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .quota-field,
+  .quota-change {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+  .quota-field > small,
+  .quota-change small {
+    grid-column: 1 / -1;
+  }
+  .quota-field > small {
+    text-align: right;
+  }
+  .quota-field input {
+    text-align: right;
+  }
+}

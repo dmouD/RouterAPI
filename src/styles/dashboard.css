@@ -191,6 +191,15 @@
   color: var(--fg);
   font-weight: 600;
 }
+.dash-quotas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 16px 24px;
+  font-size: 13px;
+}
+.dash-quotas .resource-meter {
+  margin-top: 5px;
+}
 .dash-empty {
   display: flex;
   align-items: flex-start;

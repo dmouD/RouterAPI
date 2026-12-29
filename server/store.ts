@@ -49,7 +49,28 @@ CREATE TABLE IF NOT EXISTS votes(
 CREATE TABLE IF NOT EXISTS views(
  owner TEXT PRIMARY KEY REFERENCES users(id),plays INTEGER NOT NULL,latest INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY,creator TEXT NOT NULL,created INTEGER NOT NULL,usedBy TEXT);
+CREATE INDEX IF NOT EXISTS codes_created ON codes(created DESC);
+CREATE INDEX IF NOT EXISTS codes_used ON codes(usedBy) WHERE usedBy IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner,expires);
+CREATE TABLE IF NOT EXISTS admin_audit (
+ id INTEGER PRIMARY KEY,actor TEXT NOT NULL REFERENCES users(id),action TEXT NOT NULL,
+ target TEXT REFERENCES users(id),time INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS admin_audit_action ON admin_audit(action,id DESC);
+CREATE TABLE IF NOT EXISTS admin_notes (
+ actor TEXT NOT NULL REFERENCES users(id),target TEXT NOT NULL REFERENCES users(id),
+ sealed TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(actor,target));
+CREATE TABLE IF NOT EXISTS admin_grants (
+ userId TEXT PRIMARY KEY REFERENCES users(id),actor TEXT NOT NULL REFERENCES users(id),
+ permissions TEXT,expires INTEGER,updated INTEGER NOT NULL,version INTEGER NOT NULL,
+ CHECK(userId<>actor),CHECK(version>0));
+CREATE TABLE IF NOT EXISTS resource_quotas (
+ owner TEXT PRIMARY KEY REFERENCES users(id), accounts INTEGER, profiles INTEGER, lines INTEGER,
+ channels INTEGER, keys INTEGER, stackRewards INTEGER NOT NULL DEFAULT 1 CHECK(stackRewards IN (0,1)),
+ revision INTEGER NOT NULL CHECK(revision>0),
+ CHECK(accounts IS NOT NULL OR stackRewards=1), CHECK(channels BETWEEN 2 AND 64),
+ CHECK(accounts BETWEEN 0 AND 1000000), CHECK(profiles BETWEEN 0 AND 1000000),
+ CHECK(lines BETWEEN 0 AND 1000000), CHECK(keys BETWEEN 0 AND 1000000));
 CREATE TABLE IF NOT EXISTS channels (
  owner TEXT NOT NULL REFERENCES users(id),id TEXT NOT NULL,name TEXT NOT NULL,
  scope TEXT NOT NULL CHECK(scope IN ('api','chatgpt')),upstreamId TEXT NOT NULL,
@@ -106,6 +127,7 @@ CREATE TABLE IF NOT EXISTS usage (
  time INTEGER NOT NULL,duration INTEGER NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,cached INTEGER NOT NULL,
  status INTEGER NOT NULL,endpoint TEXT NOT NULL,ip TEXT NOT NULL,cost REAL);
 CREATE INDEX IF NOT EXISTS by_time ON usage(owner,time DESC);
+CREATE INDEX IF NOT EXISTS usage_by_time ON usage(time DESC);
 CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL, accountId TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(owner,response,accountId));
 CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY,keyId TEXT NOT NULL,config TEXT NOT NULL,next INTEGER NOT NULL,error TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL,variant INTEGER NOT NULL,
@@ -154,6 +176,10 @@ export class Store {
         for (const [name, type] of Object.entries(fields))
           if (!columns.has(name)) this.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
       }
+      addColumns('admin_audit', { details: 'TEXT' })
+      // 只在旧库升级时认定原始管理员，随后始终按固定的用户 ID 识别。
+      this.run(`INSERT OR IGNORE INTO meta(name,value)
+        SELECT 'instance-owner',id FROM users WHERE admin=1 ORDER BY rowid LIMIT 1`)
       addColumns('lines', {
         intervalMinutes: 'INTEGER NOT NULL DEFAULT 5',
         previousIp: "TEXT NOT NULL DEFAULT ''",
@@ -213,6 +239,7 @@ export class Store {
         scope: "TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt'))",
       })
       addColumns('users', {
+        lastLogin: 'INTEGER',
         planPolicy:
           "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",
         planOrder:
@@ -238,12 +265,12 @@ export class Store {
             CREATE TABLE users_next (
               id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,admin INTEGER NOT NULL,
               invite TEXT UNIQUE NOT NULL,inviter TEXT REFERENCES users(id), joined INTEGER NOT NULL,activated INTEGER NOT NULL DEFAULT 0,
-              totp TEXT,counter INTEGER NOT NULL DEFAULT -1,
+              totp TEXT,counter INTEGER NOT NULL DEFAULT -1,lastLogin INTEGER,
               planPolicy TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover')),
               planOrder TEXT NOT NULL DEFAULT 'round_robin' CHECK(planOrder IN ('round_robin','priority','smart','pace','least_used'))
             );
-            INSERT INTO users_next(id,email,password,admin,invite,inviter,joined,activated,totp,counter,planPolicy,planOrder)
-              SELECT id,email,password,admin,invite,inviter,joined,activated,totp,counter,planPolicy,planOrder FROM users;
+            INSERT INTO users_next(id,email,password,admin,invite,inviter,joined,activated,totp,counter,lastLogin,planPolicy,planOrder)
+              SELECT id,email,password,admin,invite,inviter,joined,activated,totp,counter,lastLogin,planPolicy,planOrder FROM users;
             DROP TABLE users;
             ALTER TABLE users_next RENAME TO users;
           `)
@@ -257,6 +284,10 @@ export class Store {
         '升级工作空间调度表后外键校验未通过',
       )
     }
+    this.conn.exec(`
+      CREATE INDEX IF NOT EXISTS users_joined ON users(joined DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS users_inviter ON users(inviter) WHERE inviter IS NOT NULL;
+    `)
     const tag = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'check')
     if (!tag) this.run('INSERT INTO meta VALUES (?,?)', 'check', this.seal('meta', 'routerapi'))
     else {

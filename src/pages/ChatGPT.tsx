@@ -34,6 +34,7 @@ import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/chatgpt.css'
 
 const notices: Record<string, string> = {
+  quota: '已达到 ChatGPT 账号配额上限，未保存本次连接，请联系管理员。',
   expired: '本次连接已过期或会话已变更，请在原工作空间重新连接。',
   cancelled: '你已取消本次授权。已有连接保持不变。',
   invalid: 'OpenAI 返回的授权信息不完整或与所选连接不匹配，请重新连接。',
@@ -167,6 +168,8 @@ export function ChatGPTPage() {
   const seq = useRef(0)
   const remote = !!state?.remote
   const current = state?.profiles.find((p) => p.active)
+  const limit = workspace.user.quotas.profiles
+  const full = limit !== null && !!state?.local && state.profiles.length >= limit
   const outlet = current && planOutlet(current, workspace.lines, remote)
   const channel =
     current?.pool &&
@@ -315,15 +318,25 @@ export function ChatGPTPage() {
           我的号池
         </Link>
         {state?.local && (
-          <button type="button" className="btn primary" disabled={busy} onClick={() => connect()}>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busy || full}
+            onClick={() => connect()}
+          >
             连接 ChatGPT 账号
           </button>
         )}
       </PageTitle>
+      {full && notice !== 'quota' && (
+        <p className="warning plan-alert" role="status">
+          ChatGPT 账号名额已满，最多可保存 {limit} 个。退出登录仍占用名额，已有账号可以重新授权。
+        </p>
+      )}
       {issue && (
         <div className="warning plan-alert row between wrap" role="alert">
           <p>{issue}</p>
-          {notice === 'retry' ? (
+          {notice === 'retry' && !full ? (
             <button className="text-link" disabled={busy} onClick={() => connect(undefined, true)}>
               重新登录
               <ArrowRight />
@@ -363,7 +376,7 @@ export function ChatGPTPage() {
           </a>
         </section>
       ) : !current ? (
-        <Intro busy={busy} remote={remote} connect={() => connect()} />
+        <Intro busy={busy || full} remote={remote} connect={() => connect()} />
       ) : (
         <div className="plan-layout">
           <div className="plan-main">
@@ -476,7 +489,7 @@ export function ChatGPTPage() {
                       <b>添加账号</b>
                       <small>连接另一个 ChatGPT 账号或工作区</small>
                     </div>
-                    <button className="btn small" disabled={busy} onClick={() => connect()}>
+                    <button className="btn small" disabled={busy || full} onClick={() => connect()}>
                       连接其他账号
                     </button>
                   </div>

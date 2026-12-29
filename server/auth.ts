@@ -5,6 +5,9 @@ import { TOTP, Secret } from 'otpauth'
 import { digest, hashPassword, id, random, type Store, verifyPassword } from './store.ts'
 import { type Config, hour, requireThat, Problem } from './config.ts'
 import { clientIp, Limiter } from './http.ts'
+import { recordAdminAction } from './admin-common.ts'
+import { adminAccess } from './admin-permissions.ts'
+import { canAdmin } from '../src/lib/admin-permissions.ts'
 import type { MailSender } from './mail.ts'
 import {
   renderRegisterCodeEmail,
@@ -267,6 +270,11 @@ export class Auth {
     }
     return user
   }
+  async verifyAdmin(user: User, req: IncomingMessage, password: string, code: string) {
+    this.limiter.allow('proof:' + user.id, 10)
+    await this.prove(user, password, code)
+    requireThat(this.current(req)?.id === user.id, 401, '登录已失效，请重新登录')
+  }
   async signIn(
     path: string,
     body: unknown,
@@ -330,6 +338,7 @@ export class Auth {
           inviter,
           Date.now(),
         )
+        if (first) this.db.run("INSERT INTO meta VALUES ('instance-owner',?)", owner)
         this.db.defaultChannels(owner)
       })
     } else {
@@ -337,13 +346,20 @@ export class Auth {
       owner = (await this.prove(user, input.password, input.otp)).id
     }
     const sid = random()
-    this.db.run('DELETE FROM sessions WHERE hash=? OR expires<=?', getSid(req), Date.now())
-    this.db.run(
-      'INSERT INTO sessions VALUES (?,?,?)',
-      digest(sid),
-      owner,
-      Date.now() + hour * (input.remember ? 720 : 24),
-    )
+    const now = Date.now()
+    this.db.atomic(() => {
+      this.db.run('DELETE FROM sessions WHERE hash=? OR expires<=?', getSid(req), now)
+      // 临时管理员即使选择记住登录，旧会话也不能越过授权截止时间。
+      const deadline = adminAccess(this.db, owner).expires
+      const expires = now + hour * (input.remember ? 720 : 24)
+      this.db.run(
+        'INSERT INTO sessions VALUES (?,?,?)',
+        digest(sid),
+        owner,
+        Math.min(expires, deadline ?? expires),
+      )
+      this.db.run('UPDATE users SET lastLogin=? WHERE id=?', now, owner)
+    })
     setSession(res, secure, sid, input.remember ? 2592000 : undefined)
     return {}
   }
@@ -366,19 +382,26 @@ export class Auth {
       return {}
     }
     if (path === '/api/cdk') {
-      requireThat(user.admin, 403, '仅管理员可生成 CDK')
-      this.limiter.allow('cdk:' + user.id, 30)
       const value = 'cdk-' + random()
-      this.db.run(
-        'INSERT INTO codes(hash,creator,created) VALUES(?,?,?)',
-        digest(value),
-        user.id,
-        Date.now(),
-      )
+      this.db.atomic(() => {
+        requireThat(canAdmin(adminAccess(this.db, user.id), 'cdk'), 403, '当前账号无权生成 CDK')
+        this.limiter.allow('cdk:' + user.id, 30)
+        this.db.run(
+          'INSERT INTO codes(hash,creator,created) VALUES(?,?,?)',
+          digest(value),
+          user.id,
+          Date.now(),
+        )
+        recordAdminAction(this.db, user.id, 'cdk')
+      })
       return { value }
     }
     if (path === '/api/smtp/test') {
-      requireThat(user.admin, 403, '仅管理员可测试 SMTP 发信')
+      requireThat(
+        adminAccess(this.db, user.id).role === 'owner',
+        403,
+        '仅超级管理员可测试 SMTP 发信',
+      )
       requireThat(this.mailer?.enabled, 503, '当前实例未启用 SMTP 邮件服务')
       this.limiter.allow('smtp-test:' + user.id, 5)
       const target =
@@ -401,6 +424,7 @@ export class Auth {
         html: rendered.html,
         attachments: rendered.attachments,
       })
+      recordAdminAction(this.db, user.id, 'smtp')
       return { sent: true, to: target }
     }
     this.limiter.allow('proof:' + user.id, 10)

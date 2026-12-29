@@ -20,6 +20,10 @@ export class ChannelTraffic {
   private active = new Set<Active>()
   private weights = new Map<string, number[]>()
 
+  get inFlight() {
+    return this.active.size
+  }
+
   count(owner: string, channelId: string, accountId?: string) {
     let n = 0
     for (const slot of this.active)

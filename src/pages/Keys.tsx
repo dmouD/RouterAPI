@@ -5,6 +5,7 @@ import { message, post, secretValue } from '../lib/api'
 import { usePlans } from '../components/usePlans'
 import { EditKey, PermissionFields } from '../components/KeyPermissions'
 import { limitsSummary, newKeyDraft, planCatalog, readPermissions } from '../lib/key-permissions'
+import { resourceFull } from '../lib/quota-form'
 import { type ApiKey } from '../lib/workspace'
 import { clients, planClients } from '../lib/examples'
 import { useWorkspace } from '../components/Workspace'
@@ -41,7 +42,8 @@ function CreateKey({
   const [draft, setDraft] = useState(() => newKeyDraft(w.channels, scope, initialChannelId))
   const { permissions, issue: permissionIssue } = readPermissions(draft, w.channels, scope)
   const [consent, setConsent] = useState(false)
-  const { personal: state, issue, retry } = usePlans()
+  const full = resourceFull(w.user, 'keys')
+  const { personal: state, issue, retry } = usePlans({ enabled: !full })
   const models =
     plan && state?.local
       ? planCatalog(w, state.profiles, state.poolPolicy ?? w.user.planPolicy, {
@@ -50,12 +52,17 @@ function CreateKey({
         }).models
       : []
   const [name, setName] = useState('')
-  const [result, setResult] = useState('')
+  const [result, setResult] = useState<{ value: string; remote: boolean }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const duplicate = w.keys.some((key) => key.name === name.trim())
   const invalid =
-    busy || !name.trim() || duplicate || !!permissionIssue || (plan && (!consent || !state?.local))
+    full ||
+    busy ||
+    !name.trim() ||
+    duplicate ||
+    !!permissionIssue ||
+    (plan && (!consent || !state?.local))
   async function create() {
     if (invalid) return
     setBusy(true)
@@ -66,7 +73,8 @@ function CreateKey({
         { name: name.trim(), scope, ...permissions, confirm: plan ? true : undefined },
         secretValue,
       )
-      setResult(data.value)
+      // 签发后可能已用完最后一个名额，此时不再请求套餐状态，回执仍要保留正确的部署说明。
+      setResult({ value: data.value, remote: !!state?.remote })
       await refresh(true)
       created()
     } catch (e) {
@@ -82,7 +90,7 @@ function CreateKey({
         onClose={close}
         description={
           plan
-            ? state?.remote
+            ? result.remote
               ? '仅限本人调用当前部署的 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
               : '仅限本人在本机调用 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
             : '此密钥可通过授权渠道调用 API Key 账号并消耗上游额度。请妥善保管。'
@@ -90,10 +98,10 @@ function CreateKey({
       >
         <div className="stack">
           <div className="note">
-            <code className="secret-text">{result}</code>
+            <code className="secret-text">{result.value}</code>
           </div>
           <div className="dialog-actions">
-            <CopyButton value={result}>复制密钥</CopyButton>
+            <CopyButton value={result.value}>复制密钥</CopyButton>
             <Link to={plan ? '/guide?scope=chatgpt' : '/guide'} className="btn primary">
               打开接入指南
               <ArrowRight />
@@ -102,6 +110,7 @@ function CreateKey({
         </div>
       </Modal>
     )
+  if (full) return null
   return (
     <Modal
       title="创建 API 密钥"
@@ -237,6 +246,7 @@ function CreateKey({
 
 export function Keys() {
   const { workspace: w, perform, notify } = useWorkspace()
+  const full = resourceFull(w.user, 'keys')
   const [exported, setExported] = useState<{ id: string; value: string }>()
   useEffect(() => {
     if (exported && !w.keys.some((k) => k.active && k.id === exported.id)) setExported(undefined)
@@ -270,7 +280,7 @@ export function Keys() {
     )
   }
   const createButton = (
-    <button className="btn primary" onClick={() => setCreating(true)}>
+    <button className="btn primary" disabled={full} onClick={() => setCreating(true)}>
       <Plus />
       创建密钥
     </button>
@@ -292,6 +302,12 @@ export function Keys() {
       <PageTitle title="API 密钥">
         <div data-tour="create">{createButton}</div>
       </PageTitle>
+      {full && (
+        <div className="warning" role="status">
+          工作空间密钥已达到 {w.user.quotas.keys}{' '}
+          把上限。普通和套餐密钥共用名额，已停用的密钥也占用名额。
+        </div>
+      )}
       <section className="key-block">
         <div className="sub">
           <h2>工作空间密钥</h2>
@@ -302,8 +318,10 @@ export function Keys() {
         </div>
         <section className="list key-list" data-tour="keylist" aria-label="工作空间密钥列表">
           {!list.length ? (
-            <Empty icon={KeyRound} title="创建你的第一把 API 密钥">
-              为每台设备或每个工具单独创建密钥，便于查看用量和停用。
+            <Empty icon={KeyRound} title={full ? '暂无工作空间密钥' : '创建你的第一把 API 密钥'}>
+              {full
+                ? '如需增加名额，请联系管理员。'
+                : '为每台设备或每个工具单独创建密钥，便于查看用量和停用。'}
             </Empty>
           ) : (
             list.map((k) => (

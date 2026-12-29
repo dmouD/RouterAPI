@@ -5,6 +5,7 @@ import type { LineAttempt } from '../meter.ts'
 import { setTimeout as pause } from 'node:timers/promises'
 import { Problem, requireThat, type Config } from '../config.ts'
 import { backupFields, lineById, routedLine, storedLine } from '../repository.ts'
+import { requireResourceSlot } from '../resource-quotas.ts'
 import type { EgressRuntime } from '../proxy/types.ts'
 import { digest, id, type Store } from '../store.ts'
 import { proxyFetch } from './network.ts'
@@ -180,6 +181,7 @@ export class Profiles {
     )
     if (!prior) {
       requireThat(!old, 409, '此授权已绑定，请返回原账号手动重新授权')
+      requireResourceSlot(this.db, owner, 'profiles')
       return
     }
     requireThat(old && old.id === prior.id && old.sealed === prior.sealed, 409, changed)

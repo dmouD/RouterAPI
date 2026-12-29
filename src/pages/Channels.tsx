@@ -23,6 +23,7 @@ import {
   type Confirmation,
 } from '../components/ui'
 import { message, submit } from '../lib/api'
+import { resourceFull } from '../lib/quota-form'
 import {
   chatCompatibility,
   concurrencyIssue,
@@ -136,6 +137,7 @@ function ChannelEditor({
     ),
   ]
   function validate() {
+    if (!current && resourceFull(user, 'channels')) return '渠道配额已满，暂时无法新增。'
     if (!name.trim()) return '请输入渠道名称。'
     if (channels.some((item) => item.id !== current?.id && item.name === name.trim()))
       return '该渠道名称已存在，请换一个名称。'
@@ -482,6 +484,8 @@ function ChannelEditor({
 export function Channels() {
   const { workspace, perform, notify } = useWorkspace()
   const { channels, upstreams, keys } = workspace
+  const full = resourceFull(workspace.user, 'channels')
+  const keysFull = resourceFull(workspace.user, 'keys')
   const [filter, setFilter] = useState<(typeof filters)[number]>('全部')
   const [query, setQuery] = useState('')
   const [editor, setEditor] = useState<Channel | 'new' | null>(null)
@@ -548,17 +552,15 @@ export function Channels() {
     <div className="stack-lg channels">
       <PageTitle title="渠道管理">
         <Refresh label="刷新渠道" message="已刷新渠道数据" />
-        <button
-          className="btn primary"
-          disabled={channels.length >= 64 || busy}
-          onClick={() => setEditor('new')}
-        >
+        <button className="btn primary" disabled={full || busy} onClick={() => setEditor('new')}>
           <Plus />
           新建渠道
         </button>
       </PageTitle>
-      {channels.length >= 64 && (
-        <div className="warning">已达 64 个渠道上限，删除闲置渠道后可继续创建。</div>
+      {full && (
+        <div className="warning" role="status">
+          已达 {workspace.user.quotas.channels} 个渠道上限，含内置及停用渠道。仍可编辑已有渠道。
+        </div>
       )}
       <div className="between channel-filter">
         {canUsePlan ? (
@@ -649,10 +651,15 @@ export function Channels() {
                   <b>
                     {members} 个账号 · {linked.length} 个密钥
                   </b>
-                  {enabled && configured && (
+                  {enabled && configured && !keysFull && (
                     <Link className="text-link" to={keyUrl}>
                       <Plus />
                       创建密钥
+                    </Link>
+                  )}
+                  {enabled && configured && keysFull && (
+                    <Link className="text-link" to="/keys">
+                      密钥配额已满
                     </Link>
                   )}
                 </div>

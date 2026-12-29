@@ -1,5 +1,7 @@
 import * as z from 'zod/mini'
 import { proxyBackends, proxyProtocols } from './line.ts'
+import { adminAccessFields } from './admin-permissions.ts'
+import { resourceLimitsSchema, resourceUsageSchema } from './resource-quotas.ts'
 
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
 export const benchmarkNames = ['鹈鹕测试', '糖果测试', '字符测试'] as const
@@ -168,6 +170,9 @@ const data = z.object({
   user: z.object({
     email: str,
     admin: bool,
+    ...adminAccessFields,
+    quotas: resourceLimitsSchema,
+    resourceUsage: resourceUsageSchema,
     totp: bool,
     id: str,
     limit: num,
@@ -220,6 +225,62 @@ export type Account = z.infer<typeof account>
 export type ApiKey = z.infer<typeof key>
 export type Usage = z.infer<typeof usage>
 export type Job = z.infer<typeof job>
+
+// 管理接口只返回各自的字段白名单，始终独立于普通工作空间会话。
+export * from './admin-users.ts'
+export * from './admin-analytics.ts'
+export * from './admin-permissions.ts'
+export * from './resource-quotas.ts'
+const adminMember = z.object({ id: str, email: str })
+const adminPageFields = { page: num, pageSize: num, total: num }
+export const invitationViews = ['invited', 'unused', 'used'] as const
+export type InvitationView = (typeof invitationViews)[number]
+export const adminInvitationsSchema = z.object({
+  ...adminPageFields,
+  counts: z.object({ invited: num, unused: num, used: num }),
+  items: z.array(
+    z.object({
+      source: adminMember,
+      created: num,
+      member: z.nullable(z.extend(adminMember, { joined: num, activated: bool })),
+    }),
+  ),
+})
+export const adminActions = [
+  'overview',
+  'users',
+  'user',
+  'usage',
+  'requests',
+  'invitations',
+  'note',
+  'remove-note',
+  'cdk',
+  'smtp',
+  'administrators',
+  'administrator',
+  'grant-admin',
+  'edit-admin',
+  'revoke-admin',
+  'quotas',
+  'quota',
+  'update-quota',
+  'reset-quota',
+] as const
+export type AdminAction = (typeof adminActions)[number]
+export const adminAuditSchema = z.object({
+  ...adminPageFields,
+  items: z.array(
+    z.object({
+      id: num,
+      actor: adminMember,
+      action: z.enum(adminActions),
+      target: z.nullable(adminMember),
+      details: z.nullable(str),
+      time: num,
+    }),
+  ),
+})
 
 export function allowsModel(models: readonly string[], model: string) {
   return models.length === 0 || models.includes(model)
