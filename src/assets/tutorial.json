@@ -1,0 +1,62 @@
+{
+  "duration": 206,
+  "chapters": [
+    {
+      "name": "两种接入方式",
+      "path": "/",
+      "time": 0
+    },
+    {
+      "name": "配置 ISP 线路",
+      "path": "/proxy",
+      "time": 7,
+      "route": "both"
+    },
+    {
+      "name": "接入上游 API Key",
+      "path": "/accounts",
+      "time": 22,
+      "route": "api"
+    },
+    {
+      "name": "创建 API 密钥",
+      "path": "/keys",
+      "time": 39,
+      "route": "api"
+    },
+    {
+      "name": "配置 Codex CLI",
+      "path": "/guide",
+      "time": 50,
+      "route": "api"
+    },
+    {
+      "name": "连接 ChatGPT",
+      "path": "/accounts",
+      "time": 67,
+      "route": "plan"
+    },
+    {
+      "name": "套餐质检与入池",
+      "path": "/accounts",
+      "time": 111,
+      "route": "plan"
+    },
+    {
+      "name": "套餐密钥与接入",
+      "path": "/keys?scope=chatgpt",
+      "time": 127,
+      "route": "plan"
+    },
+    {
+      "name": "运行智商测试",
+      "path": "/iq-test",
+      "time": 154
+    },
+    {
+      "name": "用量与缓存命中率",
+      "path": "/usage",
+      "time": 186
+    }
+  ]
+}

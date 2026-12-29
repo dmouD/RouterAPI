@@ -1,22 +1,18 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowUpRight, CirclePlay, Play } from 'lucide-react'
 import { Choices, PageTitle } from '../components/ui'
 import { useWorkspace } from '../components/Workspace'
+import tutorial from '../assets/tutorial.json'
 import videoUrl from '../assets/tutorial.webm?url'
 import captionUrl from '../assets/tutorial.vtt?url'
 import '../styles/tutorial.css'
 
-const chapters = [
-  [0, '空间总览', '/', '查看工作空间就绪指引。'],
-  [6, '配置 ISP', '/proxy', '检测并保存第一条 SOCKS5H 出口。'],
-  [18, '一键自动上号', '/accounts', '验证上游 API Key 并完成模型质检。'],
-  [30, '创建 API 密钥', '/keys', '为每个开发工具签发独立密钥。'],
-  [42, '客户端一键接入', '/guide', '查看接入配置和对应终端的示例命令。'],
-] as const
+const { chapters } = tutorial
+const routes = ['API Key', '套餐 API'] as const
 const rates = ['1.0x', '1.25x', '1.5x'] as const
 
-const diagrams = [
+const [isp, accounts, key, quality, terminal] = [
   <>
     <path d="M27 47V22m46 25V22M18 46l31-15 33 15-32 16z" />
     <path d="M18 46v10l32 16 32-16V46M50 62v10M30 58l6 3m4 2 4 2M35 23q15-15 30 0M41 29q9-9 18 0" />
@@ -33,6 +29,10 @@ const diagrams = [
     <path d="M47 41h30" />
   </g>,
   <>
+    <path d="M50 10 78 22v18c0 15-11 24-28 32-17-8-28-17-28-32V22z" />
+    <path d="m36 39 10 11 19-21" />
+  </>,
+  <>
     <rect x="17" y="13" width="66" height="48" rx="6" />
     <path d="M17 25h66M27 19h1m5 0h1m5 0h1M32 35l8 7-8 7m16-1h12M42 61v9m16-9v9M33 70h34" />
   </>,
@@ -47,17 +47,47 @@ export function Tutorial() {
   const player = useRef<HTMLVideoElement>(null)
   const [started, setStarted] = useState(false)
   const [rate, setRate] = useState<(typeof rates)[number]>('1.0x')
-  const [duration, setDuration] = useState(54)
+  const [duration, setDuration] = useState(tutorial.duration)
+  const [route, setRoute] = useState<(typeof routes)[number]>('API Key')
   const { perform } = useWorkspace()
-  const [current, setCurrent] = useState(0)
+  const [active, setActive] = useState(chapters[0])
   const [error, setError] = useState(false)
+  const [caption, setCaption] = useState('')
+  // 让行内字幕避开演示中的表单和命令，仍由播放器的字幕开关和 WebVTT 时间控制。
+  useEffect(() => {
+    const tracks = player.current!.textTracks
+    const track = tracks[0]
+    if (!track || typeof VTTCue === 'undefined') return
+    function syncCaption() {
+      const cue = track.activeCues?.[0]
+      setCaption(track.mode === 'showing' && cue instanceof VTTCue ? cue.text : '')
+    }
+    syncCaption()
+    track.addEventListener('cuechange', syncCaption)
+    tracks.addEventListener('change', syncCaption)
+    return () => {
+      track.removeEventListener('cuechange', syncCaption)
+      tracks.removeEventListener('change', syncCaption)
+    }
+  }, [])
+  function updateChapter(time: number) {
+    const next = chapters.reduce((last, chapter) => (time >= chapter.time ? chapter : last))
+    if (next === active) return
+    setActive(next)
+    if (next.route === 'api') setRoute('API Key')
+    if (next.route === 'plan') setRoute('套餐 API')
+  }
   function jump(time: number) {
     const el = player.current!
     el.currentTime = time
-    setCurrent(time)
+    updateChapter(time)
+    const box = el.getBoundingClientRect()
+    if (box.top < 0 || box.bottom > window.innerHeight) el.scrollIntoView({ block: 'center' })
     el.play().catch(() => setError(true))
   }
-  const activeIndex = chapters.reduce((acc, [time], i) => (current >= time ? i : acc), 0)
+  const plan = route === '套餐 API'
+  const diagrams = plan ? [isp, accounts, quality, key] : [isp, accounts, key, terminal]
+  const steps = chapters.filter((ch) => ch.route === 'both' || ch.route === (plan ? 'plan' : 'api'))
   return (
     <>
       <PageTitle title="教程视频">
@@ -74,15 +104,15 @@ export function Tutorial() {
       </PageTitle>
       <div className="movie">
         <div>
-          <div className="player">
+          <div className={started && caption ? 'player with-caption' : 'player'}>
             <video
               aria-label="工作空间接入演示"
               ref={player}
               src={videoUrl}
               controls
               playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 54)}
+              preload="metadata"
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || tutorial.duration)}
               onPlay={() => {
                 if (!started) {
                   void perform('tutorial/watch')
@@ -92,7 +122,7 @@ export function Tutorial() {
               }}
               onEnded={() => setStarted(false)}
               onError={() => setError(true)}
-              onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+              onTimeUpdate={(e) => updateChapter(e.currentTarget.currentTime)}
             >
               <track kind="captions" srcLang="zh" label="中文" src={captionUrl} default />
             </video>
@@ -105,11 +135,16 @@ export function Tutorial() {
               </button>
             )}
           </div>
+          {started && caption && <p className="movie-caption">{caption}</p>}
           {error && (
             <div className="warning movie-error">
               当前浏览器无法播放视频。可查看下方流程图或{' '}
               <a href={videoUrl} download>
                 下载视频
+              </a>
+              和
+              <a href={captionUrl} download="tutorial.vtt">
+                中文字幕
               </a>
               。
             </div>
@@ -120,30 +155,39 @@ export function Tutorial() {
             <h2>视频章节</h2>
             <small>{formatTime(duration)}</small>
           </div>
-          {chapters.map(([time, name], i) => (
-            <button
-              type="button"
-              className={'chapter bare' + (activeIndex === i ? ' current' : '')}
-              aria-pressed={activeIndex === i}
-              key={name}
-              onClick={() => jump(time)}
-            >
-              <CirclePlay size={16} aria-hidden="true" />
-              <code>00:{String(time).padStart(2, '0')}</code>
-              <span>{name}</span>
-            </button>
+          {chapters.map(({ time, name, path }) => (
+            <div className="chapter-row" key={time}>
+              <button
+                type="button"
+                className={'chapter bare' + (active.time === time ? ' current' : '')}
+                aria-pressed={active.time === time}
+                onClick={() => jump(time)}
+              >
+                <CirclePlay size={16} aria-hidden="true" />
+                <code>{formatTime(time)}</code>
+                <span>{name}</span>
+              </button>
+              <Link
+                className="icon-button"
+                to={path}
+                aria-label={'打开「' + name + '」对应页面'}
+                title="打开对应页面"
+              >
+                <ArrowUpRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
           ))}
-          <small className="movie-note">项目原版教学录像 · 中文字幕</small>
+          <small className="movie-note">本机模拟演示 · 中文字幕 · 点击箭头打开对应页面</small>
         </section>
       </div>
       <section className="quick-start">
-        <div className="between sub">
+        <div className="between wrap sub">
           <h2>快速上手流程</h2>
-          <small>时间跳转视频，步骤名称打开页面</small>
+          <Choices label="接入路线" items={routes} value={route} change={setRoute} />
         </div>
         <div className="diagram">
-          {chapters.slice(1).map(([time, name, path], i) => (
-            <div className={'node' + (activeIndex - 1 === i ? ' current' : '')} key={path}>
+          {steps.map(({ time, name, path }, i) => (
+            <div className={'node' + (active.time === time ? ' current' : '')} key={time}>
               <svg aria-hidden="true" viewBox="0 0 100 84">
                 <ellipse cx="50" cy="69" rx="35" ry="9" fill="currentColor" opacity=".075" />
                 <g
@@ -164,13 +208,11 @@ export function Tutorial() {
                 <button
                   type="button"
                   className="link bare"
-                  onClick={() => {
-                    jump(time)
-                    player.current?.scrollIntoView({ block: 'center' })
-                  }}
+                  aria-label={'跳转至' + name + ' ' + formatTime(time)}
+                  onClick={() => jump(time)}
                 >
                   <Play size={13} aria-hidden="true" />
-                  00:{time.toString().padStart(2, '0')}
+                  {formatTime(time)}
                 </button>
               </div>
             </div>

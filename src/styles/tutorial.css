@@ -1,6 +1,6 @@
 .workspace .movie {
   display: grid;
-  grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2.3fr) minmax(250px, 1fr);
   gap: 4.5%;
   align-items: start;
 }
@@ -22,9 +22,23 @@
   background: #171717;
 }
 .player video::cue {
-  font-size: 95%;
+  font-size: max(14px, 95%);
   background: #0f172acf;
   color: #fff;
+}
+.player.with-caption video:not(:fullscreen)::cue {
+  color: transparent;
+  background: transparent;
+  text-shadow: none;
+}
+.movie-caption {
+  margin: 0;
+  padding: 10px 4px 0;
+  text-align: center;
+  text-wrap: balance;
+  font-size: 16px;
+  line-height: 1.6;
+  font-weight: 500;
 }
 .play-overlay {
   position: absolute;
@@ -72,16 +86,23 @@
   font-size: 12.5px;
   color: var(--mut);
 }
+.movie .chapter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 2px;
+}
 .movie .chapter {
   display: flex;
   align-items: center;
   font-weight: 470;
-  gap: 12px;
+  gap: 9px;
   font-size: 13px;
-  padding: 7px 9px;
+  padding: 5px 7px;
   justify-content: flex-start;
   width: 100%;
-  margin-bottom: 5px;
+  margin-bottom: 0;
   min-height: 34px;
   border-radius: 7px;
   text-align: left;
@@ -116,10 +137,6 @@
 }
 .quick-start {
   min-width: 0;
-}
-.quick-start .sub small {
-  font-size: 12px;
-  color: var(--mut);
 }
 .quick-start .diagram {
   display: grid;
@@ -196,13 +213,28 @@
   background: var(--hover);
   color: var(--action);
 }
-@media (max-width: 950px) {
+@media (max-width: 1150px) {
   .workspace .movie {
     grid-template-columns: minmax(0, 1fr);
     gap: 22px;
   }
 }
+@media (min-width: 621px) and (max-width: 1150px) {
+  .movie-chapters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 20px;
+  }
+  .movie-chapters .sub,
+  .movie-chapters .movie-note {
+    grid-column: 1 / -1;
+  }
+}
 @media (max-width: 620px) {
+  .movie-caption {
+    min-height: calc(3.2em + 10px);
+    font-size: 15px;
+  }
   .movie section > small {
     margin-top: 7px;
   }
