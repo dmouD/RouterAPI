@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import tutorial from '../../src/assets/tutorial.json' with { type: 'json' }
 import { test, expect, post, provision, state, chooseOption } from './fixture'
 const pages = [
   ['/', '工作台'],
@@ -95,21 +96,85 @@ test('快速跳转支持关键字、键盘和焦点恢复，桌面折叠后仍�
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
-test('教程支持播放、切换倍速、跳转和加载字幕', async ({ page }) => {
+test('教程的两种接入路线、跨分钟跳转和中文字幕与视频同步', async ({ page }) => {
   await page.goto('/tutorial')
   const video = page.locator('video')
   await page.getByRole('button', { name: '点击播放 · 接入流程与中文字幕' }).click()
   await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false)
   await expect
     .poll(() => video.evaluate((el: HTMLVideoElement) => el.textTracks[0]?.cues?.length))
-    .toBe(18)
+    .toBeGreaterThan(0)
+  await expect(video).toHaveJSProperty('duration', tutorial.duration)
+  const cues = await video.evaluate((el: HTMLVideoElement) =>
+    Array.from(el.textTracks[0].cues ?? [], (cue) => [cue.startTime, cue.endTime]),
+  )
+  expect(cues[0][0]).toBe(0)
+  expect(cues.at(-1)?.[1]).toBe(tutorial.duration)
+  for (const [i, [start, end]] of cues.entries()) {
+    expect(end).toBeGreaterThan(start)
+    if (i) expect(start).toBe(cues[i - 1][1])
+  }
+  const chapters = page.locator('.movie-chapters')
+  await expect(chapters.locator('.chapter')).toHaveCount(tutorial.chapters.length)
+  for (const { time, name, path } of tutorial.chapters) {
+    expect(cues.some(([start]) => start === time)).toBe(true)
+    await expect(chapters.locator('.chapter').filter({ hasText: name }).locator('code')).toHaveText(
+      new Date(time * 1000).toISOString().slice(14, 19),
+    )
+    await expect(
+      chapters.getByRole('link', { name: '打开「' + name + '」对应页面' }),
+    ).toHaveAttribute('href', path)
+  }
   await page.getByRole('button', { name: '1.5x' }).click()
   await expect(video).toHaveJSProperty('playbackRate', 1.5)
-  await page.getByRole('button', { name: /00:30.*创建 API 密钥/ }).click()
-  await expect
-    .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime))
-    .toBeGreaterThanOrEqual(30)
-  await expect(video).toHaveJSProperty('duration', 54)
+  const diagram = page.locator('.diagram')
+  await expect(diagram.getByRole('link', { name: '配置 Codex CLI' })).toHaveAttribute(
+    'href',
+    '/guide',
+  )
+  for (const [name, caption] of [
+    ['连接 ChatGPT', '套餐 API'],
+    ['运行智商测试', '工作空间测试模型'],
+    ['用量与缓存命中率', '输入 Token'],
+  ]) {
+    const target = chapters.getByRole('button', {
+      name: new RegExp('[0-9]{2}:[0-5][0-9].*' + name),
+    })
+    await target.click()
+    await expect(target).toHaveAttribute('aria-pressed', 'true')
+    await expect
+      .poll(() =>
+        video.evaluate((el: HTMLVideoElement) => {
+          const active = el.textTracks[0].activeCues?.[0]
+          return active instanceof VTTCue ? active.text : ''
+        }),
+      )
+      .toContain(caption)
+    await expect(page.locator('.movie-caption')).toContainText(caption)
+  }
+  await video.evaluate((el: HTMLVideoElement) => {
+    el.pause()
+    el.textTracks[0].mode = 'disabled'
+  })
+  await expect(page.locator('.movie-caption')).toHaveCount(0)
+  await video.evaluate((el: HTMLVideoElement) => {
+    el.textTracks[0].mode = 'showing'
+  })
+  await expect(page.locator('.movie-caption')).toContainText('输入 Token')
+  await expect(diagram.getByRole('link', { name: '套餐密钥与接入' })).toHaveAttribute(
+    'href',
+    '/keys?scope=chatgpt',
+  )
+  await page.setViewportSize({ width: 320, height: 844 })
+  await diagram.getByRole('button', { name: /跳转至套餐质检与入池/ }).click()
+  await expect(video).toBeInViewport()
+  await expect(chapters.locator('.current')).toContainText('套餐质检与入池')
+  await expect(page.locator('.movie-caption')).toContainText('Codex 剩余额度')
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(320)
+  await page.getByRole('button', { name: 'API Key', exact: true }).click()
+  await expect(diagram.getByRole('link', { name: '配置 Codex CLI' })).toBeVisible()
+  await chapters.getByRole('link', { name: '打开「运行智商测试」对应页面' }).click()
+  await expect(page).toHaveURL(/\/iq-test$/)
 })
 
 test('退出后需重新登录，回到原访问页面', async ({ page, member }) => {

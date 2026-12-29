@@ -223,5 +223,6 @@ npm run test:e2e
 
 - `npm test` 使用 Vitest。集成测试需要 OpenSSL 命令行，临时创建带用户名密码的本机 SOCKS5H 代理、仅测试环境信任的 TLS 上游和隔离数据库。使用官方 OpenAI Node SDK 验证公开协议，不需要公网 API Key。个人套餐测试使用隔离的 OpenAI 替身、临时签名密钥和真实本机回调，禁止访问实际授权页或执行真实推理。主授权测试见 `tests/integration/connection.test.ts`，双授权、额度同步和套餐调度测试见 `tests/integration/plan-pool.test.ts`，浏览器测试见 `tests/e2e/connection.spec.ts`。
 - `npm run test:e2e` 自动构建并在 `127.0.0.1:4178` 和 `4179` 启动测试服务与代理，另用临时端口测试独立进程重启。使用 Google Chrome、`CHROMIUM_PATH` 指定的浏览器或 Playwright Chromium。可用 `npx playwright install chromium` 安装。
-- `npm run record:tutorial` 需要 Chrome 和 FFmpeg（libvpx-vp9），占用 `5189` 与 `5190`。录制时只使用临时测试账户，生成 54 秒视频及中文字幕，更新本机的桌面和手机预览图。测试截图与报告不随仓库发布。
+- 登录后访问 `/tutorial`，可在 10 个章节中选看普通 API Key 或套餐 API 接入流程。视频时长 3 分 26 秒，从 01:07 开始演示 ChatGPT 授权、质检入池和套餐密钥，02:34 演示手动发起智商测试，03:06 演示用量筛选和缓存命中率。点击章节跳转播放，点击旁边的箭头打开对应页面。
+- `npm run record:tutorial` 使用与浏览器测试相同的 Chromium 选择方式，另需支持 `libvpx-vp9` 的 FFmpeg（可通过 `FFMPEG_PATH` 指定可执行文件）和可用端口 `5189`、`5190`。录制使用临时账号和本机模拟的线路、授权、额度与推理服务，不消耗真实额度。视频、中文字幕和章节时间由同一份录制流程生成，更新 `src/assets/tutorial.webm`、`tutorial.vtt` 和 `tutorial.json`。重新构建后运行浏览器测试，检查视频、字幕和章节是否同步。本机预览图与测试报告不随仓库发布。
 - 本地测试可以验证代理握手、TLS、鉴权、调度、流式事件、使用记录和界面交互。外部 ISP 的质量、真实上游权限与计费，以及桌面客户端能否成功接管外部协议，需在实际部署环境验证。
