@@ -60,6 +60,20 @@ function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
     res.end('{}')
     return
   }
+  if (last.content === 'fixture-auth-envelope') {
+    const raw = JSON.stringify({
+      error: { code: 'invalid_api_key', message: 'fixture-sensitive-detail' },
+    })
+    res.writeHead(200, { 'Content-Type': input.stream ? 'text/event-stream' : 'application/json' })
+    res.end(input.stream ? 'data: ' + raw + '\n\n' : raw)
+    return
+  }
+  const finish =
+    last.content === 'fixture-length'
+      ? 'length'
+      : last.content === 'fixture-filter'
+        ? 'content_filter'
+        : 'stop'
   const meta = {
     id: 'chatcmpl-' + randomUUID(),
     model: input.model,
@@ -78,7 +92,7 @@ function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
       JSON.stringify({
         ...meta,
         object: 'chat.completion',
-        choices: [{ index: 0, message, finish_reason: 'stop' }],
+        choices: [{ index: 0, message, finish_reason: finish }],
         usage,
       }),
     )
@@ -128,7 +142,7 @@ function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
   }
   const end =
     chunk({ content: '好' }) +
-    chunk({}, 'stop') +
+    chunk({}, finish) +
     chunk() +
     (last.content === 'cut-after-usage' ? '' : 'data: [DONE]\n\n')
   res.write(end.slice(0, 29))
@@ -285,12 +299,61 @@ export async function fixture(
       },
     }
     if (text === 'invalid') return reply({ error: 'incorrect' })
+    if (text === 'fixture-auth-envelope')
+      return reply({ error: { code: 'invalid_api_key', message: 'fixture-sensitive-detail' } })
+    if (text === 'fixture-quota-envelope') return reply({ error: { code: 'insufficient_quota' } })
+    if (text === 'fixture-failed-json')
+      return reply({ ...response, status: 'failed', error: { status: 403 } })
+    if (text === 'fixture-length')
+      return reply({
+        ...response,
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+      })
+    if (text === 'missing-tokens') return reply({ ...response, usage: {} })
+    if (text === 'zero-tokens')
+      return reply({ ...response, usage: { input_tokens: 0, output_tokens: 0 } })
     if (!input.stream) {
       await waitForRelease(url, res)
       if (res.destroyed) return
       return reply(response)
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (
+      text === 'fixture-denied-frame' ||
+      text === 'fixture-failed-frame' ||
+      text === 'fixture-text-only'
+    ) {
+      const frame =
+        text === 'fixture-denied-frame'
+          ? { type: 'error', status: 401, message: 'fixture-sensitive-detail' }
+          : {
+              type: 'response.failed',
+              response: {
+                status: 'failed',
+                error:
+                  text === 'fixture-failed-frame'
+                    ? { code: 'invalid_api_key' }
+                    : { message: 'invalid_api_key' },
+              },
+            }
+      res.end('data: ' + JSON.stringify(frame) + '\n\n')
+      return
+    }
+    if (text === 'metadata-only' || text === 'completed-only') {
+      res.write(
+        'data: {"type":"response.created"}\n\ndata: {"type":"response.output_text.delta","delta":""}\n\n',
+      )
+      res.end(
+        'data: ' +
+          JSON.stringify({
+            type: 'response.completed',
+            response: text === 'metadata-only' ? { ...response, output: [] } : response,
+          }) +
+          '\n\n',
+      )
+      return
+    }
     if (text === 'alias-events') {
       res.write(
         ': heartbeat\r\nretry: 1000\r\n\r\nid: 14\r\nevent: response.created\r\ndata: ' +

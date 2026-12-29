@@ -60,6 +60,14 @@ const adminUsage = loadPage(
   '全站用量',
   async () => (await import('./pages/AdminAnalytics')).AdminUsage,
 )
+const monitor = loadPage(
+  '运行监控',
+  async () => (await import('./pages/AdminMonitor')).AdminMonitor,
+)
+const diagnostics = loadPage(
+  '请求诊断',
+  async () => (await import('./pages/AdminDiagnostics')).AdminDiagnostics,
+)
 const requests = loadPage(
   '请求日志',
   async () => (await import('./pages/AdminAnalytics')).AdminRequests,
@@ -96,7 +104,7 @@ function App() {
   const from = location.state?.from
   const target =
     typeof from === 'string' &&
-    /^\/(?:[a-z-]*|admin(?:\/(?:users(?:\/[a-f0-9]{32})?|administrators|quotas|upstreams|models|usage|requests|invitations|audit))?\/?(?:\?[^#]*)?)$/i.test(
+    /^\/(?:[a-z-]*|admin(?:\/(?:users(?:\/[a-f0-9]{32})?|administrators|quotas|upstreams|models|usage|requests|monitor|diagnostics|invitations|audit))?\/?(?:\?[^#]*)?)$/i.test(
       from,
     )
       ? from
@@ -146,6 +154,8 @@ function App() {
           <Route path="/admin/models" element={adminModels} />
           <Route path="/admin/usage" element={adminUsage} />
           <Route path="/admin/requests" element={requests} />
+          <Route path="/admin/monitor" element={monitor} />
+          <Route path="/admin/diagnostics" element={diagnostics} />
           <Route path="/admin/invitations" element={invitations} />
           <Route path="/admin/audit" element={audit} />
         </Route>

@@ -121,7 +121,7 @@ export function routedLine(db: Store, owner: string, binding: OutletBinding) {
     binding.backupLineId ?? null,
   )
   const chosen = selectOutlet(binding, candidates)
-  requireThat(chosen, 409, '指定的 ISP 不可用或出口 IP 已变化，请重新检测并核对线路配置')
+  requireThat(chosen, 409, '指定的 ISP 不可用或出口 IP 已变化，请重新检测并核对线路配置', 'outlet')
   return chosen
 }
 

@@ -107,10 +107,10 @@ export function permittedChannels(db: Store, key: APIKey, model?: string) {
     (c) => c.enabled && !paused?.has(c.upstreamId) && key.channelIds.includes(c.id),
   )
   if (model === undefined) return allowed
-  requireThat(allowsModel(key.models, model), 403, '此密钥不允许使用该模型')
-  requireThat(allowed.length, 503, '密钥授权的渠道均已停用')
+  requireThat(allowsModel(key.models, model), 403, '此密钥不允许使用该模型', 'model_denied')
+  requireThat(allowed.length, 503, '密钥授权的渠道均已停用', 'no_channel')
   const matches = allowed.filter((c) => allowsModel(c.models, model))
-  requireThat(matches.length, 403, '授权渠道不允许使用该模型')
+  requireThat(matches.length, 403, '授权渠道不允许使用该模型', 'model_denied')
   return matches
 }
 

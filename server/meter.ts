@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Config } from './config.ts'
+import type { DiagnosticOutlet } from '../src/lib/diagnostic-events.ts'
 import { isPlanTask, type Usage } from '../src/lib/workspace.ts'
 import { id, type Store } from './store.ts'
 import type { Identity, SavedAccount } from './repository.ts'
@@ -10,8 +11,8 @@ const info = z.object({
   status: z.string().optional(),
   usage: z
     .object({
-      input_tokens: count.catch(0),
-      output_tokens: count.catch(0),
+      input_tokens: count.nullable().catch(null),
+      output_tokens: count.nullable().catch(null),
       input_tokens_details: z.object({ cached_tokens: count.nullable().catch(null) }).nullish(),
     })
     .nullish(),
@@ -42,7 +43,7 @@ export const textContent = (data: unknown) => {
     .trim()
 }
 
-export type LineAttempt = { id?: string; start?: number }
+export type LineAttempt = { id?: string; start?: number; outlet?: DiagnosticOutlet }
 export type Trace = {
   line?: LineAttempt
   channelId?: string
@@ -90,11 +91,12 @@ export function measure(
       : null
   const { key } = trace
   const end = Date.now()
+  const usageId = id()
   db.run(
     `INSERT INTO usage(id,owner,keyId,keyName,accountName,model,stream,task,strength,variant,
         time,duration,input,output,cached,cacheReported,status,endpoint,ip,cost,lineId,lineDuration,channelId,channelName)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    id(),
+    usageId,
     key.owner,
     key.id,
     key.name,
@@ -131,5 +133,14 @@ export function measure(
       account.sealed,
       account.channelId,
     )
+  }
+  return {
+    usageId,
+    input,
+    output,
+    // 保留原用量表的数值约定，监控只把明确报告输入和输出计数的请求算作用量样本。
+    metered: parsed?.usage?.input_tokens != null && parsed.usage.output_tokens != null,
+    cached: cacheReported ? cached : 0,
+    cacheInput: cacheReported ? input : 0,
   }
 }

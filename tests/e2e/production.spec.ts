@@ -66,6 +66,14 @@ test('独立生产进程首次初始化，重启保留登录和密钥，私有�
     await dialog.getByLabel('密钥名称').fill('restart')
     await dialog.getByRole('button', { name: '创建密钥' }).click()
     const value = await dialog.locator('code').innerText()
+    const rejected = await page.request.post(server.url + '/v1/responses', { data: {} })
+    expect(rejected.status()).toBe(401)
+    const requestId = rejected.headers()['x-routerapi-request-id']
+    expect(requestId).toMatch(/^[a-f0-9]{32}$/)
+    await page.goto(server.url + '/admin/monitor')
+    await expect(
+      page.getByRole('main').getByRole('link', { name: '密钥无效或已停用' }),
+    ).toBeVisible()
     await page.goto('about:blank')
     await server.stop()
     server = await launch(dir)
@@ -75,6 +83,8 @@ test('独立生产进程首次初始化，重启保留登录和密钥，私有�
       headers: { Authorization: 'Bearer ' + value },
     })
     expect(await models.json()).toEqual({ object: 'list', data: [] })
+    await page.goto(server.url + '/admin/diagnostics?requestId=' + requestId)
+    await expect(page.getByRole('dialog')).toContainText('密钥无效或已停用')
     for (const path of [
       '/README.md',
       '/AGENTS.md',

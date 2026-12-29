@@ -2,6 +2,7 @@ import * as z from 'zod/mini'
 import { proxyBackends, proxyProtocols } from './line.ts'
 import { adminAccessFields } from './admin-permissions.ts'
 import { upstreamProtocols } from './admin-catalog.ts'
+import { planPoolOrders, channelOrders, channelProtocols } from './channel-options.ts'
 import { resourceLimitsSchema, resourceUsageSchema } from './resource-quotas.ts'
 
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
@@ -13,7 +14,7 @@ export const routePolicies = ['primary', 'auto', 'backup'] as const
 export type RoutePolicy = (typeof routePolicies)[number]
 export const planPoolPolicies = ['pool_pause', 'account_pause', 'failover'] as const
 export type PlanPoolPolicy = (typeof planPoolPolicies)[number]
-export const planPoolOrders = ['round_robin', 'priority', 'smart', 'pace', 'least_used'] as const
+export * from './channel-options.ts'
 export type PlanPoolOrder = (typeof planPoolOrders)[number]
 const str = z.string(),
   num = z.number(),
@@ -84,9 +85,7 @@ const account = z.object({
 })
 const keyScope = z.enum(['api', 'chatgpt'])
 export type KeyScope = z.infer<typeof keyScope>
-export const channelOrders = ['inherit', 'least_concurrent', ...planPoolOrders] as const
 export const channelPolicies = ['inherit', ...planPoolPolicies] as const
-export const channelProtocols = ['responses', 'chat_completions', 'chatgpt'] as const
 export const channelOutletPolicies = ['inherit', 'bound', 'primary', 'backup'] as const
 export function defaultChannelId(scope: KeyScope) {
   return scope === 'api' ? 'default-api' : 'default-chatgpt'
@@ -237,6 +236,9 @@ export type Job = z.infer<typeof job>
 // 管理接口只返回各自的字段白名单，始终独立于普通工作空间会话。
 export * from './admin-users.ts'
 export * from './admin-analytics.ts'
+export * from './diagnostic-events.ts'
+export * from './admin-monitor.ts'
+export * from './admin-diagnostics.ts'
 export * from './admin-permissions.ts'
 export * from './admin-catalog.ts'
 export * from './resource-quotas.ts'
@@ -261,6 +263,8 @@ export const adminActions = [
   'user',
   'usage',
   'requests',
+  'diagnostics',
+  'diagnostic',
   'invitations',
   'note',
   'remove-note',

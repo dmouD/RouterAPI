@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { chatResult, chatUsage, finishReason, responseStart } from './chat-completions.ts'
 import { limits, Problem, requireThat } from './config.ts'
 import { id } from './store.ts'
+import { reportedFailure } from './upstream-outcome.ts'
+import type { GatewayAttempt } from './gateway-diagnostics.ts'
 
 // 兼容上游会用 null 表示本次增量未提供该字段。序号仍必填，拼接后的完整调用由 chatResult 校验。
 const calls = z.array(
@@ -89,7 +91,8 @@ export async function translateChatStream(
       throw new Problem(502, '上游流式数据格式错误')
     }
     const parsed = chunk.safeParse(raw)
-    requireThat(parsed.success, 502, '上游返回无效的 Chat Completions 事件')
+    if (!parsed.success)
+      throw new Problem(502, '上游返回无效的 Chat Completions 事件', reportedFailure(raw))
     if (!sequence) await emit('response.created', { response: start })
     if (parsed.data.usage != null) {
       const reported = chatUsage(parsed.data.usage)
@@ -142,7 +145,7 @@ export async function translateChatStream(
     }
     if (next.finish_reason) finish = next.finish_reason
   }
-  requireThat(done && finish, 502, '上游连接中断，未收到完整的结束事件')
+  requireThat(done && finish, 502, '上游连接中断，未收到完整的结束事件', 'stream_interrupted')
   const tool_calls = Array.from(tools)
     .sort(([a], [b]) => a - b)
     .map(([index, tool], i) => {
@@ -203,6 +206,7 @@ export async function streamChat(
   up: IncomingMessage,
   signal: AbortSignal,
   model: string,
+  observation: GatewayAttempt,
 ) {
   let reported: ReturnType<typeof chatUsage>
   try {
@@ -217,6 +221,7 @@ export async function streamChat(
       model,
       async (frame) => {
         signal.throwIfAborted()
+        observation.event(frame)
         if (!res.headersSent)
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -230,11 +235,17 @@ export async function streamChat(
         reported = usage
       },
     )
+    if (result.status !== 'completed') observation.failure(reportedFailure(result) ?? 'incomplete')
     return { status: result.status === 'completed' ? 200 : 502, result }
   } catch (error) {
     // 上游可能在 [DONE] 前报告了用量。取消或断流都需将已核验的消耗交给网关计量。
     const result = reported ? { usage: reported } : undefined
     if (signal.aborted) return { status: 499, result }
+    observation.failure(
+      error instanceof Problem
+        ? (error.diagnosticReason ?? 'invalid_response')
+        : 'stream_interrupted',
+    )
     if (!res.headersSent)
       throw error instanceof Problem ? error : new Problem(502, '上游事件流异常')
     if (!res.destroyed)

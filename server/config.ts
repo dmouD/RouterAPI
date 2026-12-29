@@ -4,12 +4,15 @@ import { dirname, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { upstreamNameKey, validUpstreamSyntax } from '../src/lib/admin-catalog.ts'
 import { loadSmtpConfigFile, smtpEncryptions, type SmtpEncryption } from './config-file.ts'
+import type { DiagnosticReason } from '../src/lib/diagnostic-events.ts'
 
 export class Problem extends Error {
   status: number
-  constructor(status: number, message: string) {
+  readonly diagnosticReason?: DiagnosticReason
+  constructor(status: number, message: string, diagnosticReason?: DiagnosticReason) {
     super(message)
     this.status = status
+    this.diagnosticReason = diagnosticReason
   }
 }
 
@@ -17,8 +20,9 @@ export function requireThat(
   condition: unknown,
   status: number,
   message: string,
+  diagnosticReason?: DiagnosticReason,
 ): asserts condition {
-  if (!condition) throw new Problem(status, message)
+  if (!condition) throw new Problem(status, message, diagnosticReason)
 }
 
 export function endpoint(raw: string) {

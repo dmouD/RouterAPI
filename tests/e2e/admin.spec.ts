@@ -29,6 +29,8 @@ test('普通用户看不到后台入口和搜索结果，直接打开管理页�
     '/admin/administrators',
     '/admin/quotas',
     '/admin/users',
+    '/admin/monitor',
+    '/admin/diagnostics',
     '/admin/upstreams',
     '/admin/models',
   ]) {

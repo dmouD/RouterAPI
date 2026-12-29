@@ -167,6 +167,7 @@ export class Profiles {
       const network = proxyFetch(this.config, lease)
       if (attempt && url === resource + '/responses' && !init.signal?.aborted) {
         attempt.id = route.id
+        attempt.outlet = route.id === binding.lineId ? 'primary' : 'backup'
         attempt.start = Date.now()
       }
       return network(url, init)
@@ -410,7 +411,8 @@ export class Profiles {
       eligible(current)
     }
     // 同一次读取决定令牌与线路，避免切换账号后借用另一条出口。
-    const line: LineAttempt = {}
+    const line: LineAttempt =
+      current.lineId == null && current.exitIp == null ? { outlet: 'direct' } : {}
     const access = {
       line,
       token: current.data.tokens!.access,

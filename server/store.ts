@@ -136,6 +136,27 @@ CREATE TABLE IF NOT EXISTS usage (
  status INTEGER NOT NULL,endpoint TEXT NOT NULL,ip TEXT NOT NULL,cost REAL);
 CREATE INDEX IF NOT EXISTS by_time ON usage(owner,time DESC);
 CREATE INDEX IF NOT EXISTS usage_by_time ON usage(time DESC);
+-- 一个网关请求可包含多次账号尝试；短期诊断与长期计量分开保留。
+CREATE TABLE IF NOT EXISTS gateway_requests (
+ id TEXT PRIMARY KEY, owner TEXT REFERENCES users(id) ON DELETE CASCADE,
+ keyPrefix TEXT, scope TEXT, endpoint TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'gateway',
+ channelId TEXT, upstreamId TEXT, model TEXT, targetModel TEXT, inFlight INTEGER, upstreamInFlight INTEGER,
+ time INTEGER NOT NULL, duration INTEGER NOT NULL, ttft INTEGER, status INTEGER NOT NULL,
+ reason TEXT NOT NULL, stream INTEGER NOT NULL DEFAULT 0, metered INTEGER NOT NULL DEFAULT 0,
+ input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0,
+ cacheInput INTEGER NOT NULL DEFAULT 0, steps TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS gateway_time ON gateway_requests(time DESC);
+CREATE INDEX IF NOT EXISTS gateway_owner ON gateway_requests(owner,time DESC);
+CREATE INDEX IF NOT EXISTS gateway_upstream ON gateway_requests(upstreamId,time DESC);
+CREATE TABLE IF NOT EXISTS gateway_attempts (
+ requestId TEXT NOT NULL REFERENCES gateway_requests(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+ usageId TEXT UNIQUE, accountPrefix TEXT NOT NULL, upstreamId TEXT NOT NULL, model TEXT NOT NULL, outlet TEXT,
+ time INTEGER NOT NULL, duration INTEGER NOT NULL, ttft INTEGER, status INTEGER NOT NULL,
+ reason TEXT NOT NULL, stream INTEGER NOT NULL DEFAULT 0, metered INTEGER NOT NULL DEFAULT 0,
+ input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0,
+ cacheInput INTEGER NOT NULL DEFAULT 0, health INTEGER NOT NULL, PRIMARY KEY(requestId,seq));
+CREATE INDEX IF NOT EXISTS attempts_time ON gateway_attempts(time DESC);
+CREATE INDEX IF NOT EXISTS attempts_upstream ON gateway_attempts(upstreamId,time DESC);
 CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL, accountId TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(owner,response,accountId));
 CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY,keyId TEXT NOT NULL,config TEXT NOT NULL,next INTEGER NOT NULL,error TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL,variant INTEGER NOT NULL,

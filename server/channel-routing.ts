@@ -13,16 +13,23 @@ type Active = {
   upstreamId: string
   model: string
   accountId?: string
+  inFlight: number
+  upstreamInFlight: number
   controller: AbortController
 }
 
 // 每个独立 RouterAPI 实例共用一个计数器，包含网关流式请求和智商测试。
 export class ChannelTraffic {
   private active = new Set<Active>()
+  private upstreams = new Map<string, number>()
   private weights = new Map<string, number[]>()
 
   get inFlight() {
     return this.active.size
+  }
+
+  snapshot() {
+    return { inFlight: this.inFlight, upstreams: new Map(this.upstreams) }
   }
 
   count(owner: string, channelId: string, accountId?: string) {
@@ -43,7 +50,7 @@ export class ChannelTraffic {
         (!preferred || preferred === c.id) &&
         (!c.maxConcurrency || this.count(owner, c.id) < c.maxConcurrency),
     )
-    requireThat(candidates.length, 429, '渠道已达到并发上限，请稍后重试')
+    requireThat(candidates.length, 429, '渠道已达到并发上限，请稍后重试', 'channel_limit')
     const priority = Math.max(...candidates.map((c) => c.priority))
     const preferredPriority = candidates.filter((c) => c.priority === priority)
     const tier = Math.min(...preferredPriority.map((c) => c.quotaTier ?? 0))
@@ -73,11 +80,11 @@ export class ChannelTraffic {
     preferred: string | undefined,
     dispatch: (channel: ChannelRecord, slot: Active) => Promise<T>,
   ): Promise<T> {
-    requireThat(channels.length, 503, '没有可调度的渠道')
+    requireThat(channels.length, 503, '没有可调度的渠道', 'no_channel')
     if (key.maxConcurrency) {
       let running = 0
       for (const slot of this.active) if (slot.keyId === key.id) running++
-      requireThat(running < key.maxConcurrency, 429, '密钥已达到并发上限，请稍后重试')
+      requireThat(running < key.maxConcurrency, 429, '密钥已达到并发上限，请稍后重试', 'key_limit')
     }
     // 检查和占用之间不得异步等待，整个请求（含同渠道内的切换）仅占一个名额。
     const channel = this.choose(key.owner, model, channels, preferred)
@@ -87,14 +94,20 @@ export class ChannelTraffic {
       keyId: key.id,
       channelId: channel.id,
       upstreamId: channel.upstreamId,
+      inFlight: this.active.size + 1,
+      upstreamInFlight: (this.upstreams.get(channel.upstreamId) ?? 0) + 1,
       model,
       controller: new AbortController(),
     }
     this.active.add(slot)
+    this.upstreams.set(slot.upstreamId, slot.upstreamInFlight)
     try {
       return await dispatch(channel, slot)
     } finally {
       this.active.delete(slot)
+      const count = this.upstreams.get(slot.upstreamId) ?? 0
+      if (count <= 1) this.upstreams.delete(slot.upstreamId)
+      else this.upstreams.set(slot.upstreamId, count - 1)
     }
   }
 

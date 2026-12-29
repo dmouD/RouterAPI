@@ -575,6 +575,16 @@ export function AdminRequests() {
   return (
     <div className="admin-stack">
       <PageTitle title="请求日志">
+        {canAdmin(user, 'diagnostics') && (
+          <TextLink
+            to={
+              '/admin/diagnostics' +
+              (body.userId ? '?' + new URLSearchParams({ userId: body.userId }) : '')
+            }
+          >
+            请求诊断
+          </TextLink>
+        )}
         <AdminRefresh {...query} />
       </PageTitle>
       <form
@@ -695,6 +705,20 @@ export function AdminRequests() {
                     (row) => (row.cached === null ? '—' : share(row.cached, row.input)),
                   ],
                   ['已估算费用', (row) => (row.scope === 'chatgpt' ? '套餐' : cost(row.cost))],
+                  canAdmin(user, 'diagnostics') && [
+                    '诊断',
+                    (row) =>
+                      row.diagnosticId ? (
+                        <Link
+                          className="text-link"
+                          to={'/admin/diagnostics?requestId=' + row.diagnosticId}
+                        >
+                          查看诊断
+                        </Link>
+                      ) : (
+                        '—'
+                      ),
+                  ],
                 ]}
               />
             ) : (

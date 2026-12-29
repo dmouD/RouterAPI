@@ -34,6 +34,7 @@ import {
 import {
   canAdmin,
   channelOrders,
+  channelOrderLabels as orders,
   channelOutletPolicies,
   channelPolicies,
   defaultChannelId,
@@ -47,14 +48,6 @@ import '../styles/channels.css'
 
 const scopeNames = { api: 'API Key', chatgpt: 'ChatGPT 套餐' } as const
 const filters = ['全部', scopeNames.api, scopeNames.chatgpt] as const
-const orders = {
-  round_robin: '按会话轮询',
-  least_concurrent: '最少并发',
-  priority: '顺序优先',
-  smart: '智能到期优先',
-  pace: '节奏防浪费',
-  least_used: '余量最充裕',
-}
 const policies = {
   pool_pause: '整池熔断',
   account_pause: '单账号隔离暂停',
@@ -368,7 +361,7 @@ function ChannelEditor({
                         ? orders[value]
                         : plan
                           ? '沿用个人设置 · ' + orders[user.planOrder]
-                          : '按请求轮询',
+                          : orders.inherit,
                   }))}
                   onChange={(value) =>
                     setOrder(orderOptions.find((item) => item === value) ?? order)
@@ -697,7 +690,7 @@ export function Channels() {
                     {order === 'inherit'
                       ? plan
                         ? orders[workspace.user.planOrder] + '（继承）'
-                        : '按请求轮询'
+                        : orders.inherit
                       : orders[order]}
                   </small>
                   <small>ISP · {outletNames[channel.outletPolicy]}</small>

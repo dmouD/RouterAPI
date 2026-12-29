@@ -58,6 +58,7 @@ export const adminRequestsSchema = z.object({
   items: z.array(
     z.object({
       id: str,
+      diagnosticId: z.optional(z.nullable(str)),
       userId: str,
       email: str,
       channelId: z.nullable(str),

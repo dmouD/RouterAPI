@@ -55,6 +55,28 @@ function invoke(key: string, body: object = {}, path = '/v1/responses') {
   })
 }
 
+it('兼容渠道的账号拒绝、输出上限和内容过滤不参与服务健康评级，JSON 与流式结果一致', async () => {
+  const { key } = await setup()
+  const before = app.secondaryCalls.length
+  for (const [input, reason] of [
+    ['fixture-auth-envelope', 'upstream_auth'],
+    ['fixture-length', 'output_limit'],
+    ['fixture-filter', 'content_filter'],
+  ] as const) {
+    for (const stream of [true, false]) {
+      const result = await invoke(key.value, { input, stream })
+      await result.text()
+      const row = await member.call('/api/admin/diagnostic', {
+        requestId: result.headers.get('x-routerapi-request-id'),
+      })
+      expect(row).toMatchObject({ reason, attempts: [{ reason, health: false }] })
+    }
+  }
+  expect(app.secondaryCalls).toHaveLength(before + 6)
+  const data = await member.call('/api/admin/monitor', { upstreamId: 'new-api' })
+  expect(data.totals.requests).toBe(0)
+}, 15000)
+
 it('Chat Completions 渠道走指定上游目录与质检，重启后支持 JSON、SSE 和手动测试并按实际用量计量', async () => {
   const { call, state } = member
   const start = app.targets.length
@@ -102,6 +124,16 @@ it('Chat Completions 渠道走指定上游目录与质检，重启后支持 JSON
   const stream = await invoke(key.value, { stream: true })
   expect(stream.status).toBe(200)
   const events = await stream.text()
+  const diagnostic = await call('/api/admin/diagnostic', {
+    requestId: stream.headers.get('x-routerapi-request-id'),
+  })
+  expect(diagnostic).toMatchObject({
+    upstreamId: 'new-api',
+    targetModel: 'test-model',
+    reason: 'ok',
+    stream: true,
+    attempts: [{ status: 200, health: true, ttft: expect.any(Number), cached: 5 }],
+  })
   expect(events).toContain('response.output_text.delta')
   expect(events).toContain('response.completed')
   expect(events).toContain('你好')
@@ -123,6 +155,10 @@ it('Chat Completions 渠道走指定上游目录与质检，重启后支持 JSON
     confirm: true,
   })
   const saved = await state()
+  expect(await call('/api/admin/diagnostics', { source: 'benchmark' })).toMatchObject({
+    total: 1,
+    items: [{ status: 200, reason: 'ok', scope: 'api', upstreamId: 'new-api', ttft: null }],
+  })
   expect(saved.results.find((entry) => entry.id === result.id)).toMatchObject({
     content: '兼容协议测试输出',
   })

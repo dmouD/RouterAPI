@@ -16,6 +16,8 @@ import {
   recordAdminAction,
 } from './admin-common.ts'
 import { adminOverview, adminRequests, adminUsage } from './admin-analytics.ts'
+import { adminDiagnostics, adminDiagnostic } from './admin-diagnostics.ts'
+import type { ChannelTraffic } from './channel-routing.ts'
 import { adminUserDetail, listAdminUsers } from './admin-users.ts'
 import {
   adminAccess,
@@ -192,7 +194,7 @@ export function adminQuery(
   user: User,
   path: string,
   input: unknown,
-  inFlight: number,
+  traffic: ChannelTraffic,
   resources: Resources,
   verify: (password: string, otp: string) => Promise<void>,
 ) {
@@ -253,13 +255,38 @@ export function adminQuery(
       check('overview')
       // 可见页面轮询只读取内存计数，不重复扫描用量或写入审计。
       trafficInput.parse(input)
-      return { inFlight }
+      return { inFlight: traffic.inFlight }
+    case '/api/admin/monitor':
+      check('monitor')
+      return resources.monitor
+        .read(input, () => traffic.snapshot())
+        .then((data) => {
+          // 汇总期间的委派撤销或过期也应生效。
+          requireThat(
+            canAdmin(adminAccess(db, user.id), 'monitor'),
+            403,
+            '当前账号没有此项管理权限',
+          )
+          return data
+        })
+    case '/api/admin/diagnostics': {
+      check('diagnostics')
+      const data = adminDiagnostics(db, input)
+      recordAdminAction(db, user.id, 'diagnostics', data.userId)
+      return data
+    }
+    case '/api/admin/diagnostic': {
+      check('diagnostics')
+      const data = adminDiagnostic(db, input)
+      recordAdminAction(db, user.id, 'diagnostic', data.userId)
+      return data
+    }
     case '/api/admin/overview': {
       check('overview')
       const data = adminOverview(
         db,
         input,
-        inFlight,
+        traffic.inFlight,
         canAdmin(access, 'users') && canAdmin(access, 'usage'),
       )
       recordAdminAction(db, user.id, 'overview')
@@ -294,7 +321,7 @@ export function adminQuery(
     }
     case '/api/admin/requests': {
       check('requests')
-      const data = adminRequests(db, input)
+      const data = adminRequests(db, input, canAdmin(access, 'diagnostics'))
       recordAdminAction(db, user.id, 'requests', data.userId)
       return data
     }

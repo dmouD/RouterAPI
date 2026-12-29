@@ -17,20 +17,30 @@ export async function state(client: APIRequestContext) {
   const session: Session = await (await client.get('/api/session')).json()
   return session
 }
-let invitation = ''
-export const test = base.extend<{ member: { email: string; password: string } }>({
-  member: [
-    async ({ page, baseURL }, use) => {
-      if (!invitation) {
-        const admin = await request.newContext({ baseURL })
+// 管理员只负责在本机测试实例准备成员与委派。每个工作进程独立登录，避免每条用例反复切换浏览器身份。
+export const test = base.extend<
+  { member: { email: string; password: string } },
+  { instance: { admin: APIRequestContext; invitation: string } }
+>({
+  instance: [
+    async ({}, use, workerInfo) => {
+      const admin = await request.newContext({ baseURL: workerInfo.project.use.baseURL })
+      try {
         const first = (await state(admin)).first
         await post(admin, first ? 'register' : 'login', {
           email: 'admin@example.org',
           password: 'fixture-password',
         })
-        invitation = (await state(admin)).workspace!.invite
+        await use({ admin, invitation: (await state(admin)).workspace!.invite })
+      } finally {
         await admin.dispose()
       }
+    },
+    { scope: 'worker' },
+  ],
+  member: [
+    async ({ page, instance }, use) => {
+      const { invitation } = instance
       const member = { email: randomUUID() + '@example.org', password: 'member-password' }
       await post(page.request, 'register', { ...member, invite: invitation })
       await use(member)

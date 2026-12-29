@@ -145,6 +145,8 @@ const labels: Record<AdminAction, string> = {
   user: '查看用户详情',
   usage: '查看用量',
   requests: '查询请求日志',
+  diagnostics: '查询请求诊断',
+  diagnostic: '查看诊断详情',
   invitations: '查询邀请与 CDK',
   note: '保存用户备注',
   'remove-note': '清除用户备注',

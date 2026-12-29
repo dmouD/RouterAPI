@@ -5,6 +5,7 @@ import { benchmarkRequest, benchmarkTextLimit } from '../benchmark.ts'
 import { idField, modelField, Problem, requireThat, type Config } from '../config.ts'
 import { clientIp, json, planAccess, readJson } from '../http.ts'
 import { measure, textContent, type LineAttempt } from '../meter.ts'
+import { observeGateway, type GatewayDiagnostic } from '../gateway-diagnostics.ts'
 import { currentKey, routedLine, type APIKey } from '../repository.ts'
 import { listChannels, permittedChannels } from '../channels.ts'
 import { planGroups, type PlanGroup, type PlanMember } from '../channel-catalog.ts'
@@ -20,6 +21,7 @@ import {
   defaultChannelId,
   type Job,
   type PlanPoolOrder,
+  type ChannelOrder,
   type PlanPoolPolicy,
 } from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
@@ -454,8 +456,9 @@ export class PlanPool {
     const tokens = decayTokens(entry?.tokens ?? 0, entry?.at ?? now, now, responseTokens(data))
     this.loads.set(key, { tokens, at: now })
   }
-  private groups(key: APIKey, pin?: string, model?: string) {
+  private groups(key: APIKey, pin?: string, model?: string, diagnostic?: GatewayDiagnostic) {
     const channels = permittedChannels(this.db, key, model)
+    if (model) diagnostic?.mark('permitted')
     const groups = planGroups(this.db, key.owner, channels, this.policy(key.owner))
       .filter((g) => !pin || g.accountIds.includes(pin))
       .map((g) => ({
@@ -469,11 +472,42 @@ export class PlanPool {
       }))
     const available = groups.filter((g) => g.members.length)
     if (available.length) return available
+    // 只在筛选失败时说明候选情况，不在诊断中保存授权、会话标识或原始模型参数。
+    let unchecked = 0
+    let unavailable = 0
+    if (diagnostic && model) {
+      const checked = new Set(
+        this.db
+          .all<{ profileId: string }>(
+            `SELECT c.profileId FROM chatgpt_checks c JOIN chatgpt_pool p ON c.profileId=p.profileId
+          WHERE p.owner=? AND c.model=? AND c.status=200`,
+            key.owner,
+            model,
+          )
+          .map((c) => c.profileId),
+      )
+      for (const g of groups) {
+        for (const profileId of g.accountIds) {
+          if (pin && profileId !== pin) continue
+          if (g.paused.some((item) => item.profileId === profileId))
+            diagnostic.skipped(profileId, 'account_paused')
+          else if (g.blocked) diagnostic.skipped(profileId, 'pool_paused')
+          else if (!checked.has(profileId)) {
+            unchecked++
+            diagnostic.skipped(profileId, 'unchecked')
+          } else {
+            unavailable++
+            diagnostic.skipped(profileId, 'outlet')
+          }
+        }
+      }
+    }
     const blocked = groups.find((g) => g.blocked)
     if (blocked && (model || groups.every((g) => g.blocked)))
       throw new Problem(
         blocked.blocked === 429 ? 429 : 403,
         'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
+        'pool_paused',
       )
     if (model) {
       const paused = groups
@@ -485,8 +519,13 @@ export class PlanPool {
           pin
             ? '指定的 ChatGPT 账号已暂停调度，请在「我的号池」核对授权和用量后手动恢复'
             : '此模型已入池的 ChatGPT 账号均已暂停，请在「我的号池」核对授权和用量后手动恢复',
+          'account_paused',
         )
-      throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
+      throw new Problem(
+        503,
+        '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池',
+        unavailable ? 'outlet' : unchecked ? 'unchecked' : 'no_account',
+      )
     }
     return []
   }
@@ -500,12 +539,12 @@ export class PlanPool {
     owner: string,
     model: string,
     group: PlanGroup,
+    order: Exclude<ChannelOrder, 'inherit'>,
     pin?: string,
     membership?: string,
   ) {
     const { members: eligible, channel, policy } = group
     if (pin) return [eligible[0]]
-    const order = channel.order === 'inherit' ? this.order(owner) : channel.order
     const sticky = eligible.find((m) => m.membership === membership)
     const now = Date.now()
     let cursor = 0
@@ -549,7 +588,13 @@ export class PlanPool {
       '套餐密钥已停用或删除',
     )
   }
-  async handle(key: APIKey, req: IncomingMessage, res: ServerResponse, path: string) {
+  async handle(
+    key: APIKey,
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    diagnostic: GatewayDiagnostic,
+  ) {
     // 上游可能已经消耗额度。明确通知支持该响应头的 SDK 不要自动重放。
     res.setHeader('x-should-retry', 'false')
     requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
@@ -567,24 +612,31 @@ export class PlanPool {
       '套餐号池提供 Models 和 Responses 接口',
     )
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
-    await this.invoke(key, req, res, payload, { pin })
+    await this.invoke(key, req, res, payload, diagnostic, { pin })
   }
   async benchmark(key: APIKey, req: IncomingMessage, res: ServerResponse, job: Job) {
-    requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
-    return this.invoke(key, req, res, parseRequest(benchmarkRequest(job)), { job })
+    return observeGateway(this.db, '/v1/responses', undefined, async (diagnostic) => {
+      diagnostic.authenticated(key)
+      requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
+      return this.invoke(key, req, res, parseRequest(benchmarkRequest(job)), diagnostic, { job })
+    })
   }
   private async invoke(
     authenticated: APIKey,
     req: IncomingMessage,
     res: ServerResponse,
     payload: ReturnType<typeof parseRequest>,
+    diagnostic: GatewayDiagnostic,
     { pin, job }: { pin?: string; job?: never } | { job: Job; pin?: never },
   ) {
     const key = currentKey(this.db, authenticated)
     requireThat(key.scope === 'chatgpt', 403, '请使用套餐密钥')
     const { owner } = key
     const { model, stream } = payload
-    const groups = this.groups(key, pin, model)
+    diagnostic.stream = stream
+    diagnostic.mark('validated')
+    const groups = this.groups(key, pin, model, diagnostic)
+    diagnostic.candidates(model)
     // 每次智商测试都是独立请求，不使用浏览器提供的账号、会话或续轮标记。
     const headers: IncomingHttpHeaders = job ? {} : req.headers
     // 账号分配优先采用客户端的会话或线程标识，避免变化的缓存键覆盖稳定的线程。
@@ -617,8 +669,10 @@ export class PlanPool {
     })
     return this.traffic.run(key, model, channels, preferred?.channel.id, async (channel, slot) => {
       const group = groups.find((g) => g.channel.id === channel.id)!
+      const order = channel.order === 'inherit' ? this.order(owner) : channel.order
+      diagnostic.selected(channel, model, slot, channels.length, group.members.length, order)
       const { policy } = group
-      const candidates = this.select(owner, model, group, pin, session?.membership)
+      const candidates = this.select(owner, model, group, order, pin, session?.membership)
       if (!job) res.setHeader('x-routerapi-channel', channel.id)
       const deadline = AbortSignal.timeout(this.config.timeout)
       const ip = clientIp(this.config, req)
@@ -651,6 +705,10 @@ export class PlanPool {
           let responseTurnState: string | undefined
           let outputStarted = false
           let benchmarkText = ''
+          const observation = diagnostic.attempt(
+            profileId,
+            pin ? 'pinned' : session?.membership === membership ? 'bound' : 'selected',
+          )
           const attempt = session?.begin(membership, !!pin, i === 0 ? turnState : undefined)
           try {
             const access = await this.profiles.access(owner, profileId, {
@@ -682,12 +740,14 @@ export class PlanPool {
               )
                 await once(res, 'drain', { signal })
             }
+            observation.sending()
             const completed = await responses(
               network,
               token,
               signal,
               payload,
               async (frame) => {
+                observation.event(frame)
                 // 非流式客户端也会在网关内接收 SSE，已开始输出后不能重放到另一账号。
                 if (
                   !['response.created', 'response.queued', 'response.in_progress'].includes(
@@ -728,6 +788,7 @@ export class PlanPool {
                 sessionId,
                 threadId,
                 turnState: attempt?.turnState,
+                onStatus: (status) => observation.headers(status),
                 onResponseHeaders: ({ turnState: next }) => {
                   responseTurnState = next
                 },
@@ -767,6 +828,18 @@ export class PlanPool {
                         : error instanceof Problem
                           ? error.status
                           : 502
+            if (error instanceof ExpiredGrant) observation.failure('grant')
+            else if (slot.controller.signal.aborted) observation.failure('cancelled')
+            else if (status === 499) observation.failure('client_closed')
+            else if (error instanceof Problem && error.diagnosticReason)
+              observation.failure(error.diagnosticReason)
+            else if (
+              error instanceof PlanError &&
+              error.code === 'subscription_sharing_usage_limit_exceeded'
+            )
+              observation.failure('plan_limit')
+            else if (error instanceof PlanError && status >= 500 && status !== 504)
+              observation.failure('upstream_error')
             this.pause(owner, profileId, status, membership)
             if (res.destroyed) return
             const canFailover =
@@ -816,7 +889,7 @@ export class PlanPool {
             attempt?.finish(status === 200, responseTurnState)
             res.off('close', stop)
             this.management.afterUsage(owner, profileId, status)
-            measure(
+            const usage = measure(
               this.db,
               this.config,
               {
@@ -837,6 +910,7 @@ export class PlanPool {
               status,
               result,
             )
+            observation.finish(status, usage, line?.outlet)
           }
         }
       } finally {
