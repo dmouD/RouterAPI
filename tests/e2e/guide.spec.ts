@@ -1,5 +1,36 @@
 import { expect, test, proxyAddress, chooseOption } from './fixture'
 
+test('从套餐密钥页和视频章节打开 CC Switch 指南，未准备好时只显示模板', async ({ page }) => {
+  await page.goto('/keys')
+  const type = page.getByRole('group', { name: '客户端密钥类型' })
+  await type.getByRole('button', { name: '套餐 API' }).click()
+  await page.getByRole('link', { name: '打开CC Switch接入指南' }).click()
+  const url = /\/guide\?scope=chatgpt&client=cc-switch$/
+  await expect(page).toHaveURL(url)
+  const tab = page.getByRole('button', { name: 'CC Switch', exact: true })
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(/请先选择已启用的 ChatGPT 套餐密钥/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '复制 CC Switch 套餐配置' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '复制套餐模型' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '导入 CC Switch' })).toHaveCount(0)
+  await tab.press('ArrowLeft')
+  await expect(page.locator('.code-block').last()).toContainText('OpenAI from "openai"')
+  await page.goBack()
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('link', { name: '套餐接入 CC Switch 视频' }).click()
+  await expect(page).toHaveURL(/\/tutorial\?chapter=cc-switch$/)
+  const chapters = page.locator('.movie-chapters')
+  await expect(chapters.locator('.current')).toContainText('套餐接入 CC Switch')
+  await expect(page.locator('video')).toHaveJSProperty('paused', true)
+  await page.getByRole('button', { name: '点击播放 · 套餐接入 CC Switch' }).click()
+  await expect(page.locator('.movie-caption')).toContainText('CC Switch')
+  await chapters.getByRole('link', { name: '打开「套餐接入 CC Switch」对应页面' }).click()
+  await expect(page).toHaveURL(url)
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('指南使用当前站点，标签页与复制内容同步', async ({ page, context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.goto('/guide')

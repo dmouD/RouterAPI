@@ -147,6 +147,11 @@
   border-radius: 14px;
   overflow: hidden;
 }
+@media (min-width: 621px) {
+  .quick-start .plan-diagram {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
 .quick-start .node {
   text-align: center;
   position: relative;

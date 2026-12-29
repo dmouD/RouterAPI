@@ -99,9 +99,46 @@ export function importLink(tool: Tool, base: string, model: string, models: stri
   return 'ccswitch://v1/import?' + params.toString()
 }
 
-export const planClients = ['cURL', 'Python', 'Node.js'] as const
+export const planClients = ['cURL', 'Python', 'Node.js', 'CC Switch'] as const
 export type PlanClient = (typeof planClients)[number]
-export function planExample(client: PlanClient, base: string, model: string, pin: string) {
+export const planClientInfo: Record<PlanClient, { id: string; desc: string }> = {
+  cURL: { id: '0', desc: '流式调用示例' },
+  Python: { id: '1', desc: 'OpenAI Python SDK' },
+  'Node.js': { id: '2', desc: 'OpenAI Node.js SDK' },
+  'CC Switch': { id: 'cc-switch', desc: '为 Codex 手动配置套餐号池' },
+}
+
+export function planClientFor(id: string | null): PlanClient {
+  return planClients.find((client) => planClientInfo[client].id === id) ?? 'cURL'
+}
+
+export function planClientPath(client: PlanClient) {
+  return '/guide?scope=chatgpt&client=' + planClientInfo[client].id
+}
+
+// 仅生成供应商配置。套餐密钥由用户在 CC Switch 的 API Key 栏填写，不经导入链接传递。
+export function planSwitchConfig(base: string, model: string, pin: string) {
+  return [
+    'model_provider = "custom"',
+    'model = ' + JSON.stringify(model || 'MODEL_ID'),
+    '',
+    '[model_providers.custom]',
+    'name = "RouterAPI Plan"',
+    'base_url = ' + JSON.stringify(base),
+    'wire_api = "responses"',
+    'supports_websockets = false',
+    'request_max_retries = 0',
+    'stream_max_retries = 0',
+    ...(pin ? ['http_headers = { "X-RouterAPI-Profile" = ' + JSON.stringify(pin) + ' }'] : []),
+  ].join('\n')
+}
+
+export function planExample(
+  client: Exclude<PlanClient, 'CC Switch'>,
+  base: string,
+  model: string,
+  pin: string,
+) {
   const ref = JSON.stringify(model || 'MODEL_ID')
   const url = JSON.stringify(base)
   const header = pin ? JSON.stringify({ 'X-RouterAPI-Profile': pin }) : ''

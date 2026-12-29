@@ -7,7 +7,7 @@ import { EditKey, PermissionFields } from '../components/KeyPermissions'
 import { limitsSummary, newKeyDraft, planCatalog, readPermissions } from '../lib/key-permissions'
 import { resourceFull } from '../lib/quota-form'
 import { type ApiKey } from '../lib/workspace'
-import { clients, planClients } from '../lib/examples'
+import { clients, planClientInfo, planClientPath, planClients } from '../lib/examples'
 import { useWorkspace } from '../components/Workspace'
 import {
   Choices,
@@ -292,10 +292,12 @@ export function Keys() {
       ? clients.map((t, i) => ({
           name: t,
           desc: ['配置模型提供方并在终端启动', '一键导入或手动导入 JSON', '发送流式请求'][i] ?? '',
+          path: '/guide?scope=api&client=' + i,
         }))
-      : planClients.map((t, i) => ({
+      : planClients.map((t) => ({
           name: t,
-          desc: ['流式调用示例', 'OpenAI Python SDK', 'OpenAI Node.js SDK'][i] ?? '',
+          desc: planClientInfo[t].desc,
+          path: planClientPath(t),
         }))
   return (
     <div className="keys-page">
@@ -462,21 +464,13 @@ export function Keys() {
           </div>
         </div>
         <div className="list">
-          {clientRows.map((row, i) => (
+          {clientRows.map((row) => (
             <div className="record pref" key={row.name}>
               <div>
                 <b>{row.name}</b>
                 <small>{row.desc}</small>
               </div>
-              <Link
-                className="text-link"
-                aria-label={'打开' + row.name + '接入指南'}
-                to={
-                  clientScope === '套餐 API'
-                    ? `/guide?scope=chatgpt&client=${i}`
-                    : `/guide?scope=api&client=${i}`
-                }
-              >
+              <Link className="text-link" aria-label={'打开' + row.name + '接入指南'} to={row.path}>
                 打开接入指南
                 <ArrowRight size={14} aria-hidden="true" />
               </Link>

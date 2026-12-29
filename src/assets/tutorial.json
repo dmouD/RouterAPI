@@ -1,5 +1,5 @@
 {
-  "duration": 206,
+  "duration": 247,
   "chapters": [
     {
       "name": "两种接入方式",
@@ -49,14 +49,20 @@
       "route": "plan"
     },
     {
+      "name": "套餐接入 CC Switch",
+      "path": "/guide?scope=chatgpt&client=cc-switch",
+      "time": 154,
+      "route": "plan"
+    },
+    {
       "name": "运行智商测试",
       "path": "/iq-test",
-      "time": 154
+      "time": 195
     },
     {
       "name": "用量与缓存命中率",
       "path": "/usage",
-      "time": 186
+      "time": 227
     }
   ]
 }
