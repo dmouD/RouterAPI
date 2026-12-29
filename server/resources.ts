@@ -24,7 +24,8 @@ import { Limiter } from './http.ts'
 import { LineHealth } from './health.ts'
 import { apiChannel, channelIdField, keyPermissions, validateGrants } from './channels.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
-import { upstreamUrl } from './upstreams.ts'
+import { upstreamUrl, pausedUpstreams } from './upstreams.ts'
+import { directories } from './model-directory.ts'
 import { chatRequest, chatResult } from './chat-completions.ts'
 
 const ref = z.object({ id: idField })
@@ -82,7 +83,9 @@ export class Resources {
   private readonly traffic: ChannelTraffic
   private readonly inspections = new Set<{
     owner: string
-    accountId: string
+    accountId?: string
+    upstreamId: string
+    model?: string
     controller: AbortController
   }>()
   readonly health: LineHealth
@@ -214,7 +217,7 @@ export class Resources {
       409,
       '该渠道不支持普通 API 账号',
     )
-    const url = upstreamUrl(this.config, channel.upstreamId)
+    const url = upstreamUrl(this.config, channel.upstreamId, this.db)
     if (previous)
       requireThat(
         previous.channelId === channel.id &&
@@ -233,22 +236,47 @@ export class Resources {
     }
   }
 
-  // 目录、质检和重新授权不占用网关并发名额，但删除账号时也要取消它们。
-  private async inspect<T>(
+  stopUpstream(upstreamId: string, names?: ReadonlySet<string>) {
+    this.traffic.stopUpstream(upstreamId, names)
+    for (const job of this.inspections)
+      if (job.upstreamId === upstreamId && (!names || (job.model && names.has(job.model))))
+        job.controller.abort('upstream')
+    if (!names)
+      for (const [ticket, item] of this.tickets)
+        if (item.kind === 'account' && item.target.upstreamId === upstreamId)
+          this.tickets.delete(ticket)
+  }
+
+  // 检测、读取目录、质检与重新授权不占用网关名额，停用上游时仍须取消。
+  async inspect<T>(
     owner: string,
     accountId: string | undefined,
-    run: (signal?: AbortSignal) => Promise<T>,
+    upstreamId: string,
+    run: (signal: AbortSignal) => Promise<T>,
+    model?: string,
   ): Promise<T> {
-    if (!accountId) return run()
+    // 已知不可用的质检模型无需连接 ISP 或读取目录，也不计为一次上游质检。
+    if (model)
+      requireThat(
+        directories(this.db)(upstreamId).native(model),
+        409,
+        '此模型已停用或为映射别名，请选择可用的上游原始模型',
+      )
     const controller = new AbortController()
-    const entry = { owner, accountId, controller }
+    const entry = { owner, accountId, upstreamId, model, controller }
     this.inspections.add(entry)
     try {
       const result = await run(controller.signal)
       controller.signal.throwIfAborted()
       return result
     } catch (error) {
-      if (controller.signal.aborted) throw new Problem(409, '账号已移除，操作已中断')
+      if (controller.signal.aborted)
+        throw new Problem(
+          409,
+          controller.signal.reason === 'upstream'
+            ? '上游或模型配置已变更，操作已中断'
+            : '账号已移除，操作已中断',
+        )
       throw error
     } finally {
       this.inspections.delete(entry)
@@ -297,6 +325,7 @@ export class Resources {
     try {
       lease = await this.egress.acquire(storedLine(this.db, route), { signal })
       validate()
+      signal?.throwIfAborted()
       trace.line = { id: route.id }
       trace.start = Date.now()
       const up = await through(this.config, lease, target.url + path, {
@@ -340,7 +369,7 @@ export class Resources {
       lease = await this.egress.acquire(storedLine(this.db, route), { signal })
       validate()
       traceStart = true
-      const models = await queryModels(this.config, lease, token, target.upstreamId, signal)
+      const models = await queryModels(this.config, lease, token, target.url, signal)
       lease.release()
       lease = undefined
       const current = validate()
@@ -451,17 +480,22 @@ export class Resources {
     }
     const target = validate()
     this.tickets.delete(input.ticket)
-    const sample = await this.inspect(owner, replace?.id, (signal) =>
-      this.probe({
-        owner,
-        signal,
-        route: line,
-        token,
-        model: input.model,
-        name: input.name,
-        target,
-        validate,
-      }),
+    const sample = await this.inspect(
+      owner,
+      replace?.id,
+      target.upstreamId,
+      (signal) =>
+        this.probe({
+          owner,
+          signal,
+          route: line,
+          token,
+          model: input.model,
+          name: input.name,
+          target,
+          validate,
+        }),
+      input.model,
     )
     this.db.atomic(() => {
       validate()
@@ -517,18 +551,20 @@ export class Resources {
       )
       requireThat(!known || known.channelId === target.channelId, 409, '该凭据已绑定其他渠道')
       const accountId = current?.id ?? known?.id
-      const models = await this.inspect(owner, accountId, async (signal) => {
+      const models = await this.inspect(owner, accountId, target.upstreamId, async (signal) => {
         const lease = await this.egress.acquire(storedLine(db, lineById(db, owner, lineId)), {
           signal,
         })
         try {
           this.accountTarget(owner, target.channelId, target)
-          return await queryModels(this.config, lease, token, target.upstreamId, signal)
+          return await queryModels(this.config, lease, token, target.url, signal)
         } finally {
           lease.release()
         }
       })
       this.accountTarget(owner, target.channelId, target)
+      const allowed = models.filter(directories(db)(target.upstreamId).native)
+      requireThat(allowed.length, 422, '账号目录中的模型均已停用，请联系管理员')
       const ticket = id()
       this.tickets.set(ticket, {
         kind: 'account',
@@ -541,19 +577,25 @@ export class Resources {
         accountId,
         replace: current && { id: current.id, sealed: current.sealed },
       })
-      return { ticket, models }
+      return { ticket, models: allowed }
     }
     if (path === '/api/accounts/create') return this.createAccount(owner, body)
     if (path === '/api/accounts/catalog') {
       this.limiter.allow('catalog:' + owner, 10)
-      const list = accounts(db, owner).filter(
-        (a) =>
-          a.status === '正常' &&
-          a.cooldown <= Date.now() &&
-          apiChannel(db, owner, a.channelId).enabled,
-      )
+      const paused = pausedUpstreams(db)
+      const list = accounts(db, owner).flatMap((account) => {
+        if (account.status !== '正常' || account.cooldown > Date.now()) return []
+        const channel = apiChannel(db, owner, account.channelId)
+        return channel.enabled && !paused.has(channel.upstreamId)
+          ? [{ account, upstreamId: channel.upstreamId }]
+          : []
+      })
       const results = await Promise.allSettled(
-        list.map((a) => this.inspect(owner, a.id, (signal) => this.refresh(a, false, signal))),
+        list.map(({ account, upstreamId }) =>
+          this.inspect(owner, account.id, upstreamId, (signal) =>
+            this.refresh(account, false, signal),
+          ),
+        ),
       )
       return { failed: results.filter((r) => r.status === 'rejected').length }
     }
@@ -607,7 +649,13 @@ export class Resources {
       confirm.parse(body)
       requireThat(account.cooldown <= Date.now(), 429, '请等待冷却结束后再重新质检')
       this.limiter.allow('test:' + owner, 10)
-      return this.inspect(owner, account.id, (signal) => this.refresh(account, true, signal))
+      return this.inspect(
+        owner,
+        account.id,
+        apiChannel(db, owner, account.channelId).upstreamId,
+        (signal) => this.refresh(account, true, signal),
+        account.probeModel,
+      )
     }
     throw new Problem(404, '未找到账号操作')
   }

@@ -171,6 +171,7 @@ export async function fixture(
   const targets: string[] = []
   const planRoutes: number[] = []
   const apiRoutes: number[] = []
+  const requestedModels: string[] = []
   const failures = new Map<string, number>()
   // 由测试显式放行响应，或等待网关主动断开。无需依赖机器速度模拟并发操作。
   const holds = new Map<string, Set<() => void>>()
@@ -222,6 +223,16 @@ export async function fixture(
       await wait
       return reply({ ip, country_code })
     }
+    if (!identity && req.url === '/public/models') {
+      await waitForRelease(req.url, res)
+      if (!res.destroyed)
+        return reply({ data: [{ id: 'shown' }, { id: 'shown' }, { id: 'bad id' }] })
+      return
+    }
+    if (!identity && req.url === '/redirect/models') {
+      res.writeHead(302, { Location: 'https://upstream.test/public/models' })
+      return res.end()
+    }
     if (!identity.startsWith('fixture-')) return reply({ error: 'denied' }, 401)
     if (failures.get(identity) === 429) res.setHeader('Retry-After', '120')
     if (failures.has(identity))
@@ -238,6 +249,7 @@ export async function fixture(
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(chunk)
     const input = JSON.parse(Buffer.concat(chunks).toString())
+    if (typeof input.model === 'string') requestedModels.push(input.model)
     res.setHeader('x-ratelimit-limit-requests', '60')
     res.setHeader('x-ratelimit-remaining-requests', '38')
     res.setHeader('x-ratelimit-limit-tokens', '12000')
@@ -279,6 +291,16 @@ export async function fixture(
       return reply(response)
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (text === 'alias-events') {
+      res.write(
+        ': heartbeat\r\nretry: 1000\r\n\r\nid: 14\r\nevent: response.created\r\ndata: ' +
+          JSON.stringify({
+            type: 'response.created',
+            response: { model: input.model, metadata: { model: input.model } },
+          }) +
+          '\r\n\r\n',
+      )
+    }
     res.write(
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\n',
     )
@@ -399,6 +421,7 @@ export async function fixture(
     targets,
     planRoutes,
     apiRoutes,
+    requestedModels,
     proxyPort,
     plan: plan.stats,
     codex: codex.stats,

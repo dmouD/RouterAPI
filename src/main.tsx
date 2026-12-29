@@ -44,6 +44,14 @@ const administrators = loadPage(
   async () => (await import('./pages/Administrators')).Administrators,
 )
 const quotas = loadPage('资源配额', async () => (await import('./pages/AdminQuotas')).AdminQuotas)
+const adminUpstreams = loadPage(
+  '上游管理',
+  async () => (await import('./pages/AdminUpstreams')).AdminUpstreams,
+)
+const adminModels = loadPage(
+  '模型管理',
+  async () => (await import('./pages/AdminModels')).AdminModels,
+)
 const adminUser = loadPage(
   '用户详情',
   async () => (await import('./pages/AdminUsers')).AdminUserDetail,
@@ -88,7 +96,7 @@ function App() {
   const from = location.state?.from
   const target =
     typeof from === 'string' &&
-    /^\/(?:[a-z-]*|admin(?:\/(?:users(?:\/[a-f0-9]{32})?|administrators|quotas|usage|requests|invitations|audit))?\/?(?:\?[^#]*)?)$/i.test(
+    /^\/(?:[a-z-]*|admin(?:\/(?:users(?:\/[a-f0-9]{32})?|administrators|quotas|upstreams|models|usage|requests|invitations|audit))?\/?(?:\?[^#]*)?)$/i.test(
       from,
     )
       ? from
@@ -134,6 +142,8 @@ function App() {
           <Route path="/admin/users/:userId" element={adminUser} />
           <Route path="/admin/administrators" element={administrators} />
           <Route path="/admin/quotas" element={quotas} />
+          <Route path="/admin/upstreams" element={adminUpstreams} />
+          <Route path="/admin/models" element={adminModels} />
           <Route path="/admin/usage" element={adminUsage} />
           <Route path="/admin/requests" element={requests} />
           <Route path="/admin/invitations" element={invitations} />

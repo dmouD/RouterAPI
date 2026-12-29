@@ -122,7 +122,9 @@ export function guideAccounts(
     if (account.cooldown > now) return []
     const access = allowed.get(account.channelId)
     if (!access || !channelAllowsOutlet(access.channel, account, workspace.lines)) return []
-    const models = account.models.filter((model) => access.models.has(model))
+    const models = (account.gatewayModels ?? account.models).filter((model) =>
+      access.models.has(model),
+    )
     return models.length ? [{ ...account, models }] : []
   })
 }

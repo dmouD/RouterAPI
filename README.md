@@ -5,7 +5,7 @@ RouterAPI 是一个可自行部署的模型工作空间。你可以在同一套�
 - **服务器部署**默认通过 HTTPS 提供工作空间和 API Key 网关。网关支持 Models、Responses、SSE 流式输出和上游支持的 Compact 请求。按需设置 `ROUTER_ALLOW_REMOTE_PLAN=1` 后也可在远程使用个人 ChatGPT 套餐（支持粘贴回调授权、Codex 额度管理与三档号池异常策略），无域名私网环境还可配合 `HOST` 和 `ROUTER_ALLOW_INSECURE_HTTP=1` 接入。
 - **个人本机部署**可直接连接本人获授权的 ChatGPT 套餐，使用本机对话、本机终端配对、独立套餐密钥和可选的 Codex 额度管理。未显式开启 `ROUTER_ALLOW_REMOTE_PLAN=1` 时，公网源或反向代理请求默认关闭个人套餐。
 
-在「[渠道管理](docs/development.md#渠道管理与密钥权限)」把账号分给不同工具。每把密钥可以限制渠道、模型和并发数。新会话先选渠道，再在渠道内选账号。普通 API Key 和个人 ChatGPT 套餐始终隔离。想接入已有的 New API 或其他兼容 Responses、Chat Completions 的服务，可由部署者[配置附加上游](docs/部署指南.md#配置附加上游)。
+在「[渠道管理](docs/development.md#渠道管理与密钥权限)」把账号分给不同工具。每把密钥可以限制渠道、模型和并发数。新会话先选渠道，再在渠道内选账号。普通 API Key 和个人 ChatGPT 套餐始终隔离。要接入 New API 或其他兼容 Responses、Chat Completions 的服务，管理员可以在[上游与模型管理](docs/development.md#上游与模型管理)添加 HTTPS 入口、设置协议和模型别名，保存后无需重启。部署者也可通过[环境配置](docs/部署指南.md#配置附加上游)维护固定入口。
 
 「我的 ISP」默认每 5 分钟检测一次各线路的出口，可查看 IP 变化、连续失败次数和模型请求统计。「我的号池」可为每个已绑定 ISP 的账号设置[备用线路和切换策略](docs/development.md#isp-监控与备用线路)。默认仅用主线路。
 

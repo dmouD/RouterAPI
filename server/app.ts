@@ -176,7 +176,7 @@ export function router(
         auth.limiter.allow('admin:' + owner, 120)
         return json(
           res,
-          await adminQuery(db, user, path, input, traffic.inFlight, (password, code) =>
+          await adminQuery(db, user, path, input, traffic.inFlight, resources, (password, code) =>
             auth.verifyAdmin(user, req, password, code),
           ),
         )

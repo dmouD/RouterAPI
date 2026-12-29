@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { stats } from './community.ts'
+import { directories } from './model-directory.ts'
 import { adminAccess } from './admin-permissions.ts'
 import { resourceLimits, resourceUsage } from './resource-quotas.ts'
 import {
@@ -254,6 +255,14 @@ export function publicState(
     items.push(row)
     samples.set(row.accountId, items)
   }
+  const directory = directories(db)
+  const channelSources = new Map(routing.channels.map((ch) => [ch.id, ch.upstreamId]))
+  function gatewayModels(channelId: string, models: string[]) {
+    const upstreamId = channelSources.get(channelId)
+    if (!upstreamId) return []
+    const rules = directory(upstreamId)
+    return rules.customized ? rules.visible(models) : undefined
+  }
   const list = accounts(db, owner).map(
     ({
       id,
@@ -278,6 +287,7 @@ export function publicState(
       expires: notes.get(id) ?? '',
       samples: samples.get(id) ?? [],
       status: status === '正常' && cooldown > Date.now() ? '待处理' : status,
+      gatewayModels: gatewayModels(channelId, models),
       models,
       probeModel,
       checkedAt,

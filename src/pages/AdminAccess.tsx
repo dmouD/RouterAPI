@@ -159,6 +159,13 @@ const labels: Record<AdminAction, string> = {
   quota: '查看用户资源配额',
   'update-quota': '调整资源配额',
   'reset-quota': '恢复默认配额',
+  upstreams: '查看上游服务',
+  'save-upstream': '保存上游配置',
+  'delete-upstream': '删除上游',
+  'check-upstream': '检测上游连接',
+  models: '查看模型配置',
+  'save-model': '保存模型配置',
+  'delete-model': '删除模型配置',
 }
 const actionOptions = [
   { value: '', label: '全部操作' },
@@ -176,7 +183,7 @@ export function AdminAudit() {
         <AdminRefresh {...query} />
       </PageTitle>
       <div className="between admin-audit-filter">
-        <p>记录管理操作。展开变更详情可查看权限、配额的调整内容和原因。</p>
+        <p>记录管理操作。展开详情可查看权限、配额、上游和模型的变更。</p>
         <Select
           aria-label="操作类型"
           value={action ?? ''}

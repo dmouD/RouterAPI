@@ -10,7 +10,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireThat, type Config } from './config.ts'
-import { upstreamOptions } from './upstreams.ts'
+import { managedUrl, upstreamOptions } from './upstreams.ts'
 
 export const id = () => randomBytes(16).toString('hex')
 export const random = () => randomBytes(32).toString('base64url')
@@ -71,6 +71,14 @@ CREATE TABLE IF NOT EXISTS resource_quotas (
  CHECK(accounts IS NOT NULL OR stackRewards=1), CHECK(channels BETWEEN 2 AND 64),
  CHECK(accounts BETWEEN 0 AND 1000000), CHECK(profiles BETWEEN 0 AND 1000000),
  CHECK(lines BETWEEN 0 AND 1000000), CHECK(keys BETWEEN 0 AND 1000000));
+CREATE TABLE IF NOT EXISTS managed_upstreams (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, url TEXT NOT NULL,
+ protocol TEXT NOT NULL CHECK(protocol IN ('responses','chat_completions')),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),version INTEGER NOT NULL CHECK(version>0));
+CREATE TABLE IF NOT EXISTS model_rules (
+ id TEXT PRIMARY KEY, upstreamId TEXT NOT NULL, name TEXT NOT NULL, target TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),version INTEGER NOT NULL CHECK(version>0),
+ UNIQUE(upstreamId,name));
 CREATE TABLE IF NOT EXISTS channels (
  owner TEXT NOT NULL REFERENCES users(id),id TEXT NOT NULL,name TEXT NOT NULL,
  scope TEXT NOT NULL CHECK(scope IN ('api','chatgpt')),upstreamId TEXT NOT NULL,
@@ -219,6 +227,7 @@ export class Store {
           ALTER TABLE bindings_next RENAME TO bindings;
         `)
       }
+      addColumns('bindings', { publicModel: 'TEXT', targetModel: 'TEXT' })
       addColumns('chatgpt_pool', { channelId: "TEXT NOT NULL DEFAULT 'default-chatgpt'" })
       this.run(
         "UPDATE channels SET protocol='chatgpt' WHERE scope='chatgpt' AND protocol<>'chatgpt'",
@@ -312,19 +321,29 @@ export class Store {
     }
     try {
       this.atomic(() => {
-        const targets = upstreamOptions(config)
+        const targets = upstreamOptions(config, this)
+        for (const target of targets) {
+          if ('protocol' in target) {
+            requireThat(
+              managedUrl(target.url) === target.url,
+              500,
+              '后台上游地址异常，请核对数据目录',
+            )
+          }
+        }
         for (const { upstreamId } of this.all<{ upstreamId: string }>(
-          "SELECT DISTINCT upstreamId FROM channels WHERE scope='api' AND upstreamId<>'default'",
+          `SELECT upstreamId FROM channels WHERE scope='api' AND upstreamId<>'default'
+           UNION SELECT upstreamId FROM model_rules`,
         )) {
           const target = targets.find((t) => t.id === upstreamId)
           const saved = this.one<{ value: string }>(
             'SELECT value FROM meta WHERE name=?',
-            'upstream:' + upstreamId,
+            upstreamId === 'default' ? 'upstream' : 'upstream:' + upstreamId,
           )
           requireThat(
             target && saved?.value === target.url,
             500,
-            '已配置渠道的上游地址已移除或更改，请恢复原配置，清理关联账号和渠道后再更换入口',
+            '已配置渠道或模型的上游地址已移除或更改，请恢复原配置，清理关联账号、渠道和模型后再更换入口',
           )
         }
         for (const { id, url } of targets) {

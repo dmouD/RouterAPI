@@ -48,6 +48,7 @@ export type Trace = {
   channelId?: string
   channelName?: string
   upstreamId?: string
+  targetModel?: string
   key: Identity
   accountName: string
   model: string
@@ -73,11 +74,12 @@ export function measure(
   const reported = parsed?.usage?.input_tokens_details?.cached_tokens
   const cacheReported = reported != null && reported <= input
   const cached = Math.min(input, reported ?? 0)
+  const billingModel = trace.targetModel ?? trace.model
   const price =
     !isPlanTask(trace.task) &&
     (trace.upstreamId ?? 'default') === 'default' &&
-    Object.hasOwn(config.rates, trace.model)
-      ? config.rates[trace.model]
+    Object.hasOwn(config.rates, billingModel)
+      ? config.rates[billingModel]
       : undefined
   const cost =
     price && parsed?.usage
@@ -119,9 +121,11 @@ export function measure(
   )
   if (account && status === 200 && parsed?.id) {
     db.run(
-      'INSERT OR REPLACE INTO bindings SELECT owner,?,id,? FROM accounts WHERE owner=? AND id=? AND sealed=? AND channelId=?',
+      'INSERT OR REPLACE INTO bindings(owner,response,accountId,time,publicModel,targetModel) SELECT owner,?,id,?,?,? FROM accounts WHERE owner=? AND id=? AND sealed=? AND channelId=?',
       parsed.id,
       Date.now(),
+      trace.model,
+      billingModel,
       key.owner,
       account.id,
       account.sealed,

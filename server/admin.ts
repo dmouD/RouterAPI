@@ -32,6 +32,15 @@ import {
 import type { User } from './auth.ts'
 import { Problem, requireThat } from './config.ts'
 import type { Store } from './store.ts'
+import type { Resources } from './resources.ts'
+import {
+  adminUpstreams,
+  saveUpstream,
+  deleteUpstream,
+  checkUpstream,
+  adminModels,
+  changeModel,
+} from './admin-catalog.ts'
 
 const invitationsInput = z.strictObject({
   view: z.enum(invitationViews).default('invited'),
@@ -184,6 +193,7 @@ export function adminQuery(
   path: string,
   input: unknown,
   inFlight: number,
+  resources: Resources,
   verify: (password: string, otp: string) => Promise<void>,
 ) {
   const access = adminAccess(db, user.id)
@@ -208,6 +218,25 @@ export function adminQuery(
         path === '/api/admin/revoke-administrator',
         verify,
       )
+    case '/api/admin/upstreams':
+      check('upstreams')
+      return adminUpstreams(resources, user.id, input)
+    case '/api/admin/save-upstream':
+      check('upstreams')
+      return saveUpstream(resources, user.id, input)
+    case '/api/admin/delete-upstream':
+      check('upstreams')
+      return deleteUpstream(resources, user.id, input)
+    case '/api/admin/check-upstream':
+      check('upstreams')
+      return checkUpstream(resources, user.id, input)
+    case '/api/admin/models':
+      check('models')
+      return adminModels(resources, user.id, input)
+    case '/api/admin/save-model':
+    case '/api/admin/delete-model':
+      check('models')
+      return changeModel(resources, user.id, input, path === '/api/admin/delete-model')
     case '/api/admin/quotas':
       check('quotas')
       return listResourceQuotas(db, user.id, input)

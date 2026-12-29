@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { dirname, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { upstreamNameKey, validUpstreamSyntax } from '../src/lib/admin-catalog.ts'
 import { loadSmtpConfigFile, smtpEncryptions, type SmtpEncryption } from './config-file.ts'
 
 export class Problem extends Error {
@@ -30,9 +31,9 @@ export function endpoint(raw: string) {
   return url.href.replace(/\/$/, '')
 }
 
-function upstreamEndpoint(raw: string) {
+export function upstreamEndpoint(raw: string) {
   requireThat(
-    /^https:\/\/[^/@\s\\?#\p{Cc}]+(?:\/[^\s\\?#\p{Cc}]*)?$/iu.test(raw),
+    validUpstreamSyntax(raw),
     500,
     '上游入口必须是 HTTPS 地址，不能带凭据、查询参数或片段',
   )
@@ -65,7 +66,7 @@ function parseUpstreams(raw?: string): UpstreamConfig[] {
     const key = id.toLowerCase()
     requireThat(!ids.has(key), 500, 'ROUTER_UPSTREAMS 的 id 重复或使用了保留名称')
     ids.add(key)
-    const label = name.toLowerCase().replace(/\s+/g, ' ')
+    const label = upstreamNameKey(name)
     requireThat(!names.has(label), 500, 'ROUTER_UPSTREAMS 的显示名称重复或使用了默认上游名称')
     names.add(label)
     return { id, name, url: upstreamEndpoint(url) }

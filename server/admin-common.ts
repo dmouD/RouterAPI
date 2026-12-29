@@ -34,7 +34,7 @@ export function readAuditDetails(
     : null
 }
 
-// 只记录服务端确定的操作与身份。权限和资源配额变更摘要单独加密，不保存请求体或验证信息。
+// 只记录服务端确定的操作与身份。管理变更摘要单独加密，不保存请求体或验证信息。
 export function recordAdminAction(
   db: Store,
   actor: string,

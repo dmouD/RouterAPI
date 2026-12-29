@@ -11,7 +11,8 @@ import type { ChannelTraffic } from './channel-routing.ts'
 import type { Config } from './config.ts'
 import { lineStates, ready } from './repository.ts'
 import type { Store } from './store.ts'
-import { upstreamOptions } from './upstreams.ts'
+import { pausedUpstreams, upstreamOptions } from './upstreams.ts'
+import { directories } from './model-directory.ts'
 
 type Seat = OutletBinding & {
   channelId: string
@@ -78,15 +79,22 @@ export function planGroups(
   })
 }
 
-export function apiGroups(db: Store, owner: string, channels: ChannelRecord[]) {
+export function apiGroups(
+  db: Store,
+  owner: string,
+  channels: ChannelRecord[],
+  directory = directories(db),
+  paused = pausedUpstreams(db),
+) {
   const lines = lineStates(db, owner)
   const available = ready(db, owner, lines)
   return channels
-    .filter((c) => c.scope === 'api' && c.enabled)
+    .filter((c) => c.scope === 'api' && c.enabled && !paused.has(c.upstreamId))
     .map((channel) => {
-      const accounts = available.filter(
-        (a) => a.channelId === channel.id && channelAllowsOutlet(channel, a, lines),
-      )
+      const { visible } = directory(channel.upstreamId)
+      const accounts = available
+        .filter((a) => a.channelId === channel.id && channelAllowsOutlet(channel, a, lines))
+        .map((account) => ({ ...account, models: visible(account.models) }))
       return {
         channel,
         accounts,
@@ -104,8 +112,9 @@ export function channelState(
   policy: PlanPoolPolicy,
 ) {
   const channels = listChannels(db, owner, local ? undefined : 'api')
+  const paused = pausedUpstreams(db)
   const plans = planGroups(db, owner, channels, policy)
-  const api = apiGroups(db, owner, channels)
+  const api = apiGroups(db, owner, channels, directories(db), paused)
   const accounts = db.all<{ id: string; channelId: string }>(
     'SELECT id,channelId FROM accounts WHERE owner=? ORDER BY rowid',
     owner,
@@ -121,6 +130,7 @@ export function channelState(
       const usage = stats.find((u) => u.channelId === channel.id)
       return {
         ...channel,
+        enabled: channel.enabled && !paused.has(channel.upstreamId),
         accountIds:
           plan?.accountIds ?? accounts.filter((a) => a.channelId === channel.id).map((a) => a.id),
         availableModels: plan
@@ -131,10 +141,11 @@ export function channelState(
         tokens: usage?.tokens ?? 0,
       }
     }),
-    upstreams: upstreamOptions(config).map(({ id, name, url }) => ({
-      id,
-      name,
-      host: new URL(url).host,
+    upstreams: upstreamOptions(config, db).map((item) => ({
+      id: item.id,
+      name: item.name,
+      host: new URL(item.url).host,
+      ...('protocol' in item ? { protocol: item.protocol, enabled: item.enabled } : {}),
     })),
   }
 }
