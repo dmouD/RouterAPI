@@ -6,7 +6,6 @@ import {
   accounts,
   allStoredLines,
   keyById,
-  limitFor,
   lineById,
   routedLine,
   storedLine,
@@ -14,6 +13,7 @@ import {
   type LineRow,
   type SavedAccount,
 } from './repository.ts'
+import { requireResourceSlot } from './resource-quotas.ts'
 import { checkExit, queryModels, readUpstream, resolveProxySpec, through } from './transport.ts'
 import type { EgressRuntime, ResolvedProxySpec } from './proxy/types.ts'
 import { proxySummary } from '../src/lib/line.ts'
@@ -129,11 +129,7 @@ export class Resources {
       const backend = line.protocol === 'socks5' ? 'auto' : line.backend
       const summary = proxySummary(line)
       db.atomic(() => {
-        const count = db.one<{ n: number }>(
-          'SELECT COUNT(*) AS n FROM lines WHERE owner=?',
-          owner,
-        )!.n
-        requireThat(count < 10, 409, '已达到 10 条线路上限')
+        const count = requireResourceSlot(db, owner, 'lines')
         db.run(
           'INSERT INTO lines(id,owner,name,host,port,protocol,backend,summary,note,sealed,exitIp,checkedAt,latency,healthy,priority,country) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           lineId,
@@ -439,12 +435,7 @@ export class Resources {
         const current = accountById(this.db, owner, accountId)
         requireThat(current.channelId === channelId, 409, '重新授权不能更改账号渠道')
         requireThat(replace.sealed === current.sealed, 409, '账号授权已变化，请重新授权')
-      } else
-        requireThat(
-          accounts(this.db, owner).length < limitFor(this.db, owner),
-          409,
-          '已达到账号名额上限',
-        )
+      } else requireResourceSlot(this.db, owner, 'accounts')
       requireThat(
         !this.db.one(
           'SELECT 1 FROM accounts WHERE owner=? AND id<>? AND (fingerprint=? OR name=?)',
@@ -646,25 +637,28 @@ export class Resources {
         requireThat(confirm, 400, '请明确确认使用 ChatGPT 套餐额度')
       }
       const channelIds = requested ?? [defaultChannelId(scope)]
-      validateGrants(db, owner, scope, channelIds)
-      const keyId = id()
-      const value = 'rp-' + random()
-      db.run(
-        'INSERT INTO keys(id,owner,name,active,createdAt,hint,hash,sealed,scope,channelIds,models,maxConcurrency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-        keyId,
-        owner,
-        name,
-        1,
-        Date.now(),
-        value.slice(-5),
-        digest(value),
-        db.seal('key:' + owner + ':' + keyId, value),
-        scope,
-        JSON.stringify(channelIds),
-        JSON.stringify(models),
-        maxConcurrency,
-      )
-      return { id: keyId, value }
+      return db.atomic(() => {
+        validateGrants(db, owner, scope, channelIds)
+        requireResourceSlot(db, owner, 'keys')
+        const keyId = id()
+        const value = 'rp-' + random()
+        db.run(
+          'INSERT INTO keys(id,owner,name,active,createdAt,hint,hash,sealed,scope,channelIds,models,maxConcurrency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+          keyId,
+          owner,
+          name,
+          1,
+          Date.now(),
+          value.slice(-5),
+          digest(value),
+          db.seal('key:' + owner + ':' + keyId, value),
+          scope,
+          JSON.stringify(channelIds),
+          JSON.stringify(models),
+          maxConcurrency,
+        )
+        return { id: keyId, value }
+      })
     }
     const { id: keyId } = ref.parse(body)
     const key = keyById(db, owner, keyId)

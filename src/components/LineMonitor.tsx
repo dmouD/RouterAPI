@@ -245,7 +245,7 @@ function LineDetail({
 
 export function LineMonitor({ onAdd }: { onAdd?: () => void }) {
   const {
-    workspace: { lines },
+    workspace: { lines, user },
   } = useWorkspace()
   const [selectedId, setSelectedId] = useState<string>()
   const selectedLine = lines.find((l) => l.id === selectedId)
@@ -254,7 +254,9 @@ export function LineMonitor({ onAdd }: { onAdd?: () => void }) {
     <section className="isp-monitor proxy-monitor">
       <div className="sub">
         <h2>线路监控</h2>
-        <small>已配置 {lines.length} / 10 条</small>
+        <small>
+          已配置 {lines.length} / {user.quotas.lines} 条
+        </small>
       </div>
       {lines.length ? (
         <>

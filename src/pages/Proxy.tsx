@@ -6,6 +6,7 @@ import { LineMonitor } from '../components/LineMonitor'
 import { Modal, PageTitle, Refresh, Select } from '../components/ui'
 import { useWorkspace } from '../components/Workspace'
 import { message, post, submit } from '../lib/api'
+import { resourceFull } from '../lib/quota-form'
 import {
   formatServerPorts,
   normalizePinSha256,
@@ -529,8 +530,12 @@ function LineForm({
     }
   }
 
-  if (w.lines.length >= 10)
-    return <div className="note">已达到 10 条线路上限。如需添加，请先移除未绑定的线路。</div>
+  if (resourceFull(w.user, 'lines'))
+    return (
+      <div className="note">
+        已达到 {w.user.quotas.lines} 条线路上限。如需增加名额，请联系管理员。
+      </div>
+    )
 
   const modeReady = mode === 'direct' || (mode === 'local' ? localAvailable : externalAvailable)
   const activeEngine =
@@ -1130,7 +1135,7 @@ export function ProxyPage() {
   const caps = session.proxy
   const [add, setAdd] = useState<{ mode: AddMode; seq: number } | null>(null)
   const openAdd = (mode: AddMode) => setAdd((prev) => ({ mode, seq: (prev?.seq ?? 0) + 1 }))
-  const full = w.lines.length >= 10
+  const full = resourceFull(w.user, 'lines')
   const coreSummary = [
     'SOCKS5H 直连',
     caps?.localCore ? `本地核心 (${caps.localCore})` : '',
@@ -1173,7 +1178,12 @@ export function ProxyPage() {
         </button>
       </PageTitle>
 
-      <LineMonitor onAdd={() => openAdd('direct')} />
+      {full && (
+        <div className="warning" role="status">
+          ISP 线路已达到 {w.user.quotas.lines} 条上限。如需增加名额，请联系管理员。
+        </div>
+      )}
+      <LineMonitor onAdd={full ? undefined : () => openAdd('direct')} />
 
       <section className="proxy-ref">
         <div className="sub">

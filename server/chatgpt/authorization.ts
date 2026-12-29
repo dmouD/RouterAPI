@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantDiagnostic } from '../../src/lib/grant.ts'
 import { Problem, requireThat } from '../config.ts'
+import { requireResourceSlot, ResourceQuotaExceeded } from '../resource-quotas.ts'
 import { id, type Store } from '../store.ts'
 import {
   listen,
@@ -130,6 +131,7 @@ export class Authorization {
     const { sid, owner } = binding
     requireThat(this.alive(binding), 401, '工作空间登录已过期')
     const prior = profileId ? this.profiles.load(owner, profileId) : undefined
+    if (!prior) requireResourceSlot(this.db, owner, 'profiles')
     requireThat(!prior?.lineId || connection, 409, '此账号已绑定 ISP，请在我的号池重新确认出口')
     this.cancel(sid)
     requireThat(this.pending.size < 32, 429, '同时等待授权的连接过多，请稍后再试')
@@ -229,9 +231,9 @@ export class Authorization {
       }
       try {
         this.profiles.save(owner, data, item.prior)
-      } catch {
+      } catch (error) {
         await this.personal.revoke(data)
-        notice = 'mismatch'
+        notice = error instanceof ResourceQuotaExceeded ? 'quota' : 'mismatch'
         return { notice }
       }
       notice = 'connected'
@@ -284,9 +286,9 @@ export class Authorization {
       }
       try {
         this.profiles.save(owner, data, item.prior)
-      } catch {
+      } catch (error) {
         await this.personal.revoke(data)
-        return back('mismatch')
+        return back(error instanceof ResourceQuotaExceeded ? 'quota' : 'mismatch')
       }
       notice = 'connected'
     } catch (error) {
@@ -504,7 +506,14 @@ export class Authorization {
     const { item, connection } = this.find(binding, flow)
     const progress = connection.progress
     requireThat(progress.phase === 'verified', 409, '请先完成主授权并核对身份')
-    const profileId = this.profiles.save(item.owner, progress.data, item.prior, connection.line)
+    let profileId: string
+    try {
+      profileId = this.profiles.save(item.owner, progress.data, item.prior, connection.line)
+    } catch (error) {
+      // 授权核验后若被收紧配额，撤销未保存的临时授权。
+      if (error instanceof ResourceQuotaExceeded) this.cancel(item.sid)
+      throw error
+    }
     // 已确认保存的连接归用户管理，销毁临时会话时不撤销这份授权。
     item.connection = undefined
     this.cancel(item.sid)

@@ -18,6 +18,7 @@ import { Store } from './store.ts'
 import { channelAction } from './channels.ts'
 import { ChannelTraffic } from './channel-routing.ts'
 import { channelState } from './channel-catalog.ts'
+import { adminQuery } from './admin.ts'
 
 type Next = () => void
 export function router(
@@ -171,6 +172,15 @@ export function router(
       const user = auth.current(req)
       requireThat(user, 401, '登录已过期，请重新登录')
       const owner = user.id
+      if (path.startsWith('/api/admin/')) {
+        auth.limiter.allow('admin:' + owner, 120)
+        return json(
+          res,
+          await adminQuery(db, user, path, input, traffic.inFlight, (password, code) =>
+            auth.verifyAdmin(user, req, password, code),
+          ),
+        )
+      }
       if (path === '/api/logout') {
         chatgpt.authorization.logout(getSid(req))
         chatgpt.management.cancel(getSid(req))

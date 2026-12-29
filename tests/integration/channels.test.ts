@@ -309,6 +309,7 @@ it('暂停普通账号只停止新调度，已经开始的流仍能正常完成�
   const stream = await invoke(key.value, 'paused', { stream: true })
   try {
     expect(held.waiting.size).toBe(1)
+    expect(await call('/api/admin/traffic', {})).toEqual({ inFlight: 1 })
     await call('/api/accounts/pause', { id: accountId })
     expect(await models(key.value)).toEqual([])
     expect((await invoke(key.value, 'paused')).status).toBe(503)
@@ -319,6 +320,7 @@ it('暂停普通账号只停止新调度，已经开始的流仍能正常完成�
   expect(await stream.text()).toContain('response.completed')
   expect((await state()).history[0]).toMatchObject({ status: 200, input: 12, output: 5 })
   expect((await record(defaultApi))?.inFlight).toBe(0)
+  expect(await call('/api/admin/traffic', {})).toEqual({ inFlight: 0 })
 })
 
 it('删除普通账号立即断开它的全部流，释放并发且不会重放或中断同渠道的其他账号', async () => {

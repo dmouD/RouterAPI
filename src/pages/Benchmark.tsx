@@ -20,6 +20,7 @@ import { benchmarkNames, keyModels, strengths, type Job } from '../lib/workspace
 import { message, runBenchmark } from '../lib/api'
 import { benchmarks as tests } from '../lib/benchmarks'
 import { planCatalog } from '../lib/key-permissions'
+import { resourceFull } from '../lib/quota-form'
 import '../styles/benchmark.css'
 
 const strengthLabels = ['模型默认', '低', '标准', '高', '超高'] as const
@@ -159,8 +160,16 @@ export function Benchmark() {
             />
             {!keys.length && (
               <small>
-                请先创建或启用 <Link to="/keys">普通密钥</Link> 或{' '}
-                <Link to="/keys?scope=chatgpt">套餐密钥</Link>。
+                {resourceFull(w.user, 'keys') ? (
+                  <>
+                    密钥名额已满，请检查<Link to="/keys">已有密钥</Link>或联系管理员。
+                  </>
+                ) : (
+                  <>
+                    请先创建或启用 <Link to="/keys">普通密钥</Link> 或{' '}
+                    <Link to="/keys?scope=chatgpt">套餐密钥</Link>。
+                  </>
+                )}
               </small>
             )}
           </div>

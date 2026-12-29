@@ -10,11 +10,15 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
+import { ResourceMeter } from '../components/ResourceMeter'
+import { resourceFull } from '../lib/quota-form'
 import { planOutlet, type PlanProfile } from '../lib/chatgpt'
 import { guideAccounts, planCatalog } from '../lib/key-permissions'
 import {
   channelAllowsOutlet,
   keyModels,
+  resourceKinds,
+  resourceLabels,
   readySteps,
   selectOutlet,
   type Workspace,
@@ -141,7 +145,12 @@ export function Dashboard() {
   const [fold, setFold] = useState(false)
   const scope: GuideScope = scopeChoice ?? (plan ? '套餐 API' : 'API Key')
   const planScope = scope === '套餐 API'
-  const steps = planScope ? planSteps : apiSteps
+  const keysFull = resourceFull(w.user, 'keys')
+  const steps = (planScope ? planSteps : apiSteps).map((step, index) =>
+    keysFull && index === 3
+      ? (['管理密钥', '已达密钥配额上限，可管理已有密钥', '/keys'] as const)
+      : step,
+  )
   const completed = planScope
     ? [
         profiles.some((p) => p.status === 'ready'),
@@ -343,9 +352,9 @@ export function Dashboard() {
             </div>
           )}
           <p className="dash-meta">
-            API 账号名额{' '}
+            可调度账号{' '}
             <b>
-              {w.accounts.length} / {w.user.limit}
+              {loading ? '—' : available} / {total}
             </b>
           </p>
         </section>
@@ -388,6 +397,27 @@ export function Dashboard() {
           </p>
         </section>
       </div>
+
+      <section aria-labelledby="dash-quotas">
+        <div className="sub">
+          <h2 id="dash-quotas">我的资源配额</h2>
+          <small>已用数量 / 上限，含已停用资源</small>
+        </div>
+        <div className="dash-quotas">
+          {resourceKinds.map((kind) => (
+            <div key={kind}>
+              <span>{resourceLabels[kind]}</span>
+              <ResourceMeter used={w.user.resourceUsage[kind]} limit={w.user.quotas[kind]} />
+            </div>
+          ))}
+        </div>
+        <p className="dash-meta">
+          {w.user.quotas.stackRewards
+            ? 'API Key 账号名额已计入邀请奖励 +' + w.user.quotas.reward + '。'
+            : 'API Key 账号名额采用固定上限，未叠加邀请奖励。'}
+          达到上限后仍可使用和管理已有资源。
+        </p>
+      </section>
 
       <section aria-labelledby="dash-trend">
         <div className="sub">

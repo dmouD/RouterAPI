@@ -4,10 +4,11 @@ import { Link } from 'react-router'
 import { QRCodeSVG } from 'qrcode.react'
 import { CircleCheck, CircleDot } from 'lucide-react'
 import { AppearancePanel } from '../components/Appearance'
+import { IssueCdk } from '../components/IssueCdk'
 import { Choices, CopyButton, Modal, PageTitle } from '../components/ui'
 import { usePlans } from '../components/usePlans'
 import { useWorkspace } from '../components/Workspace'
-import { message, post, secretValue, submit } from '../lib/api'
+import { message, post, submit } from '../lib/api'
 import {
   planPoolOrderMeta,
   planPoolPolicyMeta,
@@ -15,6 +16,8 @@ import {
   updatePlanPoolPolicy,
 } from '../lib/chatgpt'
 import {
+  canAdmin,
+  adminPermissionLabels,
   planPoolOrders,
   planPoolPolicies,
   type PlanPoolOrder,
@@ -154,7 +157,6 @@ export function Settings() {
     }
   }
   const [totp, setTotp] = useState(false)
-  const [cdk, setCdk] = useState('')
   const [busy, setBusy] = useState(false)
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [pendingPolicy, setPendingPolicy] = useState<PlanPoolPolicy>()
@@ -213,16 +215,6 @@ export function Settings() {
       setBusy(false)
     }
   }
-  async function generate() {
-    setBusy(true)
-    try {
-      setCdk((await post('cdk', {}, secretValue)).value)
-    } catch (e) {
-      notify(message(e), true)
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <>
       <PageTitle title="个人设置" />
@@ -257,9 +249,15 @@ export function Settings() {
                 <div>
                   <b>管理员身份</b>
                   <small className="settings-desc">
-                    {user.admin
-                      ? '工作空间管理员 · 可签发一次性 CDK、测试 SMTP 邮件并管理实例邀请'
-                      : '私人工作空间成员 · 使用独立账号与配额'}
+                    {user.role === 'owner'
+                      ? '超级管理员 · 可管理实例权限、资源配额与注册设置'
+                      : user.role === 'admin'
+                        ? '管理员 · ' +
+                          user.permissions.map((p) => adminPermissionLabels[p]).join('、') +
+                          (user.expires
+                            ? ' · 有效期至 ' + new Date(user.expires).toLocaleString('zh-CN')
+                            : ' · 永久有效')
+                        : '私人工作空间成员 · 使用独立账号与配额'}
                   </small>
                 </div>
               </div>
@@ -464,7 +462,7 @@ export function Settings() {
                     查看邀请
                   </Link>
                 </div>
-                {user.admin && (
+                {canAdmin(user, 'cdk') && (
                   <div className="record pref">
                     <div>
                       <b>一次性 CDK</b>
@@ -472,13 +470,11 @@ export function Settings() {
                         每个 CDK 允许一位新用户在本实例注册，使用后自动失效。
                       </small>
                     </div>
-                    <button type="button" className="btn small" disabled={busy} onClick={generate}>
-                      生成一次性 CDK
-                    </button>
+                    <IssueCdk />
                   </div>
                 )}
               </div>
-              {user.admin && (
+              {user.role === 'owner' && (
                 <section className="stack settings-section">
                   <div className="between wrap">
                     <h3 className="settings-subtitle">SMTP 邮件服务</h3>
@@ -545,20 +541,6 @@ export function Settings() {
         </div>
       </div>
       {totp && <Totp key={String(user.totp)} close={() => setTotp(false)} />}
-      {cdk && (
-        <Modal
-          title="一次性 CDK"
-          description="激活码仅显示一次，请在关闭前妥善保存。"
-          onClose={() => setCdk('')}
-        >
-          <div className="stack">
-            <code className="secret-text">{cdk}</code>
-            <CopyButton value={cdk} className="primary">
-              复制激活码
-            </CopyButton>
-          </div>
-        </Modal>
-      )}
     </>
   )
 }

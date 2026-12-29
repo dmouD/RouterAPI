@@ -1,0 +1,35 @@
+.resource-meter {
+  --fill: var(--action);
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  color: var(--mut);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.resource-meter[data-state='near'] {
+  --fill: var(--warn);
+}
+.resource-meter:is([data-state='full'], [data-state='over']) {
+  --fill: var(--red);
+}
+.resource-meter b {
+  color: var(--fg);
+  font-weight: 600;
+}
+.resource-meter small {
+  font-size: 12px;
+  color: var(--fill);
+}
+.resource-track,
+.resource-track > span {
+  display: block;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--border);
+}
+.resource-track > span {
+  background: var(--fill);
+}

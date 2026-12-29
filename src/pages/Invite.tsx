@@ -18,6 +18,7 @@ export function Invite() {
   const { workspace, perform } = useWorkspace()
   const [preview, setPreview] = useState(false)
   const active = workspace.guests.filter((g) => g.active).length
+  const { stackRewards, reward, accounts } = workspace.user.quotas
   const [pending, setPending] = useState<Confirmation | null>(null)
   const url = new URL('/i/' + workspace.invite, location.origin).href
   function reset() {
@@ -53,8 +54,10 @@ export function Invite() {
             </CopyButton>
           </div>
           <small className="share-note">
-            请仅向可信的人分享链接。持有链接的人可以注册，重置后旧链接失效；每成功上号 1 人，奖励 +2
-            名额。
+            请仅向可信的人分享链接。持有链接的人可以注册，重置后旧链接失效。
+            {stackRewards
+              ? '每位受邀用户首次添加 API Key 账号后，你的 API Key 账号名额增加 2 个。'
+              : '管理员已将你的 API Key 账号上限固定为 ' + accounts + ' 个，邀请奖励暂不计入。'}
           </small>
           <button
             type="button"
@@ -89,12 +92,15 @@ export function Invite() {
         <div>
           <span>已成功上号</span>
           <strong>{active}</strong>
-          <small>每人增加 2 个名额</small>
+          <small>{stackRewards ? '每人增加 2 个名额' : '当前不叠加奖励'}</small>
         </div>
         <div>
-          <span>获得奖励名额</span>
-          <strong>+{active * 2}</strong>
-          <small>个账号名额</small>
+          <span>{stackRewards ? '获得奖励名额' : '未计入的奖励名额'}</span>
+          <strong>
+            {stackRewards ? '+' : ''}
+            {reward}
+          </strong>
+          <small>个 API Key 账号名额</small>
         </div>
       </div>
       <section className="invite-records">
@@ -112,7 +118,7 @@ export function Invite() {
                 </div>
                 <span className={'status' + (g.active ? '' : ' off')}>
                   <i />
-                  {g.active ? '已成功上号 · +2' : '已注册'}
+                  {g.active ? (stackRewards ? '已成功上号 · +2' : '已成功上号') : '已注册'}
                 </span>
               </div>
             ))

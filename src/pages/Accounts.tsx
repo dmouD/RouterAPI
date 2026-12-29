@@ -41,6 +41,7 @@ import { message, post, submit } from '../lib/api'
 import { usePlans } from '../components/usePlans'
 import { planOutlet, type PlanProfile } from '../lib/chatgpt'
 import { chatCompatibility, planMembership, protocolNames } from '../lib/key-permissions'
+import { resourceFull } from '../lib/quota-form'
 import {
   defaultChannelId,
   channelAllowsOutlet,
@@ -108,8 +109,10 @@ function AddAccount({
   const duplicate = w.accounts.some((a) => a.id !== replace?.id && a.name === name.trim())
   const auto = mode === 'auto'
   const paid = !!ticket || auto
+  const full = !replace && resourceFull(w.user, 'accounts')
   const invalid =
     busy ||
+    full ||
     !available ||
     !name.trim() ||
     duplicate ||
@@ -191,6 +194,11 @@ function AddAccount({
             disabled={!!busy}
           />
         </label>
+        {full && (
+          <p role="alert" className="warning">
+            API Key 账号名额已满，暂时无法新增。
+          </p>
+        )}
         {duplicate && (
           <div role="alert" className="warning">
             已有同名账号，请使用其他别名。
@@ -619,7 +627,9 @@ export function Accounts() {
   const [status, setStatus] = useState<(typeof statuses)[number]>('全部')
   const [line, setLine] = useState('')
   const healthy = w.lines.some((l) => l.healthy)
-  const ready = healthy && w.accounts.length < w.user.limit
+  const apiFull = resourceFull(w.user, 'accounts')
+  const planFull = resourceFull(w.user, 'profiles')
+  const ready = healthy && !apiFull
   const list = w.accounts.filter(
     (a) =>
       a.name.toLowerCase().includes(query.toLowerCase().trim()) &&
@@ -712,7 +722,7 @@ export function Accounts() {
           </button>
           <button
             type="button"
-            disabled={!healthy}
+            disabled={!healthy || planFull}
             className="btn primary"
             onClick={() => setConnecting({})}
           >
@@ -732,9 +742,22 @@ export function Accounts() {
       {issue && total > 0 && (
         <LoadError issue={'未能读取个人连接，当前仅显示 API Key 账号。' + issue} retry={retry} />
       )}
-      {healthy && !ready && (
-        <div className="warning account-warning">
-          账号名额已满，可通过 <Link to="/invite">邀请注册</Link> 获取更多名额。
+      {apiFull && (
+        <div className="warning account-warning" role="status">
+          API Key 账号名额已满（{w.user.resourceUsage.accounts} / {w.user.quotas.accounts}）。
+          {w.user.quotas.stackRewards ? (
+            <>
+              可通过 <Link to="/invite">邀请注册</Link> 获取更多名额。
+            </>
+          ) : (
+            '如需增加名额，请联系管理员。'
+          )}
+        </div>
+      )}
+      {planFull && (
+        <div className="warning account-warning" role="status">
+          ChatGPT 账号名额已满（{w.user.resourceUsage.profiles} / {w.user.quotas.profiles}
+          ）。仍可重新授权已有账号。
         </div>
       )}
       {!healthy && (total > 0 || issue || initialChannelId !== undefined) && (
@@ -841,6 +864,7 @@ export function Accounts() {
                   <button
                     type="button"
                     className={healthy ? 'btn primary' : 'btn'}
+                    disabled={planFull}
                     onClick={() => setConnecting({})}
                   >
                     连接 ChatGPT 账号 <ArrowRight />
@@ -848,9 +872,11 @@ export function Accounts() {
                 </div>
               }
             >
-              {healthy
-                ? '连接本人的 ChatGPT 账号，或添加上游 API Key 并完成模型质检。'
-                : '请先在「我的 ISP」检测并保存一条可用线路，再连接账号。'}
+              {planFull && apiFull
+                ? '如需新增账号，请联系管理员调整配额。'
+                : healthy
+                  ? '连接本人的 ChatGPT 账号，或添加上游 API Key 并完成模型质检。'
+                  : '请先在「我的 ISP」检测并保存一条可用线路，再连接账号。'}
             </Empty>
           </div>
         ) : !list.length && !personalList.length ? (

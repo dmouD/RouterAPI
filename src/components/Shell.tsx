@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Activity,
+  ArrowLeft,
   ArrowUpRight,
   Bell,
   ChartColumn,
@@ -9,6 +10,8 @@ import {
   CirclePlay,
   CircleUserRound,
   Compass,
+  FileClock,
+  Gauge,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -21,6 +24,8 @@ import {
   RotateCcwClock,
   Search,
   Settings,
+  ShieldCheck,
+  ScrollText,
   SquareTerminal,
   Sun,
   UserPlus,
@@ -31,6 +36,7 @@ import {
 } from 'lucide-react'
 import { useWorkspace } from './Workspace'
 import { readLocal, saveLocal } from '../lib/browser'
+import { adminRoleLabels, canOpenAdminPage, type AdminAccess } from '../lib/workspace'
 import { AppearancePanel } from './Appearance'
 import { Modal, Wordmark } from './ui'
 import { animateNavIcon, animateSettingsGear } from '../lib/nav-icon-motion'
@@ -60,6 +66,33 @@ const groups: { label?: string; paths: string[] }[] = [
   { label: '使用与接入', paths: ['/usage', '/iq-test', '/guide'] },
   { label: '更多', paths: ['/tutorial', '/changelog', '/invite'] },
 ]
+
+const adminDestinations: Destination[] = [
+  ['/admin', '数据概览', LayoutGrid, '管理后台 实例 概览 dashboard'],
+  ['/admin/users', '用户管理', Users, '成员 账号 资源'],
+  ['/admin/administrators', '管理员管理', ShieldCheck, '角色 授权 撤销 权限'],
+  ['/admin/quotas', '资源配额', Gauge, '额度 上限 账号 名额'],
+  ['/admin/usage', '全站用量', ChartColumn, '消耗 统计 费用'],
+  ['/admin/requests', '请求日志', ScrollText, '模型 状态码 失败 记录'],
+  ['/admin/invitations', '邀请与 CDK', UserPlus, '注册 来源 激活码'],
+  ['/admin/audit', '操作审计', FileClock, '管理员 操作记录'],
+]
+const adminGroups = [
+  {
+    label: '管理后台',
+    paths: ['/admin', '/admin/users', '/admin/administrators', '/admin/quotas'],
+  },
+  { label: '用量与监控', paths: ['/admin/usage', '/admin/requests'] },
+  { label: '注册与审计', paths: ['/admin/invitations', '/admin/audit'] },
+]
+
+function adminHome(user: AdminAccess) {
+  return adminDestinations.find(([path]) => canOpenAdminPage(user, path))?.[0] ?? '/'
+}
+
+function isAdminPath(path: string) {
+  return path === '/admin' || path.startsWith('/admin/')
+}
 
 function usePagePath() {
   return useLocation().pathname.replace(/\/$/, '').toLowerCase() || '/'
@@ -118,13 +151,25 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
     }
   }, [pathname, mini])
 
-  const linkFor = (path: string) => destinations.find(([p]) => p === path)!
+  const admin = user.admin && isAdminPath(pathname)
+  const visibleGroups = admin
+    ? adminGroups
+        .map((group) => ({
+          ...group,
+          paths: group.paths.filter((path) => canOpenAdminPage(user, path)),
+        }))
+        .filter((group) => group.paths.length)
+    : groups
+  const linkFor = (path: string) =>
+    (admin ? adminDestinations : destinations).find(([p]) => p === path)!
+  const activePath = admin && pathname.startsWith('/admin/users/') ? '/admin/users' : pathname
+  const switchLabel = admin ? '返回工作空间' : '管理后台'
 
   return (
     <aside ref={asideRef} className={'side' + (close ? ' in-drawer' : '')}>
       <i ref={highlightRef} className="nav-highlight highlight" aria-hidden="true" />
       <div className="brand-row logorow">
-        <Link to="/" className="brand" onClick={close}>
+        <Link to={admin ? adminHome(user) : '/'} className="brand" onClick={close}>
           <Wordmark />
         </Link>
         {close && (
@@ -136,11 +181,11 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
       <nav
         ref={navRef}
         className="rail"
-        aria-label="工作空间"
+        aria-label={admin ? '管理后台' : '工作空间'}
         onPointerOver={animateNavIcon}
         onFocus={animateNavIcon}
       >
-        {groups.map((group) => (
+        {visibleGroups.map((group) => (
           <div key={group.label ?? 'root'} className="rail-group">
             {group.label && <small>{group.label}</small>}
             {group.paths.map((path) => {
@@ -152,7 +197,7 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
                   title={mini ? title : undefined}
                   aria-label={mini ? title : undefined}
                   className="navlink nav-item"
-                  aria-current={pathname === path ? 'page' : undefined}
+                  aria-current={activePath === path ? 'page' : undefined}
                   onClick={close}
                 >
                   <Icon size={18} />
@@ -164,6 +209,18 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
         ))}
       </nav>
       <div className="side-foot">
+        {user.admin && (
+          <Link
+            to={admin ? '/' : adminHome(user)}
+            className="navlink nav-item"
+            title={mini ? switchLabel : undefined}
+            aria-label={mini ? switchLabel : undefined}
+            onClick={close}
+          >
+            {admin ? <ArrowLeft size={18} /> : <ShieldCheck size={18} />}
+            <span>{switchLabel}</span>
+          </Link>
+        )}
         <Link
           to="/settings"
           className="navlink nav-item"
@@ -184,7 +241,7 @@ function Sidebar({ close, mini = false }: { close?: () => void; mini?: boolean }
             {user.email[0]?.toUpperCase()}
           </span>
           <span className="profile-text">
-            <b>{user.admin ? '管理员' : '个人账户'}</b>
+            <b>{user.admin ? adminRoleLabels[user.role] : '个人账户'}</b>
             <small>{user.email}</small>
           </span>
         </Link>
@@ -220,10 +277,16 @@ function Drawer({ close }: { close: () => void }) {
 
 function PageSearch({ close }: { close: () => void }) {
   const navigate = useNavigate()
+  const {
+    workspace: { user },
+  } = useWorkspace()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const list = useRef<HTMLDivElement>(null)
-  const matches = destinations.filter(([path, name, , keywords]) =>
+  const pages = user.admin
+    ? [...destinations, ...adminDestinations.filter(([path]) => canOpenAdminPage(user, path))]
+    : destinations
+  const matches = pages.filter(([path, name, , keywords]) =>
     [name, keywords, path].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
   )
   useLayoutEffect(() => {
@@ -304,7 +367,14 @@ export function Shell() {
     routePending,
   } = useWorkspace()
   const themeLabel = dark ? '切换为亮色模式' : '切换为暗色模式'
-  const current = destinations.find(([path]) => path === pathname)?.[1] ?? '页面不存在'
+  const admin = user.admin && isAdminPath(pathname)
+  const pages = admin ? adminDestinations : destinations
+  const current =
+    isAdminPath(pathname) && !canOpenAdminPage(user, pathname)
+      ? '权限不足'
+      : admin && /^\/admin\/users\/[^/]+$/.test(pathname)
+        ? '用户详情'
+        : (pages.find(([path]) => path === pathname)?.[1] ?? '页面不存在')
 
   useEffect(() => {
     function openSearch(event: KeyboardEvent) {
@@ -387,7 +457,7 @@ export function Shell() {
             >
               <PanelLeft />
             </button>
-            <Link to="/">工作空间</Link>
+            <Link to={admin ? adminHome(user) : '/'}>{admin ? '管理后台' : '工作空间'}</Link>
             <ChevronRight size={14} />
             <b key={current}>{current}</b>
           </div>
@@ -435,7 +505,7 @@ export function Shell() {
               {userMenu && (
                 <div className="dropdown user-menu" role="menu" aria-label="用户菜单">
                   <div className="user-menu-head">
-                    <b>{user.admin ? '管理员' : '个人账户'}</b>
+                    <b>{user.admin ? adminRoleLabels[user.role] : '个人账户'}</b>
                     <small>{user.email}</small>
                   </div>
                   <Link role="menuitem" to="/settings" onClick={() => setUserMenu(false)}>

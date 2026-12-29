@@ -11,6 +11,7 @@ import {
 } from '../src/lib/workspace.ts'
 import { type Config, idField, modelField, Problem, requireThat } from './config.ts'
 import type { APIKey } from './repository.ts'
+import { requireResourceSlot } from './resource-quotas.ts'
 import { type Store, id } from './store.ts'
 import { upstreamUrl } from './upstreams.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
@@ -160,23 +161,21 @@ export function channelAction(
     requireThat((scope === 'chatgpt') === (protocol === 'chatgpt'), 400, '渠道类型与上游协议不一致')
     if (scope === 'api') upstreamUrl(config, upstreamId)
     else requireThat(upstreamId === 'chatgpt', 400, '套餐渠道仅支持官方端点')
-    requireThat(
-      listChannels(db, owner).length < 64,
-      409,
-      '每个工作空间最多可创建 64 个渠道（含默认渠道）',
-    )
-    const channelId = id()
-    db.run(
-      `INSERT INTO channels(owner,id,scope,upstreamId,protocol,name,priority,weight,maxConcurrency,models,accountOrder,errorPolicy,outletPolicy)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      owner,
-      channelId,
-      scope,
-      upstreamId,
-      protocol,
-      ...channelValues(scope, values),
-    )
-    return { id: channelId }
+    return db.atomic(() => {
+      requireResourceSlot(db, owner, 'channels')
+      const channelId = id()
+      db.run(
+        `INSERT INTO channels(owner,id,scope,upstreamId,protocol,name,priority,weight,maxConcurrency,models,accountOrder,errorPolicy,outletPolicy)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        owner,
+        channelId,
+        scope,
+        upstreamId,
+        protocol,
+        ...channelValues(scope, values),
+      )
+      return { id: channelId }
+    })
   }
   const { id: channelId } = z.object({ id: channelIdField }).parse(input)
   const channel = getChannel(db, owner, channelId)
