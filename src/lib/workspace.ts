@@ -1,6 +1,7 @@
 import * as z from 'zod/mini'
 import { proxyBackends, proxyProtocols } from './line.ts'
 import { adminAccessFields } from './admin-permissions.ts'
+import { upstreamProtocols } from './admin-catalog.ts'
 import { resourceLimitsSchema, resourceUsageSchema } from './resource-quotas.ts'
 
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
@@ -73,6 +74,7 @@ const account = z.object({
   plan: z.enum(plans),
   status: z.enum(['正常', '已暂停', '待处理', '掉授权']),
   models: z.array(str),
+  gatewayModels: z.optional(z.array(str)),
   probeModel: str,
   checkedAt: num,
   reason: str,
@@ -112,7 +114,13 @@ const channel = z.object({
 export type Channel = z.infer<typeof channel>
 export type ChannelOrder = Channel['order']
 export type ChannelPolicy = Channel['policy']
-const upstream = z.object({ id: str, name: str, host: str })
+const upstream = z.object({
+  id: str,
+  name: str,
+  host: str,
+  protocol: z.optional(z.enum(upstreamProtocols)),
+  enabled: z.optional(bool),
+})
 export type Upstream = z.infer<typeof upstream>
 const key = z.object({
   id: str,
@@ -230,6 +238,7 @@ export type Job = z.infer<typeof job>
 export * from './admin-users.ts'
 export * from './admin-analytics.ts'
 export * from './admin-permissions.ts'
+export * from './admin-catalog.ts'
 export * from './resource-quotas.ts'
 const adminMember = z.object({ id: str, email: str })
 const adminPageFields = { page: num, pageSize: num, total: num }
@@ -266,6 +275,13 @@ export const adminActions = [
   'quota',
   'update-quota',
   'reset-quota',
+  'upstreams',
+  'save-upstream',
+  'delete-upstream',
+  'check-upstream',
+  'models',
+  'save-model',
+  'delete-model',
 ] as const
 export type AdminAction = (typeof adminActions)[number]
 export const adminAuditSchema = z.object({

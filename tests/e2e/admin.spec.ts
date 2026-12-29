@@ -25,7 +25,13 @@ test('普通用户看不到后台入口和搜索结果，直接打开管理页�
   await page.getByRole('combobox', { name: '搜索页面' }).fill('用户管理')
   await expect(page.getByText('没有找到匹配的页面')).toBeVisible()
   await page.keyboard.press('Escape')
-  for (const path of ['/admin/administrators', '/admin/quotas', '/admin/users']) {
+  for (const path of [
+    '/admin/administrators',
+    '/admin/quotas',
+    '/admin/users',
+    '/admin/upstreams',
+    '/admin/models',
+  ]) {
     await page.goto(path)
     await expect(page.getByRole('heading', { name: '权限不足' })).toBeVisible()
   }

@@ -8,7 +8,6 @@ import { z } from 'zod'
 import { parsePortRanges, validAddress } from '../src/lib/line.ts'
 import { limits, modelField, Problem, requireThat, type Config } from './config.ts'
 import { readBytes } from './http.ts'
-import { upstreamUrl } from './upstreams.ts'
 import {
   isEgressLease,
   isManagedLease,
@@ -281,24 +280,29 @@ export async function checkExit(config: Config, line: ProxyTarget, signal?: Abor
   }
 }
 
+export function parseUpstreamModels(data: unknown) {
+  const parsed = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(data)
+  if (!parsed.success) return null
+  return [
+    ...new Set(parsed.data.data.map((m) => m.id).filter((m) => modelField.safeParse(m).success)),
+  ]
+}
+
 export async function queryModels(
   config: Config,
   line: ProxyTarget,
   token: string,
-  upstreamId: string,
+  base: string,
   signal?: AbortSignal,
 ) {
-  const res = await through(config, line, upstreamUrl(config, upstreamId) + '/models', {
+  const res = await through(config, line, base + '/models', {
     token,
     signal,
     timeout: 30000,
   })
   const { data } = await readUpstream(res)
-  const parsed = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(data)
-  requireThat(parsed.success, 502, '上游返回的模型目录格式错误')
-  const models = [
-    ...new Set(parsed.data.data.map((m) => m.id).filter((m) => modelField.safeParse(m).success)),
-  ]
+  const models = parseUpstreamModels(data)
+  requireThat(models, 502, '上游返回的模型目录格式错误')
   requireThat(models.length, 422, '此凭据没有可见的上游模型')
   return models
 }

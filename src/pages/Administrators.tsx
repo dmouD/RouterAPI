@@ -74,6 +74,8 @@ function PermissionChoices({
       <small aria-live="polite">
         {permissions.length ? '已选 ' + permissions.length + ' 项。' : '请至少选择一项权限。'}
         管理备注需要查看用户，签发 CDK 需要查看邀请记录。
+        {(permissions.includes('upstreams') || permissions.includes('models')) &&
+          '上游或模型配置影响全站，停用会中断相关调用。请只授予可信成员。'}
       </small>
     </div>
   )

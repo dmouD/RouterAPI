@@ -32,6 +32,7 @@ import {
   splitModels,
 } from '../lib/key-permissions'
 import {
+  canAdmin,
   channelOrders,
   channelOutletPolicies,
   channelPolicies,
@@ -120,7 +121,8 @@ function ChannelEditor({
   const plan = scope === 'chatgpt'
   const canUsePlan = channels.some((item) => item.scope === 'chatgpt')
   const upstreamId = plan ? 'chatgpt' : upstream
-  const protocol = plan ? 'chatgpt' : apiProtocol
+  const managed = upstreams.find((item) => item.id === upstream)
+  const protocol = plan ? 'chatgpt' : (managed?.protocol ?? apiProtocol)
   const missingUpstream = !plan && !upstreams.some((item) => item.id === upstream)
   const effectivePolicy = plan && policy === 'inherit' ? user.planPolicy : policy
   const orderOptions = channelOrders.filter((opt) => plan || apiOrders.includes(opt))
@@ -251,7 +253,7 @@ function ChannelEditor({
                 上游协议
                 <Select
                   label="上游协议"
-                  disabled={!!current || plan}
+                  disabled={!!current || plan || !!managed?.protocol}
                   value={protocol}
                   options={
                     plan
@@ -285,9 +287,11 @@ function ChannelEditor({
                           ...(missingUpstream
                             ? [{ value: upstreamId, label: '上游未配置', disabled: true }]
                             : []),
-                          ...upstreams.map(({ id }) => ({
+                          ...upstreams.map(({ id, enabled }) => ({
                             value: id,
-                            label: upstreamLabel(upstreams, id),
+                            label:
+                              upstreamLabel(upstreams, id) + (enabled === false ? ' · 已停用' : ''),
+                            disabled: enabled === false,
                           })),
                         ]
                   }
@@ -302,7 +306,11 @@ function ChannelEditor({
             </div>
             <small>
               创建后不能更改类型、协议和上游。
-              {plan ? '仅支持本人授权并入池的套餐账号。' : '上游由服务器配置，仅使用 HTTPS。'}
+              {plan
+                ? '仅支持本人授权并入池的套餐账号。'
+                : managed?.protocol
+                  ? '协议由上游配置指定。'
+                  : '上游由服务器配置，仅使用 HTTPS。'}
             </small>
             {protocol === 'chat_completions' && <div className="note">{protocolNotice}</div>}
             <div className="channel-limits">
@@ -557,6 +565,21 @@ export function Channels() {
           新建渠道
         </button>
       </PageTitle>
+      {(canAdmin(workspace.user, 'upstreams') || canAdmin(workspace.user, 'models')) && (
+        <div className="row wrap">
+          <small>全站配置</small>
+          {canAdmin(workspace.user, 'upstreams') && (
+            <Link className="text-link" to="/admin/upstreams">
+              上游管理
+            </Link>
+          )}
+          {canAdmin(workspace.user, 'models') && (
+            <Link className="text-link" to="/admin/models">
+              模型管理
+            </Link>
+          )}
+        </div>
+      )}
       {full && (
         <div className="warning" role="status">
           已达 {workspace.user.quotas.channels} 个渠道上限，含内置及停用渠道。仍可编辑已有渠道。
@@ -589,7 +612,9 @@ export function Channels() {
           const configured = plan || upstreams.some((item) => item.id === channel.upstreamId)
           const available = configured ? channel.availableModels : []
           const linked = keys.filter((key) => key.channelIds.includes(id))
-          const status = channelStatus(channel, configured)
+          const paused =
+            !plan && upstreams.find((item) => item.id === channel.upstreamId)?.enabled === false
+          const status = paused ? '上游已停用' : channelStatus(channel, configured)
           const keyUrl =
             '/keys?' + (plan ? 'scope=chatgpt&' : '') + 'channel=' + encodeURIComponent(id)
           return (
@@ -628,7 +653,7 @@ export function Channels() {
                   </button>
                   <button
                     className="btn small"
-                    disabled={busy}
+                    disabled={busy || paused}
                     onClick={() => confirmChange(channel)}
                   >
                     {enabled ? '停用' : '启用'}

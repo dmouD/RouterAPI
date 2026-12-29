@@ -506,7 +506,7 @@ it('旧数据库升级保留两类密钥、绑定和历史，重复重启不会�
       ALTER TABLE keys DROP COLUMN maxConcurrency;
       DROP TABLE channels;
       CREATE TABLE old_bindings(owner TEXT NOT NULL,response TEXT NOT NULL,accountId TEXT NOT NULL,time INTEGER NOT NULL,PRIMARY KEY(owner,response));
-      INSERT INTO old_bindings SELECT * FROM bindings;
+      INSERT INTO old_bindings SELECT owner,response,accountId,time FROM bindings;
       DROP TABLE bindings;
       ALTER TABLE old_bindings RENAME TO bindings;`)
   } finally {

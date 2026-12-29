@@ -13,7 +13,7 @@ import { type Config, idField, modelField, Problem, requireThat } from './config
 import type { APIKey } from './repository.ts'
 import { requireResourceSlot } from './resource-quotas.ts'
 import { type Store, id } from './store.ts'
-import { upstreamUrl } from './upstreams.ts'
+import { pausedUpstreams, upstreamUrl } from './upstreams.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
 
 export const channelIdField = z.union([
@@ -88,17 +88,23 @@ export function validateGrants(
   ids: string[],
   previous: string[] = [],
 ) {
+  const paused = pausedUpstreams(db)
   const choices = listChannels(db, owner, scope)
   for (const id of ids) {
     const channel = choices.find((item) => item.id === id)
     requireThat(channel, 400, '请选择当前工作空间中与密钥类型一致的渠道')
-    requireThat(channel.enabled || previous.includes(id), 409, '不能新增已停用的渠道授权')
+    requireThat(
+      (channel.enabled && !paused.has(channel.upstreamId)) || previous.includes(id),
+      409,
+      '不能新增已停用的渠道授权',
+    )
   }
 }
 
 export function permittedChannels(db: Store, key: APIKey, model?: string) {
+  const paused = key.scope === 'api' ? pausedUpstreams(db) : undefined
   const allowed = listChannels(db, key.owner, key.scope).filter(
-    (c) => c.enabled && key.channelIds.includes(c.id),
+    (c) => c.enabled && !paused?.has(c.upstreamId) && key.channelIds.includes(c.id),
   )
   if (model === undefined) return allowed
   requireThat(allowsModel(key.models, model), 403, '此密钥不允许使用该模型')
@@ -157,10 +163,20 @@ export function channelAction(
     const { scope } = values
     checkScope(scope, local)
     const upstreamId = values.upstreamId ?? (scope === 'api' ? 'default' : 'chatgpt')
-    const protocol = values.protocol ?? (scope === 'api' ? 'responses' : 'chatgpt')
+    const fixed =
+      scope === 'api'
+        ? db.one<{ protocol: 'responses' | 'chat_completions' }>(
+            'SELECT protocol FROM managed_upstreams WHERE id=?',
+            upstreamId,
+          )
+        : undefined
+    const protocol =
+      values.protocol ?? fixed?.protocol ?? (scope === 'api' ? 'responses' : 'chatgpt')
     requireThat((scope === 'chatgpt') === (protocol === 'chatgpt'), 400, '渠道类型与上游协议不一致')
-    if (scope === 'api') upstreamUrl(config, upstreamId)
-    else requireThat(upstreamId === 'chatgpt', 400, '套餐渠道仅支持官方端点')
+    if (scope === 'api') {
+      upstreamUrl(config, upstreamId, db)
+      requireThat(!fixed || fixed.protocol === protocol, 400, '渠道协议与上游配置不一致')
+    } else requireThat(upstreamId === 'chatgpt', 400, '套餐渠道仅支持官方端点')
     return db.atomic(() => {
       requireResourceSlot(db, owner, 'channels')
       const channelId = id()
@@ -204,6 +220,7 @@ export function channelAction(
     traffic.restrict(owner, channelId, values.models)
   } else if (path === '/api/channels/toggle') {
     const { enabled } = confirm.extend({ enabled: z.boolean() }).parse(input)
+    if (enabled && channel.scope === 'api') upstreamUrl(config, channel.upstreamId, db)
     db.run('UPDATE channels SET enabled=? WHERE owner=? AND id=?', +enabled, owner, channelId)
     if (!enabled) traffic.stopChannel(owner, channelId)
   } else if (path === '/api/channels/delete') {
@@ -234,6 +251,7 @@ export function channelAction(
   } else if (path === '/api/channels/move') {
     const { accountId } = confirm.extend({ accountId: idField }).parse(input)
     requireThat(channel.enabled, 409, '请先启用目标渠道')
+    if (channel.scope === 'api') upstreamUrl(config, channel.upstreamId, db)
     const current = db.one<{ channelId: string }>(
       channel.scope === 'api'
         ? 'SELECT channelId FROM accounts WHERE owner=? AND id=?'

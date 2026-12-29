@@ -10,6 +10,7 @@ type Active = {
   scope: KeyScope
   keyId: string
   channelId: string
+  upstreamId: string
   model: string
   accountId?: string
   controller: AbortController
@@ -85,6 +86,7 @@ export class ChannelTraffic {
       scope: key.scope,
       keyId: key.id,
       channelId: channel.id,
+      upstreamId: channel.upstreamId,
       model,
       controller: new AbortController(),
     }
@@ -96,6 +98,16 @@ export class ChannelTraffic {
     }
   }
 
+  stopUpstream(upstreamId: string, names?: ReadonlySet<string>) {
+    for (const slot of this.active) {
+      if (
+        slot.scope === 'api' &&
+        slot.upstreamId === upstreamId &&
+        (!names || names.has(slot.model))
+      )
+        slot.controller.abort('upstream')
+    }
+  }
   stopKey(keyId: string) {
     for (const slot of this.active) if (slot.keyId === keyId) slot.controller.abort()
   }

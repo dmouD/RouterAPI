@@ -25,6 +25,7 @@ import { permittedChannels } from './channels.ts'
 import { apiGroups } from './channel-catalog.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
 import { upstreamUrl } from './upstreams.ts'
+import { directories } from './model-directory.ts'
 import { PlanSessions } from './chatgpt/plan-sessions.ts'
 import { safeSessionId } from './chatgpt/inference.ts'
 import { chatRequest, chatResult } from './chat-completions.ts'
@@ -45,7 +46,21 @@ const resultStatus = z.object({
 })
 const eventSchema = z.object({ type: z.string(), response: z.unknown().optional() })
 
-async function stream(res: ServerResponse, up: IncomingMessage, signal: AbortSignal) {
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+// 只改协议中的模型字段，保留增量正文、工具参数和事件编号。
+function clientModel(value: unknown, model: string) {
+  return record(value) ? { ...value, model } : value
+}
+
+async function stream(
+  res: ServerResponse,
+  up: IncomingMessage,
+  signal: AbortSignal,
+  alias?: string,
+) {
   const isSSE = up.headers['content-type']?.toLowerCase().startsWith('text/event-stream')
   if (!isSSE || (up.headers['content-encoding'] && up.headers['content-encoding'] !== 'identity')) {
     up.destroy()
@@ -55,16 +70,42 @@ async function stream(res: ServerResponse, up: IncomingMessage, signal: AbortSig
   let terminal = false
   let status = 502
   const decoder = new TextDecoder()
+  const frames: string[] = []
   const parser = createParser({
     maxBufferSize: 32 * 1024 * 1024,
+    onComment(comment) {
+      if (alias && !terminal) frames.push(': ' + comment + '\n\n')
+    },
+    onRetry(ms) {
+      if (alias && !terminal) frames.push('retry: ' + ms + '\n\n')
+    },
     onEvent(event) {
-      if (terminal || event.data === '[DONE]') return
+      if (terminal) {
+        if (alias && event.data === '[DONE]') frames.push('data: [DONE]\n\n')
+        return
+      }
       let data: unknown
       try {
         data = JSON.parse(event.data)
       } catch {
-        return
+        // 忽略非 JSON 数据的计量，透传原事件。
       }
+      if (alias) {
+        let content = event.data
+        if (record(data)) {
+          if ('model' in data) data.model = alias
+          if (record(data.response)) data.response = clientModel(data.response, alias)
+          content = JSON.stringify(data)
+        }
+        frames.push(
+          (event.id !== undefined ? 'id: ' + event.id + '\n' : '') +
+            (event.event ? 'event: ' + event.event + '\n' : '') +
+            'data: ' +
+            content.replaceAll('\n', '\ndata: ') +
+            '\n\n',
+        )
+      }
+      if (!data) return
       const parsed = eventSchema.safeParse(data)
       if (!parsed.success) return
       const { type, response } = parsed.data
@@ -96,10 +137,12 @@ async function stream(res: ServerResponse, up: IncomingMessage, signal: AbortSig
   try {
     for await (const chunk of up) {
       parser.feed(decoder.decode(chunk, { stream: true }))
-      if (!res.write(chunk)) await once(res, 'drain', { signal })
+      const part = alias ? frames.splice(0).join('') : chunk
+      if (part.length && !res.write(part)) await once(res, 'drain', { signal })
       if (terminal) break
     }
     parser.feed(decoder.decode() + '\n\n')
+    if (frames.length && !res.write(frames.join(''))) await once(res, 'drain', { signal })
   } catch {
     if (signal.aborted) throw new Problem(499, '客户端已断开')
   } finally {
@@ -198,7 +241,8 @@ export class Gateway {
   ) {
     const { owner } = key
     let channels = permittedChannels(this.db, key, model)
-    const pool = apiGroups(this.db, owner, channels).flatMap((g) => g.accounts)
+    const directory = directories(this.db)
+    const pool = apiGroups(this.db, owner, channels, directory).flatMap((g) => g.accounts)
     let eligible = pool.filter((a) => a.models.includes(model))
     let converted: ReturnType<typeof chatRequest> | undefined
     // 在选择渠道之前校验能力。不能把附件等无法转换的输入简化后发送，或发出请求后才跨协议重试。
@@ -221,8 +265,13 @@ export class Gateway {
     }
     if (previous) {
       const pinned = this.db
-        .all<{ accountId: string; channelId: string }>(
-          `SELECT b.accountId,a.channelId FROM bindings b JOIN accounts a ON a.id=b.accountId AND a.owner=b.owner
+        .all<{
+          accountId: string
+          channelId: string
+          publicModel: string | null
+          targetModel: string | null
+        }>(
+          `SELECT b.accountId,a.channelId,b.publicModel,b.targetModel FROM bindings b JOIN accounts a ON a.id=b.accountId AND a.owner=b.owner
           WHERE b.owner=? AND b.response=?`,
           owner,
           previous,
@@ -231,13 +280,22 @@ export class Gateway {
       requireThat(pinned.length <= 1, 409, '前序响应对应多个账号，请限定密钥的渠道或开启新对话')
       const match = eligible.find((a) => a.id === pinned[0]?.accountId)
       requireThat(match, 409, '前序响应不存在或其绑定账号不可用，请开启新对话')
+      const upstream = channels.find((c) => c.id === match.channelId)!
+      requireThat(
+        pinned[0]?.publicModel !== model ||
+          pinned[0]?.targetModel === directory(upstream.upstreamId).target(model),
+        409,
+        '前序响应的模型映射已变更，请开启新对话',
+      )
       eligible = [match]
     }
     if (
       !eligible.length &&
       pool.length &&
-      !accounts(this.db, owner).some(
-        (a) => channels.some((c) => c.id === a.channelId) && a.models.includes(model),
+      !accounts(this.db, owner).some((a) =>
+        channels.some(
+          (c) => c.id === a.channelId && directory(c.upstreamId).visible(a.models).includes(model),
+        ),
       )
     )
       throw new Problem(400, '请求的模型不在当前工作空间的模型目录中')
@@ -245,6 +303,7 @@ export class Gateway {
     return {
       eligible,
       converted,
+      directory,
       channels: channels.filter((c) => eligible.some((a) => a.channelId === c.id)),
     }
   }
@@ -291,7 +350,13 @@ export class Gateway {
     const { endpoint, ip, res, job } = options
     const streaming = !!payload.stream
     requireThat(!streaming || (res && endpoint === '/v1/responses'), 400, '此请求不支持流式输出')
-    const { channels, eligible, converted } = this.candidates(key, model, raw, endpoint, previous)
+    const { channels, eligible, converted, directory } = this.candidates(
+      key,
+      model,
+      raw,
+      endpoint,
+      previous,
+    )
     const session = job
       ? undefined
       : this.sessions.get(key.owner, model, options.sessionId ?? payload.prompt_cache_key)
@@ -304,8 +369,12 @@ export class Gateway {
         : slot.controller.signal
       const chat = channel.protocol === 'chat_completions'
       const upstreamPath = chat ? '/chat/completions' : endpoint.slice(3)
-      const body = Buffer.from(JSON.stringify(chat ? converted : raw))
-      const base = upstreamUrl(this.config, channel.upstreamId)
+      const target = directory(channel.upstreamId).target(model)
+      requireThat(target, 409, '该模型当前不可用')
+      const alias = target !== model ? model : undefined
+      const original = chat ? converted : raw
+      const body = Buffer.from(JSON.stringify(alias ? clientModel(original, target) : original))
+      const base = upstreamUrl(this.config, channel.upstreamId, this.db)
       res?.setHeader('x-routerapi-channel', channel.id)
       let list = eligible.filter((a) => a.channelId === channel.id)
       const pinned = sticky && channel.order !== 'inherit' ? sticky : undefined
@@ -335,7 +404,7 @@ export class Gateway {
         const account =
           i === 0
             ? candidate
-            : apiGroups(this.db, key.owner, [channel])[0].accounts.find(
+            : apiGroups(this.db, key.owner, [channel])[0]?.accounts.find(
                 (a) =>
                   a.id === candidate.id &&
                   a.sealed === candidate.sealed &&
@@ -351,6 +420,7 @@ export class Gateway {
           channelId: channel.id,
           channelName: channel.name,
           upstreamId: channel.upstreamId,
+          targetModel: target,
           accountName: account.name,
           model,
           endpoint: '/v1' + upstreamPath,
@@ -387,7 +457,7 @@ export class Gateway {
             body,
             signal,
           })
-          saveLimits(this.db, account, limitsFrom(up.headers, model))
+          saveLimits(this.db, account, limitsFrom(up.headers, target))
           // 只在上游明确拒绝请求、尚未返回任何内容时尝试下一账号。网络超时与中断不重放。
           if ([401, 429, 503].includes(up.statusCode ?? 0)) {
             status = up.statusCode!
@@ -405,7 +475,7 @@ export class Gateway {
           if (streaming && up.statusCode === 200 && res) {
             const handled = chat
               ? await streamChat(res, up, signal, model)
-              : await stream(res, up, signal)
+              : await stream(res, up, signal, alias)
             result = handled.result
             status = handled.status
             signal.throwIfAborted()
@@ -413,20 +483,27 @@ export class Gateway {
           } else {
             const reply = await readUpstream(up)
             requireThat(!signal.aborted, 409, '调用已中断')
-            result = chat ? chatResult(reply.data, model) : reply.data
+            result = chat
+              ? chatResult(reply.data, model)
+              : alias
+                ? clientModel(reply.data, alias)
+                : reply.data
             const parsed = resultStatus.safeParse(result).data
             requireThat(parsed && (parsed.id || parsed.output), 502, '上游未返回 Responses 数据')
             status = parsed.status === 'failed' || parsed.status === 'incomplete' ? 502 : 200
             if (res) {
               res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-              res.end(chat ? JSON.stringify(result) : reply.bytes)
+              res.end(chat || alias ? JSON.stringify(result) : reply.bytes)
             } else requireThat(status === 200, 502, '上游未完成生成')
           }
           return result
         } catch (e) {
           status = signal.aborted ? 499 : e instanceof Problem ? e.status : 502
           if (slot.controller.signal.aborted) {
-            const message = '账号、密钥或渠道已变更，调用已中断'
+            const message =
+              slot.controller.signal.reason === 'upstream'
+                ? '上游或模型配置已变更，调用已中断'
+                : '账号、密钥或渠道已变更，调用已中断'
             if (streaming && res?.headersSent && !res.destroyed && !res.writableEnded) {
               const event = { type: 'error', code: 'cancelled', message, status }
               res.end('\n\nevent: error\ndata: ' + JSON.stringify(event) + '\n\n')

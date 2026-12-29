@@ -19,6 +19,8 @@ type Query =
   | 'administrator'
   | 'quotas'
   | 'quota'
+  | 'upstreams'
+  | 'models'
 
 export function AdminTraffic({ initial }: { initial: number }) {
   const { refresh } = useWorkspace()
