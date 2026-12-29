@@ -152,6 +152,29 @@ it('标准 Responses SDK 可直接读取适配后的文本、增量和最终用�
   expect(result.usage?.input_tokens_details.cached_tokens).toBe(5)
 })
 
+it('兼容上游在工具调用的后续片段返回 null 时，SDK 仍只收到一次完整调用', async () => {
+  const { key } = await setup()
+  const sdk = new OpenAI({ baseURL: app.base + '/v1', apiKey: key.value })
+  const before = app.secondaryCalls.length
+  const stream = sdk.responses.stream({
+    model: account.model,
+    input: 'tool-null-delta',
+    tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object' }, strict: false }],
+  })
+  const calls = []
+  for await (const event of stream)
+    if (event.type === 'response.output_item.done') calls.push(event.item)
+  const result = await stream.finalResponse()
+  expect(result.status).toBe('completed')
+  expect(calls).toMatchObject([
+    { type: 'function_call', call_id: 'demo', name: 'lookup', arguments: '{"n":1}' },
+  ])
+  // SDK 会在最终响应上追加 parsed_arguments，核对原始事件的全部字段及数量。
+  expect(result.output).toMatchObject(calls)
+  expect(app.secondaryCalls).toHaveLength(before + 1)
+  expect((await member.state()).history[0]).toMatchObject({ ...usage, channelId, status: 200 })
+})
+
 it('Chat Completions 在发出请求前拒绝 Compact、前序响应与多模态，流中断不重放', async () => {
   const { key } = await setup()
   const count = app.targets.length
@@ -183,6 +206,20 @@ it('流式上游已返回用量但缺少 DONE，保留实际消耗与失败状�
   expect(events).not.toContain('response.completed')
   expect((await member.state()).history[0]).toMatchObject({ ...usage, channelId, status: 502 })
   expect(app.targets.slice(start)).toEqual(['new-api.test'])
+})
+
+it('已收到用量但仍在等待 DONE 时删除普通账号，取消事件不丢失已报告的消耗', async () => {
+  const { id, key } = await setup()
+  const before = app.secondaryCalls.length
+  const response = await invoke(key.value, { stream: true, input: 'stall-after-usage' })
+  expect(response.status).toBe(200)
+  await member.call('/api/accounts/delete', { id })
+  const events = await response.text()
+  expect(events).toContain('response.output_text.delta')
+  expect(events).toContain('"code":"cancelled"')
+  expect(events).not.toContain('response.completed')
+  expect((await member.state()).history[0]).toMatchObject({ ...usage, channelId, status: 499 })
+  expect(app.secondaryCalls).toHaveLength(before + 1)
 })
 
 it('渠道协议在授权票据中固定，禁止跨协议移动，质检失败不保存账号', async () => {

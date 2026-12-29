@@ -158,6 +158,8 @@ npm run chatgpt
 6. 进入「接入指南」，选择模型、终端和客户端。Codex CLI 配置按页面指引合并到现有 `config.toml`。复制示例时使用占位密钥。导入 [CC Switch](https://github.com/farion1231/cc-switch/blob/main/docs/guides/deeplink-site-integration-guide-en.md) 或 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/blob/main/src-tauri/src/modules/external_import.rs) 需要本机安装并注册相应协议，确认后会将工作空间密钥交给对应客户端。外部链接可能被系统记录，请只在可信设备操作。浏览器拦截时可手动导入。
 7. 「使用记录」可按时间、密钥、模型、状态等筛选，调整显示列并导出 CSV。仪表盘采用服务端本地时间统计当天数据。使用记录中的时间以浏览器时区展示。
 
+在「我的号池」暂停普通 API Key 账号后，网关停止向它分配新请求，已发出的请求可以正常结束。移除账号会立即中断它的网关请求、智商测试、质检、目录读取和重新授权，清除前序响应绑定，保留 ISP 线路和历史用量。其他账号的请求不受影响。中断不会触发自动重放，上游仍可能对已处理的部分计费。
+
 在「使用记录」查看缓存命中率。顶部汇总按所选时间范围计算，筛选后的比例另列在请求明细上方。各时段的趋势提示、单次请求与 CSV 也提供命中率。统计时将上游明确返回的 `usage.input_tokens_details.cached_tokens` 合计除以对应请求的 `usage.input_tokens` 合计，输入已包含缓存。明确返回零命中时显示 `0%`，没有有效输入或缺失缓存明细时显示 `—`。升级前记录为零的缓存数无法区分未上报和零命中，会从比例中排除。核对新策略的效果时，建议只选升级后有完整明细的时段，并在「请求类别」筛选「ChatGPT API」。
 
 **费用边界**　上游为 OpenAI 时，需要 [OpenAI Platform API Key](https://developers.openai.com/api/docs/quickstart)，API 使用独立计费，详见 [Codex 的 API Key 计费说明](https://developers.openai.com/codex/auth/)。此处的 API Key 调度与上面的个人套餐对话各自计量。发起质检、立即测试、定时测试与正常调用都可能产生真实费用。
@@ -165,6 +167,8 @@ npm run chatgpt
 ### 使用 Chat Completions 上游
 
 客户端仍使用 `/v1/responses`。选定 Chat Completions 渠道后，RouterAPI 将指令、文本消息、普通函数工具及其结果转换成上游的 `/chat/completions` 请求。支持普通 JSON 和 SSE。生成上限用 `max_tokens` 发送，推理强度用 `reasoning_effort` 发送，流式请求要求上游支持 `stream_options.include_usage`。供应商支持哪些参数取决于具体模型。上游没有报告用量时，不推算缓存数或费用。
+
+流式片段中的 `delta.role` 和工具调用的 `id`、`type`、`function`、函数名或参数可用 `null` 表示本次没有更新。工具调用仍需提供有效的 `index`，拼接完成后须有合法的调用编号和函数名。缺失结束原因或 `[DONE]` 时不会报告成功。
 
 该适配只处理明确支持的参数。图片、文件、托管工具、`store: true`、`previous_response_id` 和 Compact 需要原生 Responses 渠道。如果同一密钥同时授权了两种协议，网关先排除不能处理当前输入的渠道。没有授权的兼容渠道时，请求会在本机被拒绝，不会丢弃不支持的内容重试。需要完整 Codex 工具链时，建议单独签发只使用原生 Responses 的密钥。新增账号时，先核对协议再确认质检。
 

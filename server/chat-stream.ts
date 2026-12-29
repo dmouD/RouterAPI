@@ -6,14 +6,13 @@ import { chatResult, chatUsage, finishReason, responseStart } from './chat-compl
 import { limits, Problem, requireThat } from './config.ts'
 import { id } from './store.ts'
 
+// 兼容上游会用 null 表示本次增量未提供该字段。序号仍必填，拼接后的完整调用由 chatResult 校验。
 const calls = z.array(
   z.object({
     index: z.number().int().nonnegative(),
-    id: z.string().optional(),
-    type: z.literal('function').optional(),
-    function: z
-      .object({ name: z.string().optional(), arguments: z.string().optional() })
-      .optional(),
+    id: z.string().nullish(),
+    type: z.literal('function').nullish(),
+    function: z.object({ name: z.string().nullish(), arguments: z.string().nullish() }).nullish(),
   }),
 )
 const chunk = z.object({
@@ -23,7 +22,7 @@ const chunk = z.object({
         index: z.literal(0).optional(),
         finish_reason: finishReason.nullish(),
         delta: z.object({
-          role: z.literal('assistant').optional(),
+          role: z.literal('assistant').nullish(),
           content: z.string().nullish(),
           refusal: z.string().nullish(),
           tool_calls: calls.nullish(),
@@ -233,7 +232,9 @@ export async function streamChat(
     )
     return { status: result.status === 'completed' ? 200 : 502, result }
   } catch (error) {
-    if (signal.aborted) throw new Problem(499, '调用已中断')
+    // 上游可能在 [DONE] 前报告了用量。取消或断流都需将已核验的消耗交给网关计量。
+    const result = reported ? { usage: reported } : undefined
+    if (signal.aborted) return { status: 499, result }
     if (!res.headersSent)
       throw error instanceof Problem ? error : new Problem(502, '上游事件流异常')
     if (!res.destroyed)
@@ -246,8 +247,7 @@ export async function streamChat(
           }) +
           '\n\n',
       )
-    // 已收到用量但缺少结束事件时，保留实际消耗，绝不补发成功事件。
-    return { status: 502, result: reported ? { usage: reported } : undefined }
+    return { status: 502, result }
   } finally {
     up.destroy()
   }

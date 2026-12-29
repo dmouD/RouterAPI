@@ -303,6 +303,122 @@ it('并发限制覆盖整个流，粘性会话超限不换路，新会话可选�
   expect(app.calls.at(-1)?.identity).toBe('fixture-main')
 })
 
+it('暂停普通账号只停止新调度，已经开始的流仍能正常完成并计量', async () => {
+  const { key, accountId, call, state } = member
+  const held = app.hold('/v1/responses')
+  const stream = await invoke(key.value, 'paused', { stream: true })
+  try {
+    expect(held.waiting.size).toBe(1)
+    await call('/api/accounts/pause', { id: accountId })
+    expect(await models(key.value)).toEqual([])
+    expect((await invoke(key.value, 'paused')).status).toBe(503)
+    expect((await record(defaultApi))?.inFlight).toBe(1)
+  } finally {
+    held.release()
+  }
+  expect(await stream.text()).toContain('response.completed')
+  expect((await state()).history[0]).toMatchObject({ status: 200, input: 12, output: 5 })
+  expect((await record(defaultApi))?.inFlight).toBe(0)
+})
+
+it('删除普通账号立即断开它的全部流，释放并发且不会重放或中断同渠道的其他账号', async () => {
+  const { call, accountId, state } = member
+  await add('another', defaultApi)
+  const key = await keyFor([defaultApi], { maxConcurrency: 3 })
+  const held = app.hold('/v1/responses')
+  const before = app.calls.length
+  const first = await invoke(key.value, 'removed', { stream: true })
+  const second = await invoke(key.value, 'removed', { stream: true })
+  const other = await invoke(key.value, 'kept', { stream: true })
+  try {
+    expect(held.waiting.size).toBe(3)
+    expect((await invoke(key.value, 'full')).status).toBe(429)
+    await call('/api/accounts/delete', { id: accountId })
+    await vi.waitFor(async () => {
+      expect(held.waiting.size).toBe(1)
+      expect((await record(defaultApi))?.inFlight).toBe(1)
+    })
+    expect(app.calls).toHaveLength(before + 3)
+    expect(
+      (await state()).history.filter((h) => h.status === 499).map((h) => h.accountName),
+    ).toEqual(['main', 'main'])
+  } finally {
+    held.release()
+  }
+  for (const stream of [first, second]) {
+    const events = await stream.text()
+    expect(events).toContain('"code":"cancelled"')
+    expect(events).not.toContain('response.completed')
+  }
+  expect(await other.text()).toContain('response.completed')
+  expect((await invoke(key.value, 'removed')).status).toBe(200)
+  expect(app.calls.at(-1)?.identity).toBe('fixture-another')
+})
+
+it('删除普通账号取消尚未输出的网关、智商测试和质检，不会自动重试或保存测试结果', async () => {
+  const { call, key, accountId, state } = member
+  const held = app.hold('/v1/responses')
+  const before = app.calls.length
+  const pending = Promise.allSettled([
+    invoke(key.value, 'before-output').then((res) => ({
+      status: res.status,
+      retry: res.headers.get('x-should-retry'),
+    })),
+    call('/api/tests/run', benchmark(key.id), 409),
+    call('/api/accounts/check', { id: accountId, confirm: true }, 409),
+  ])
+  try {
+    await vi.waitFor(() => expect(held.waiting.size).toBe(3))
+    await call('/api/accounts/delete', { id: accountId })
+    await vi.waitFor(() => expect(held.waiting.size).toBe(0))
+  } finally {
+    held.release()
+  }
+  const [response, test, check] = await pending
+  expect(response).toMatchObject({ status: 'fulfilled', value: { status: 409, retry: 'false' } })
+  expect(test.status).toBe('fulfilled')
+  expect(check.status).toBe('fulfilled')
+  const snapshot = await state()
+  expect(snapshot.results).toHaveLength(0)
+  expect(snapshot.history.filter((h) => h.status === 499)).toHaveLength(3)
+  expect(app.calls.slice(before).filter((c) => c.url === '/v1/responses')).toHaveLength(3)
+})
+
+it('删除普通账号取消目录刷新和重新授权的请求，先前签发的重授权票据不能恢复账号', async () => {
+  const { call, accountId, lineId, state } = member
+  const discover = { lineId, token: 'fixture-renew', replace: accountId }
+  const { ticket } = await call('/api/accounts/discover', discover)
+  const known = await call('/api/accounts/discover', { lineId, token: 'fixture-main' })
+  const held = app.hold('/v1/models')
+  const pending = Promise.allSettled([
+    call('/api/accounts/catalog', {}),
+    call('/api/accounts/discover', discover, 409),
+  ])
+  try {
+    await vi.waitFor(() => expect(held.waiting.size).toBe(2))
+    await call('/api/accounts/delete', { id: accountId })
+    await vi.waitFor(() => expect(held.waiting.size).toBe(0))
+  } finally {
+    held.release()
+  }
+  const [catalog, renew] = await pending
+  expect(catalog).toMatchObject({ status: 'fulfilled', value: { failed: 1 } })
+  expect(renew.status).toBe('fulfilled')
+  const start = app.calls.length
+  await call(
+    '/api/accounts/create',
+    { ticket, name: 'renew', model, replace: accountId, confirm: true },
+    409,
+  )
+  await call(
+    '/api/accounts/create',
+    { ticket: known.ticket, name: 'old', model, confirm: true },
+    409,
+  )
+  expect(app.calls).toHaveLength(start)
+  expect((await state()).accounts).toHaveLength(0)
+})
+
 it('最少并发优先安排空闲账号，旧会话不迁移，密钥缩权立刻取消原调用', async () => {
   const id = await channel('并发', { order: 'least_concurrent' })
   await add('busy', id)

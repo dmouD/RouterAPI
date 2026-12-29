@@ -408,6 +408,7 @@ export class Gateway {
               : await stream(res, up, signal)
             result = handled.result
             status = handled.status
+            signal.throwIfAborted()
             res.end()
           } else {
             const reply = await readUpstream(up)
@@ -424,8 +425,17 @@ export class Gateway {
           return result
         } catch (e) {
           status = signal.aborted ? 499 : e instanceof Problem ? e.status : 502
-          if (slot.controller.signal.aborted)
-            throw new Problem(409, '账号、密钥或渠道已变更，调用已中断')
+          if (slot.controller.signal.aborted) {
+            const message = '账号、密钥或渠道已变更，调用已中断'
+            if (streaming && res?.headersSent && !res.destroyed && !res.writableEnded) {
+              const event = { type: 'error', code: 'cancelled', message, status }
+              res.end('\n\nevent: error\ndata: ' + JSON.stringify(event) + '\n\n')
+              return
+            }
+            // 上游可能已开始处理，阻止支持此响应头的 SDK 收到 409 后自动重发。
+            if (res && !res.headersSent) res.setHeader('x-should-retry', 'false')
+            throw new Problem(409, message)
+          }
           throw e
         } finally {
           attempt?.finish(status === 200)

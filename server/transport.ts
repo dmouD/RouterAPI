@@ -286,9 +286,11 @@ export async function queryModels(
   line: ProxyTarget,
   token: string,
   upstreamId: string,
+  signal?: AbortSignal,
 ) {
   const res = await through(config, line, upstreamUrl(config, upstreamId) + '/models', {
     token,
+    signal,
     timeout: 30000,
   })
   const { data } = await readUpstream(res)

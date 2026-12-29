@@ -23,6 +23,7 @@ import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { Limiter } from './http.ts'
 import { LineHealth } from './health.ts'
 import { apiChannel, channelIdField, keyPermissions, validateGrants } from './channels.ts'
+import type { ChannelTraffic } from './channel-routing.ts'
 import { upstreamUrl } from './upstreams.ts'
 import { chatRequest, chatResult } from './chat-completions.ts'
 
@@ -51,6 +52,7 @@ type AccountTarget = {
 }
 type AccountProbe = {
   owner: string
+  signal?: AbortSignal
   route: LineRow
   token: string
   model: string
@@ -66,6 +68,7 @@ type Temporary = { owner: string; expires: number } & (
       lineId: string
       token: string
       target: AccountTarget
+      accountId?: string
       replace?: Pick<SavedAccount, 'id' | 'sealed'>
     }
 )
@@ -76,12 +79,18 @@ export class Resources {
   egress: EgressRuntime
   tickets = new Map<string, Temporary>()
   limiter = new Limiter()
-  onKeyRevoked?: (keyId: string) => void
+  private readonly traffic: ChannelTraffic
+  private readonly inspections = new Set<{
+    owner: string
+    accountId: string
+    controller: AbortController
+  }>()
   readonly health: LineHealth
-  constructor(db: Store, config: Config, egress: EgressRuntime) {
+  constructor(db: Store, config: Config, egress: EgressRuntime, traffic: ChannelTraffic) {
     this.db = db
     this.config = config
     this.egress = egress
+    this.traffic = traffic
     this.health = new LineHealth(db, config, egress)
   }
   clean() {
@@ -228,7 +237,38 @@ export class Resources {
     }
   }
 
-  private async probe({ owner, route, token, model, name, target, validate }: AccountProbe) {
+  // 目录、质检和重新授权不占用网关并发名额，但删除账号时也要取消它们。
+  private async inspect<T>(
+    owner: string,
+    accountId: string | undefined,
+    run: (signal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (!accountId) return run()
+    const controller = new AbortController()
+    const entry = { owner, accountId, controller }
+    this.inspections.add(entry)
+    try {
+      const result = await run(controller.signal)
+      controller.signal.throwIfAborted()
+      return result
+    } catch (error) {
+      if (controller.signal.aborted) throw new Problem(409, '账号已移除，操作已中断')
+      throw error
+    } finally {
+      this.inspections.delete(entry)
+    }
+  }
+
+  private async probe({
+    owner,
+    signal,
+    route,
+    token,
+    model,
+    name,
+    target,
+    validate,
+  }: AccountProbe) {
     const chat = target.protocol === 'chat_completions'
     const path = chat ? '/chat/completions' : '/responses'
     const trace: Trace = {
@@ -259,13 +299,14 @@ export class Resources {
     let status = 502
     let lease
     try {
-      lease = await this.egress.acquire(storedLine(this.db, route))
+      lease = await this.egress.acquire(storedLine(this.db, route), { signal })
       validate()
       trace.line = { id: route.id }
       trace.start = Date.now()
       const up = await through(this.config, lease, target.url + path, {
         token,
         body,
+        signal,
       })
       const reply = await readUpstream(up)
       data = chat ? chatResult(reply.data, model) : reply.data
@@ -278,7 +319,7 @@ export class Resources {
       status = 200
       return limitsFrom(up.headers, model)
     } catch (e) {
-      if (e instanceof Problem) status = e.status
+      status = signal?.aborted ? 499 : e instanceof Problem ? e.status : 502
       throw e
     } finally {
       lease?.release()
@@ -286,7 +327,7 @@ export class Resources {
     }
   }
 
-  private async refresh(account: SavedAccount, check = false) {
+  private async refresh(account: SavedAccount, check: boolean, signal?: AbortSignal) {
     const { owner, id: accountId } = account
     const target = this.accountTarget(owner, account.channelId)
     const validate = () => {
@@ -300,10 +341,10 @@ export class Resources {
     let traceStart = false
     let lease
     try {
-      lease = await this.egress.acquire(storedLine(this.db, route))
+      lease = await this.egress.acquire(storedLine(this.db, route), { signal })
       validate()
       traceStart = true
-      const models = await queryModels(this.config, lease, token, target.upstreamId)
+      const models = await queryModels(this.config, lease, token, target.upstreamId, signal)
       lease.release()
       lease = undefined
       const current = validate()
@@ -315,6 +356,7 @@ export class Resources {
         )
         const sample = await this.probe({
           owner,
+          signal,
           route: routedLine(this.db, owner, current),
           token,
           model: account.probeModel,
@@ -339,6 +381,7 @@ export class Resources {
       )
       return { models }
     } catch (e) {
+      if (signal?.aborted) throw e
       const failure = e instanceof Problem ? e : new Problem(502, '上游连接失败')
       if (failure.status === 409) throw failure
       // 仅在真正连向上游后返回的 401/403 才标记为掉授权；代理策略 403/503 不误判。
@@ -417,15 +460,18 @@ export class Resources {
     }
     const target = validate()
     this.tickets.delete(input.ticket)
-    const sample = await this.probe({
-      owner,
-      route: line,
-      token,
-      model: input.model,
-      name: input.name,
-      target,
-      validate,
-    })
+    const sample = await this.inspect(owner, replace?.id, (signal) =>
+      this.probe({
+        owner,
+        signal,
+        route: line,
+        token,
+        model: input.model,
+        name: input.name,
+        target,
+        validate,
+      }),
+    )
     this.db.atomic(() => {
       validate()
       const secret = this.db.seal('account:' + owner + ':' + accountId, token)
@@ -473,20 +519,24 @@ export class Resources {
         409,
         '重新授权不能更改账号渠道',
       )
-      const known = db.one<{ channelId: string }>(
-        'SELECT channelId FROM accounts WHERE owner=? AND fingerprint=?',
+      const known = db.one<{ id: string; channelId: string }>(
+        'SELECT id,channelId FROM accounts WHERE owner=? AND fingerprint=?',
         owner,
         digest(token),
       )
       requireThat(!known || known.channelId === target.channelId, 409, '该凭据已绑定其他渠道')
-      const lease = await this.egress.acquire(storedLine(db, lineById(db, owner, lineId)))
-      let models: string[]
-      try {
-        this.accountTarget(owner, target.channelId, target)
-        models = await queryModels(this.config, lease, token, target.upstreamId)
-      } finally {
-        lease.release()
-      }
+      const accountId = current?.id ?? known?.id
+      const models = await this.inspect(owner, accountId, async (signal) => {
+        const lease = await this.egress.acquire(storedLine(db, lineById(db, owner, lineId)), {
+          signal,
+        })
+        try {
+          this.accountTarget(owner, target.channelId, target)
+          return await queryModels(this.config, lease, token, target.upstreamId, signal)
+        } finally {
+          lease.release()
+        }
+      })
       this.accountTarget(owner, target.channelId, target)
       const ticket = id()
       this.tickets.set(ticket, {
@@ -497,6 +547,7 @@ export class Resources {
         token,
         models,
         target,
+        accountId,
         replace: current && { id: current.id, sealed: current.sealed },
       })
       return { ticket, models }
@@ -510,7 +561,9 @@ export class Resources {
           a.cooldown <= Date.now() &&
           apiChannel(db, owner, a.channelId).enabled,
       )
-      const results = await Promise.allSettled(list.map((a) => this.refresh(a)))
+      const results = await Promise.allSettled(
+        list.map((a) => this.inspect(owner, a.id, (signal) => this.refresh(a, false, signal))),
+      )
       return { failed: results.filter((r) => r.status === 'rejected').length }
     }
     const input = ref.parse(body)
@@ -540,6 +593,12 @@ export class Resources {
         db.run('DELETE FROM bindings WHERE owner=? AND accountId=?', owner, account.id)
         db.run('DELETE FROM accounts WHERE owner=? AND id=?', owner, account.id)
       })
+      this.traffic.stopAccount(owner, 'api', account.id)
+      for (const job of this.inspections)
+        if (job.owner === owner && job.accountId === account.id) job.controller.abort()
+      for (const [ticket, item] of this.tickets)
+        if (item.kind === 'account' && item.owner === owner && item.accountId === account.id)
+          this.tickets.delete(ticket)
       return {}
     }
     if (path === '/api/accounts/pause') {
@@ -557,7 +616,7 @@ export class Resources {
       confirm.parse(body)
       requireThat(account.cooldown <= Date.now(), 429, '请等待冷却结束后再重新质检')
       this.limiter.allow('test:' + owner, 10)
-      return this.refresh(account, true)
+      return this.inspect(owner, account.id, (signal) => this.refresh(account, true, signal))
     }
     throw new Problem(404, '未找到账号操作')
   }
@@ -627,7 +686,7 @@ export class Resources {
         owner,
         keyId,
       )
-      this.onKeyRevoked?.(keyId)
+      this.traffic.stopKey(keyId)
       return {}
     }
     if (path === '/api/keys/reveal') {
@@ -645,7 +704,7 @@ export class Resources {
           db.run('DELETE FROM keys WHERE owner=? AND id=?', owner, keyId)
         else db.run('UPDATE keys SET active=0 WHERE owner=? AND id=?', owner, keyId)
       })
-      this.onKeyRevoked?.(keyId)
+      this.traffic.stopKey(keyId)
     }
     return {}
   }

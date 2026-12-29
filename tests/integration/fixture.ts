@@ -85,15 +85,42 @@ function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
     return
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-  const chunk = (delta?: object, finishReason: string | null = null) =>
+  const chunk = (delta?: object, finishReason: string | null = null, includeUsage = !delta) =>
     'data: ' +
     JSON.stringify({
       ...meta,
       object: 'chat.completion.chunk',
       choices: delta ? [{ index: 0, delta, finish_reason: finishReason }] : [],
-      usage: delta ? null : usage,
+      usage: includeUsage ? usage : null,
     }) +
     '\r\n\r\n'
+  if (last.content === 'stall-after-usage') {
+    res.write(chunk({ role: 'assistant', content: '已返回用量' }, 'stop', true))
+    return
+  }
+  if (last.content === 'tool-null-delta') {
+    res.write(
+      chunk({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'demo',
+            type: 'function',
+            function: { name: 'lookup', arguments: '{"n":' },
+          },
+        ],
+      }),
+    )
+    res.write(
+      chunk({
+        role: null,
+        tool_calls: [{ index: 0, id: null, type: null, function: { name: null, arguments: '1}' } }],
+      }),
+    )
+    res.end(chunk({}, 'tool_calls') + chunk() + 'data: [DONE]\n\n')
+    return
+  }
   res.write(chunk({ role: 'assistant', content: '你' }))
   if (last.content === 'cut') {
     res.end()
@@ -145,6 +172,32 @@ export async function fixture(
   const planRoutes: number[] = []
   const apiRoutes: number[] = []
   const failures = new Map<string, number>()
+  // 由测试显式放行响应，或等待网关主动断开。无需依赖机器速度模拟并发操作。
+  const holds = new Map<string, Set<() => void>>()
+  function hold(path: string) {
+    const waiting = new Set<() => void>()
+    holds.set(path, waiting)
+    return {
+      waiting,
+      release() {
+        holds.delete(path)
+        for (const resume of waiting) resume()
+      },
+    }
+  }
+  async function waitForRelease(path: string, res: ServerResponse) {
+    const waiting = holds.get(path)
+    if (!waiting || res.destroyed) return
+    await new Promise<void>((resolve) => {
+      const resume = () => {
+        waiting.delete(resume)
+        res.off('close', resume)
+        resolve()
+      }
+      waiting.add(resume)
+      res.once('close', resume)
+    })
+  }
   const exit = {
     ip: '203.0.113.37',
     country_code: 'us',
@@ -174,11 +227,14 @@ export async function fixture(
     if (failures.has(identity))
       return reply({ error: 'provider-private-detail' }, failures.get(identity))
     if (isSecondary && !req.url?.startsWith(secondaryBasePath + '/')) return reply({}, 404)
-    const url = isSecondary ? '/v1' + req.url?.slice(secondaryBasePath.length) : req.url
-    if (url === '/v1/models')
+    const url = isSecondary ? '/v1' + req.url?.slice(secondaryBasePath.length) : (req.url ?? '')
+    if (url === '/v1/models') {
+      await waitForRelease(url, res)
+      if (res.destroyed) return
       return reply({
         data: [{ id: 'test-model' }, { id: isSecondary ? 'new-model' : 'other-model' }],
       })
+    }
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(chunk)
     const input = JSON.parse(Buffer.concat(chunks).toString())
@@ -217,12 +273,18 @@ export async function fixture(
       },
     }
     if (text === 'invalid') return reply({ error: 'incorrect' })
-    if (!input.stream) return reply(response)
+    if (!input.stream) {
+      await waitForRelease(url, res)
+      if (res.destroyed) return
+      return reply(response)
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.write(
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\n',
     )
     if (text === 'stall') return
+    await waitForRelease(url, res)
+    if (res.destroyed) return
     if (text === 'incomplete') {
       res.end(
         'event: response.incomplete\ndata: ' +
@@ -333,6 +395,7 @@ export async function fixture(
     secondaryCalls,
     exit,
     failures,
+    hold,
     targets,
     planRoutes,
     apiRoutes,

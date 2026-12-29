@@ -668,7 +668,7 @@ export function Accounts() {
   function requestPause(a: Account) {
     setPending({
       title: '暂停账号',
-      description: `暂停「${a.name}」后，该账号将暂时退出模型调度。`,
+      description: `暂停「${a.name}」后，将不再分配新请求，已经发出的请求会继续执行。你可以随时恢复调度。`,
       confirm: '暂停',
       action: () => change(a, '已暂停'),
     })
@@ -676,7 +676,7 @@ export function Accounts() {
   function requestRemove(a: Account) {
     setPending({
       title: '移除账号',
-      description: `「${a.name}」将从号池永久移除，其绑定的 ISP 会保留。`,
+      description: `将永久移除「${a.name}」，立即中断该账号正在进行的请求。已发送到上游的请求仍可能计费。ISP 线路和历史用量会保留。`,
       confirm: '移除',
       action: () => {
         if (detail) closeDetails()

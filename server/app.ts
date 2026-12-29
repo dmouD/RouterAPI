@@ -35,11 +35,10 @@ export function router(
     })
   }
   const auth = new Auth(db, config, mailer)
-  const resources = new Resources(db, config, egress)
   const traffic = new ChannelTraffic()
+  const resources = new Resources(db, config, egress, traffic)
   const chatgpt = new ChatGPT(db, config, auth, resources, egress, traffic, planNetwork, codex)
   const gateway = new Gateway(db, config, chatgpt.pool, egress, traffic)
-  resources.onKeyRevoked = (keyId) => traffic.stopKey(keyId)
   const provider = new URL(config.upstream).host
   let jobs: Promise<void> | undefined
   const tick = () => {

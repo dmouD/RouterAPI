@@ -185,6 +185,64 @@ test('SSE 实时发文本事件，合并交织函数片段，尾块用量和结�
   })
 })
 
+test('Chat Completions 流容忍显式 null 的增量字段，仍按下标拼接工具调用', async () => {
+  const frames = [
+    frame({ role: null, content: '准备查询' }),
+    frame({
+      tool_calls: [
+        { index: 0, id: 'first', type: 'function', function: { name: 'lookup', arguments: '{' } },
+        { index: 1, id: 'second', type: 'function', function: null },
+      ],
+    }),
+    frame({
+      role: null,
+      tool_calls: [
+        { index: 1, id: null, type: null, function: { name: 'list', arguments: null } },
+        { index: 0, id: null, type: null, function: { name: null, arguments: '"n":1}' } },
+      ],
+    }),
+    frame({ tool_calls: [{ index: 1, function: { name: null, arguments: '{}' } }] }),
+    frame({}, 'tool_calls'),
+    '[DONE]',
+  ]
+  const events: string[] = []
+  const result = await translateChatStream(source(frames), model, async (e) => {
+    events.push(e.type)
+  })
+  expect(result.output).toMatchObject([
+    { type: 'message', content: [{ text: '准备查询' }] },
+    { type: 'function_call', call_id: 'first', name: 'lookup', arguments: '{"n":1}' },
+    { type: 'function_call', call_id: 'second', name: 'list', arguments: '{}' },
+  ])
+  expect(events.at(-1)).toBe('response.completed')
+})
+
+test('兼容 null 后仍拒绝无效的角色、工具序号、类型及缺少编号或名称的工具调用', async () => {
+  const tool = {
+    index: 0,
+    id: 'first',
+    type: 'function',
+    function: { name: 'lookup', arguments: '{}' },
+  }
+  for (const delta of [
+    { role: 'user', content: 'hi' },
+    { tool_calls: [{ ...tool, index: null }] },
+    { tool_calls: [{ ...tool, type: 'custom' }] },
+    { tool_calls: [{ ...tool, id: null }] },
+    { tool_calls: [{ ...tool, function: { name: null, arguments: '{}' } }] },
+    { tool_calls: [{ ...tool, function: { name: 'lookup', arguments: {} } }] },
+  ]) {
+    const events: string[] = []
+    const frames = [frame(delta), frame({}, 'role' in delta ? 'stop' : 'tool_calls'), '[DONE]']
+    await expect(
+      translateChatStream(source(frames), model, async (e) => {
+        events.push(e.type)
+      }),
+    ).rejects.toMatchObject({ status: 502 })
+    expect(events).not.toContain('response.completed')
+  }
+})
+
 test('流缺失结束原因或 DONE、工具片段串号和上游错误均不报告成功', async () => {
   for (const tail of [
     ['[DONE]'],
