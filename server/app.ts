@@ -15,6 +15,9 @@ import { createEgressRuntime } from './proxy/runtime.ts'
 import { Resources } from './resources.ts'
 import { setRoute } from './routes.ts'
 import { Store } from './store.ts'
+import { channelAction } from './channels.ts'
+import { ChannelTraffic } from './channel-routing.ts'
+import { channelState } from './channel-catalog.ts'
 
 type Next = () => void
 export function router(
@@ -32,10 +35,10 @@ export function router(
     })
   }
   const auth = new Auth(db, config, mailer)
-  const resources = new Resources(db, config, egress)
-  const chatgpt = new ChatGPT(db, config, auth, resources, egress, planNetwork, codex)
-  const gateway = new Gateway(db, config, chatgpt.pool, egress)
-  resources.onKeyRevoked = (keyId) => chatgpt.pool.stopKey(keyId)
+  const traffic = new ChannelTraffic()
+  const resources = new Resources(db, config, egress, traffic)
+  const chatgpt = new ChatGPT(db, config, auth, resources, egress, traffic, planNetwork, codex)
+  const gateway = new Gateway(db, config, chatgpt.pool, egress, traffic)
   const provider = new URL(config.upstream).host
   let jobs: Promise<void> | undefined
   const tick = () => {
@@ -110,11 +113,11 @@ export function router(
         await gateway.handle(req, res, path)
         return
       }
-      const user = auth.current(req)
       if (path.startsWith('/api/chatgpt/')) {
-        return await chatgpt.handle(user?.id, path, req, res, external)
+        return await chatgpt.handle(auth.current(req)?.id, path, req, res, external)
       }
       if (req.method === 'GET' && path === '/api/session') {
+        const user = auth.current(req)
         const params = new URL(req.url ?? path, 'http://localhost').searchParams
         const view = params.get('view')
         return json(
@@ -133,6 +136,14 @@ export function router(
                         : 'recent',
                   results: !view || view === 'tests',
                 },
+                channelState(
+                  db,
+                  config,
+                  traffic,
+                  user.id,
+                  planAccess(config, req),
+                  user.planPolicy,
+                ),
                 caps,
                 mailer.enabled,
               )
@@ -140,7 +151,13 @@ export function router(
         )
       }
       requireThat(req.method === 'POST', 405, '请使用 POST')
-      const input = await readJson(req)
+      const hasModels = [
+        '/api/channels/create',
+        '/api/channels/edit',
+        '/api/keys/create',
+        '/api/keys/permissions',
+      ].includes(path)
+      const input = await readJson(req, hasModels ? 64 * 1024 : undefined)
       if (path === '/api/auth/send-code') {
         return json(res, await auth.sendEmailCode(input, req))
       }
@@ -150,6 +167,8 @@ export function router(
       if (['/api/login', '/api/register'].includes(path)) {
         return json(res, await auth.signIn(path, input, req, res, external, secure))
       }
+      // 请求体可能分段到达，按完整读入后的会话校验资源和渠道权限。
+      const user = auth.current(req)
       requireThat(user, 401, '登录已过期，请重新登录')
       const owner = user.id
       if (path === '/api/logout') {
@@ -178,10 +197,15 @@ export function router(
         )
       if (path.startsWith('/api/accounts/'))
         return json(res, await resources.account(owner, path, input))
+      if (path.startsWith('/api/channels/')) {
+        return json(
+          res,
+          channelAction(db, config, traffic, owner, path, input, planAccess(config, req)),
+        )
+      }
       if (path.startsWith('/api/keys/'))
         return json(res, resources.keys(owner, path, input, planAccess(config, req)))
       if (path.startsWith('/api/tests/')) {
-        requireThat(auth.current(req)?.id === owner, 401, '工作空间登录已过期')
         if (path !== '/api/tests/stop') auth.limiter.allow('tests:' + owner, 12)
         return json(
           res,
@@ -223,6 +247,7 @@ export function router(
     tick,
     close: async () => {
       clearInterval(timer)
+      traffic.close()
       await Promise.all([resources.health.close(), chatgpt.close(), jobs])
       await egress.close()
       db.close()

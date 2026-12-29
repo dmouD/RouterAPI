@@ -450,6 +450,10 @@
 .usage-range {
   flex: 0 0 auto;
 }
+.title-actions .pick.usage-channel {
+  min-width: 115px;
+  max-width: min(220px, 70vw);
+}
 .usage-range .pick {
   min-width: 126px;
 }

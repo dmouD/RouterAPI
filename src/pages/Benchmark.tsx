@@ -16,10 +16,10 @@ import {
   Select,
   type Confirmation,
 } from '../components/ui'
-import { availableAccounts, benchmarkNames, catalog, strengths, type Job } from '../lib/workspace'
+import { benchmarkNames, keyModels, strengths, type Job } from '../lib/workspace'
 import { message, runBenchmark } from '../lib/api'
 import { benchmarks as tests } from '../lib/benchmarks'
-import { poolModels } from '../lib/chatgpt'
+import { planCatalog } from '../lib/key-permissions'
 import '../styles/benchmark.css'
 
 const strengthLabels = ['模型默认', '低', '标准', '高', '超高'] as const
@@ -73,13 +73,8 @@ export function Benchmark() {
   const plan = key?.scope === 'chatgpt'
   const { profiles, personal, issue, retry, loading } = usePlans({ enabled: plan })
   const policy = personal?.poolPolicy ?? w.user.planPolicy
-  const paused = policy === 'pool_pause' && profiles.some((p) => p.pool?.paused)
-  const models =
-    key?.scope === 'api'
-      ? catalog(availableAccounts(w), '')
-      : plan && personal?.local
-        ? poolModels(profiles, w.lines, policy)
-        : []
+  const catalog = plan && personal?.local ? planCatalog(w, profiles, policy, key) : undefined
+  const models = key?.scope === 'api' ? keyModels(w.channels, key) : (catalog?.models ?? [])
   const history = w.results.filter((h) => h.task === task)
   const valid = !!key && models.includes(model)
   const canStart = key?.scope === 'api' && valid && agree
@@ -150,7 +145,7 @@ export function Benchmark() {
               value={key?.id ?? ''}
               disabled={busy || !keys.length}
               onChange={(value) => {
-                if (keys.find((k) => k.id === value)?.scope !== key?.scope) setModel('')
+                if (value !== key?.id) setModel('')
                 setKey(value)
                 setAgree(false)
               }}
@@ -192,17 +187,17 @@ export function Benchmark() {
               <small role="alert">当前部署未开启远程套餐，请在本机地址使用。</small>
             ) : plan && !models.length ? (
               <small role="status">
-                {paused
+                {catalog?.paused
                   ? '套餐号池已暂停，请核对授权和用量后手动恢复。'
-                  : '暂无可用套餐模型，请检查线路、完成模型质检并加入套餐号池。'}{' '}
+                  : '暂无可用套餐模型，请核对密钥和渠道权限、线路、模型质检与入池状态。'}{' '}
                 <Link to="/accounts">我的号池</Link>
               </small>
             ) : (
               key &&
               !models.length && (
                 <small>
-                  暂无可用模型，请刷新模型目录，或在 <Link to="/accounts">我的号池</Link>{' '}
-                  检查账号状态。
+                  暂无可用模型，请核对 <Link to="/keys">密钥权限</Link> 和渠道状态，或在{' '}
+                  <Link to="/accounts">我的号池</Link> 检查账号状态。
                 </small>
               )
             )}

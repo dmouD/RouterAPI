@@ -45,6 +45,9 @@ export const textContent = (data: unknown) => {
 export type LineAttempt = { id?: string; start?: number }
 export type Trace = {
   line?: LineAttempt
+  channelId?: string
+  channelName?: string
+  upstreamId?: string
   key: Identity
   accountName: string
   model: string
@@ -71,7 +74,9 @@ export function measure(
   const cacheReported = reported != null && reported <= input
   const cached = Math.min(input, reported ?? 0)
   const price =
-    !isPlanTask(trace.task) && Object.hasOwn(config.rates, trace.model)
+    !isPlanTask(trace.task) &&
+    (trace.upstreamId ?? 'default') === 'default' &&
+    Object.hasOwn(config.rates, trace.model)
       ? config.rates[trace.model]
       : undefined
   const cost =
@@ -85,8 +90,8 @@ export function measure(
   const end = Date.now()
   db.run(
     `INSERT INTO usage(id,owner,keyId,keyName,accountName,model,stream,task,strength,variant,
-        time,duration,input,output,cached,cacheReported,status,endpoint,ip,cost,lineId,lineDuration)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        time,duration,input,output,cached,cacheReported,status,endpoint,ip,cost,lineId,lineDuration,channelId,channelName)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id(),
     key.owner,
     key.id,
@@ -109,15 +114,18 @@ export function measure(
     cost,
     trace.line?.id ?? null,
     trace.line?.id ? Math.max(0, end - (trace.line.start ?? trace.start)) : null,
+    trace.channelId ?? null,
+    trace.channelName ?? null,
   )
   if (account && status === 200 && parsed?.id) {
     db.run(
-      'INSERT OR REPLACE INTO bindings SELECT owner,?,id,? FROM accounts WHERE owner=? AND id=? AND sealed=?',
+      'INSERT OR REPLACE INTO bindings SELECT owner,?,id,? FROM accounts WHERE owner=? AND id=? AND sealed=? AND channelId=?',
       parsed.id,
       Date.now(),
       key.owner,
       account.id,
       account.sealed,
+      account.channelId,
     )
   }
 }

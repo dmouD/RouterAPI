@@ -330,6 +330,7 @@ export class Auth {
           inviter,
           Date.now(),
         )
+        this.db.defaultChannels(owner)
       })
     } else {
       const user = this.db.one<User>('SELECT * FROM users WHERE email=?', input.email)

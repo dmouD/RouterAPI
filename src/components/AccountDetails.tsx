@@ -3,7 +3,8 @@ import { Link } from 'react-router'
 import { ArrowRight } from 'lucide-react'
 import { message, submit } from '../lib/api'
 import { describeOutlet } from '../lib/outlet'
-import { plans, type Account } from '../lib/workspace'
+import { chatCompatibility, protocolNames } from '../lib/key-permissions'
+import { channelAllowsOutlet, plans, type Account } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
 import { Modal, Refresh, Select } from './ui'
 
@@ -41,7 +42,7 @@ export function AccountDetails({
   onRemove: () => void
 }) {
   const {
-    workspace: { lines },
+    workspace: { lines, channels, upstreams },
     notify,
     refresh,
   } = useWorkspace()
@@ -51,6 +52,8 @@ export function AccountDetails({
   const [current, setCurrent] = useState(a.samples[0]?.model)
   const sample = a.samples.find((s) => s.model === current) ?? a.samples[0]
   const outlet = describeOutlet(a, lines)
+  const channel = channels.find((c) => c.id === a.channelId)
+  const upstream = upstreams.find((u) => u.id === channel?.upstreamId)
   const statusClass =
     a.status === '正常' ? 'status' : a.status === '已暂停' ? 'status off' : 'status warn'
   const canVerify = !testing && a.cooldown <= Date.now() && !outlet.issue
@@ -79,7 +82,7 @@ export function AccountDetails({
     <Modal title={a.name} size="drawer" onClose={close}>
       <div className="between">
         <span className="muted">
-          {a.models.length} 个可用模型 · {a.plan}
+          上游目录含 {a.models.length} 个模型 · {a.plan}
         </span>
         <span className={statusClass}>
           <i />
@@ -87,6 +90,27 @@ export function AccountDetails({
         </span>
       </div>
       <div className="list">
+        <div className="record pref">
+          <div>
+            <b>
+              {channel?.name ?? '渠道不可用'}
+              {channel && !channel.enabled && ' · 已停用'}
+            </b>
+            <small>{upstream ? upstream.name + ' · ' + upstream.host : '未配置上游'}</small>
+            {channel && <small>上游协议 · {protocolNames[channel.protocol]}</small>}
+            {channel && !outlet.issue && !channelAllowsOutlet(channel, a, lines) && (
+              <small className="acct-warn-text">当前出口不符合本渠道要求</small>
+            )}
+          </div>
+          <Link className="text-link" to="/channels">
+            渠道管理
+          </Link>
+        </div>
+        {channel?.protocol === 'chat_completions' && (
+          <div className="record pref">
+            <small>{chatCompatibility}</small>
+          </div>
+        )}
         <div className="record pref">
           <div>
             <b>当前出口</b>

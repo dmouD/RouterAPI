@@ -18,6 +18,8 @@ import { Terminals } from './terminal.ts'
 import { localCodex, type CodexProvider } from './codex.ts'
 import { Management } from './management.ts'
 import { PlanPool } from './pool.ts'
+import type { ChannelTraffic } from '../channel-routing.ts'
+import { channelIdField } from '../channels.ts'
 import { Profiles, profileLabel } from './profiles.ts'
 
 const picked = z.strictObject({ id: idField })
@@ -55,6 +57,7 @@ export class ChatGPT {
     auth: Auth,
     resources: Resources,
     egress: EgressRuntime,
+    traffic: ChannelTraffic,
     direct: PlanFetch = directFetch,
     codex: CodexProvider = localCodex(config),
   ) {
@@ -64,7 +67,7 @@ export class ChatGPT {
     this.resources = resources
     this.profiles = new Profiles(db, config, direct, egress)
     this.management = new Management(db, this.profiles, codex)
-    this.pool = new PlanPool(db, this.profiles, config, this.management)
+    this.pool = new PlanPool(db, this.profiles, config, this.management, traffic)
     this.profiles.onReset = (owner, profileId) => {
       this.pool.remove(owner, profileId)
       void this.management.disconnect(owner, profileId)
@@ -267,10 +270,14 @@ export class ChatGPT {
       return json(res, {})
     }
     if (path === '/api/chatgpt/pool') {
-      const { id, join } = picked
-        .extend({ join: z.boolean(), confirm: z.literal(true) })
+      const { id, join, channelId } = picked
+        .extend({
+          join: z.boolean(),
+          confirm: z.literal(true),
+          channelId: channelIdField.optional(),
+        })
         .parse(body)
-      this.pool.set(owner, id, join)
+      this.pool.set(owner, id, join, channelId)
       return json(res, {})
     }
     if (path === '/api/chatgpt/pool/policy') {

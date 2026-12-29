@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { createServer as createTLS } from 'node:https'
-import { createServer } from 'node:http'
+import { createServer, type RequestListener, type ServerResponse } from 'node:http'
 import { connect, createServer as proxy, type Server, type Socket } from 'node:net'
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import { codexFixture } from './codex-fixture.ts'
 import { planFixture, planHosts } from './plan-fixture.ts'
 import { router } from '../../server/app.ts'
@@ -34,8 +35,112 @@ async function stop(server: Server) {
   await closed
 }
 
-export async function fixture(port = 0) {
+const chatBody = z.object({
+  model: z.string(),
+  messages: z.array(z.object({ role: z.string(), content: z.string() })).min(1),
+  max_tokens: z.number().int().positive().optional(),
+  stream: z.boolean().optional(),
+  stream_options: z.object({ include_usage: z.literal(true) }).optional(),
+  input: z.never().optional(),
+  max_output_tokens: z.never().optional(),
+})
+
+function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
+  const request = chatBody.safeParse(raw)
+  const input = request.data
+  const last = input?.messages.at(-1)
+  const code = last?.content.match(/ready-\w+/)?.[0]
+  if (
+    !input ||
+    last?.role !== 'user' ||
+    (code && input.max_tokens !== 256) ||
+    (input.stream && !input.stream_options?.include_usage)
+  ) {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end('{}')
+    return
+  }
+  const meta = {
+    id: 'chatcmpl-' + randomUUID(),
+    model: input.model,
+    created: Math.floor(Date.now() / 1000),
+  }
+  const usage = {
+    prompt_tokens: 13,
+    completion_tokens: 7,
+    total_tokens: 20,
+    prompt_tokens_details: { cached_tokens: 5 },
+  }
+  if (!input.stream) {
+    const message = { role: 'assistant', content: wrong ? 'wrong' : (code ?? '兼容协议测试输出') }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        ...meta,
+        object: 'chat.completion',
+        choices: [{ index: 0, message, finish_reason: 'stop' }],
+        usage,
+      }),
+    )
+    return
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const chunk = (delta?: object, finishReason: string | null = null, includeUsage = !delta) =>
+    'data: ' +
+    JSON.stringify({
+      ...meta,
+      object: 'chat.completion.chunk',
+      choices: delta ? [{ index: 0, delta, finish_reason: finishReason }] : [],
+      usage: includeUsage ? usage : null,
+    }) +
+    '\r\n\r\n'
+  if (last.content === 'stall-after-usage') {
+    res.write(chunk({ role: 'assistant', content: '已返回用量' }, 'stop', true))
+    return
+  }
+  if (last.content === 'tool-null-delta') {
+    res.write(
+      chunk({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'demo',
+            type: 'function',
+            function: { name: 'lookup', arguments: '{"n":' },
+          },
+        ],
+      }),
+    )
+    res.write(
+      chunk({
+        role: null,
+        tool_calls: [{ index: 0, id: null, type: null, function: { name: null, arguments: '1}' } }],
+      }),
+    )
+    res.end(chunk({}, 'tool_calls') + chunk() + 'data: [DONE]\n\n')
+    return
+  }
+  res.write(chunk({ role: 'assistant', content: '你' }))
+  if (last.content === 'cut') {
+    res.end()
+    return
+  }
+  const end =
+    chunk({ content: '好' }) +
+    chunk({}, 'stop') +
+    chunk() +
+    (last.content === 'cut-after-usage' ? '' : 'data: [DONE]\n\n')
+  res.write(end.slice(0, 29))
+  setTimeout(() => res.end(end.slice(29)), 20)
+}
+
+export async function fixture(
+  port = 0,
+  { secondUpstream = false, secondaryBasePath = '/gateway/v1' } = {},
+) {
   const hosts = ['upstream.test', 'exit.test', ...planHosts]
+  if (secondUpstream) hosts.push('new-api.test')
   const dir = mkdtempSync(join(tmpdir(), 'routerapi-test-'))
   const cert = join(dir, 'test.crt')
   const key = join(dir, 'test.key')
@@ -62,23 +167,52 @@ export async function fixture(port = 0) {
   )
   const tls = { key: readFileSync(key), cert: readFileSync(cert) }
   const calls: { url: string; identity: string }[] = []
+  const secondaryCalls: typeof calls = []
   const targets: string[] = []
   const planRoutes: number[] = []
   const apiRoutes: number[] = []
   const failures = new Map<string, number>()
+  // 由测试显式放行响应，或等待网关主动断开。无需依赖机器速度模拟并发操作。
+  const holds = new Map<string, Set<() => void>>()
+  function hold(path: string) {
+    const waiting = new Set<() => void>()
+    holds.set(path, waiting)
+    return {
+      waiting,
+      release() {
+        holds.delete(path)
+        for (const resume of waiting) resume()
+      },
+    }
+  }
+  async function waitForRelease(path: string, res: ServerResponse) {
+    const waiting = holds.get(path)
+    if (!waiting || res.destroyed) return
+    await new Promise<void>((resolve) => {
+      const resume = () => {
+        waiting.delete(resume)
+        res.off('close', resume)
+        resolve()
+      }
+      waiting.add(resume)
+      res.once('close', resume)
+    })
+  }
   const exit = {
     ip: '203.0.113.37',
     country_code: 'us',
     wait: undefined as Promise<void> | undefined,
   }
   const plan = planFixture()
-  const upstream = createTLS(tls, async (req, res) => {
+  const serve: RequestListener = async (req, res) => {
     if (planHosts.includes(req.headers.host?.replace(/:443$/, '') ?? '')) {
       await plan.serve(req, res).catch(() => res.destroy())
       return
     }
     const identity = req.headers.authorization?.slice(7) ?? ''
-    calls.push({ url: req.url ?? '', identity })
+    const isSecondary = req.headers.host?.replace(/:443$/, '') === 'new-api.test'
+    const log = isSecondary ? secondaryCalls : calls
+    log.push({ url: req.url ?? '', identity })
     const reply = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(data))
@@ -92,18 +226,31 @@ export async function fixture(port = 0) {
     if (failures.get(identity) === 429) res.setHeader('Retry-After', '120')
     if (failures.has(identity))
       return reply({ error: 'provider-private-detail' }, failures.get(identity))
-    if (req.url === '/v1/models')
-      return reply({ data: [{ id: 'test-model' }, { id: 'other-model' }] })
+    if (isSecondary && !req.url?.startsWith(secondaryBasePath + '/')) return reply({}, 404)
+    const url = isSecondary ? '/v1' + req.url?.slice(secondaryBasePath.length) : (req.url ?? '')
+    if (url === '/v1/models') {
+      await waitForRelease(url, res)
+      if (res.destroyed) return
+      return reply({
+        data: [{ id: 'test-model' }, { id: isSecondary ? 'new-model' : 'other-model' }],
+      })
+    }
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(chunk)
     const input = JSON.parse(Buffer.concat(chunks).toString())
+    res.setHeader('x-ratelimit-limit-requests', '60')
+    res.setHeader('x-ratelimit-remaining-requests', '38')
+    res.setHeader('x-ratelimit-limit-tokens', '12000')
+    res.setHeader('x-ratelimit-remaining-tokens', '9500')
+    res.setHeader('x-ratelimit-reset-tokens', '31s')
+    if (url === '/v1/chat/completions') return serveChat(res, input, identity.endsWith('bad'))
     const text = String(input.input)
     const message = identity.endsWith('bad')
       ? 'wrong'
       : (text.match(/ready-\w+/)?.[0] ?? 'test output: ' + text)
     const response = {
-      id: 'resp_' + randomUUID(),
-      object: req.url === '/v1/responses/compact' ? 'response.compaction' : 'response',
+      id: text === 'same-response-id' ? 'resp_collision' : 'resp_' + randomUUID(),
+      object: url === '/v1/responses/compact' ? 'response.compaction' : 'response',
       model: input.model,
       status: 'completed',
       created_at: Math.floor(Date.now() / 1000),
@@ -125,18 +272,19 @@ export async function fixture(port = 0) {
         input_tokens_details: { cached_tokens: 3 },
       },
     }
-    res.setHeader('x-ratelimit-limit-requests', '60')
-    res.setHeader('x-ratelimit-remaining-requests', '38')
-    res.setHeader('x-ratelimit-limit-tokens', '12000')
-    res.setHeader('x-ratelimit-remaining-tokens', '9500')
-    res.setHeader('x-ratelimit-reset-tokens', '31s')
     if (text === 'invalid') return reply({ error: 'incorrect' })
-    if (!input.stream) return reply(response)
+    if (!input.stream) {
+      await waitForRelease(url, res)
+      if (res.destroyed) return
+      return reply(response)
+    }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.write(
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"你好"}\n\n',
     )
     if (text === 'stall') return
+    await waitForRelease(url, res)
+    if (res.destroyed) return
     if (text === 'incomplete') {
       res.end(
         'event: response.incomplete\ndata: ' +
@@ -162,10 +310,13 @@ export async function fixture(port = 0) {
     }
     res.write(end.slice(0, 39))
     setTimeout(() => res.end(end.slice(39)), 20)
-  })
+  }
+  const upstream = createTLS(tls, serve)
   const upstreamPort = await listen(upstream)
+  const secondary = secondUpstream ? createTLS(tls, serve) : undefined
+  const secondaryPort = secondary ? await listen(secondary) : undefined
 
-  // 只接受测试域名且只转到上面的固定 TLS 端口。校验 SOCKS5 用户认证和远端 DNS。
+  // 只接受测试域名且只转到上面的本机 TLS 端口。校验 SOCKS5 用户认证和远端 DNS。
   const socks = proxy((socket) => {
     socket.on('error', () => socket.destroy())
     socket.once('data', (hello: Buffer) => {
@@ -195,8 +346,10 @@ export async function fixture(port = 0) {
           }
           targets.push(target)
           if (planHosts.includes(target)) planRoutes.push(route + 1)
-          if (target === 'upstream.test') apiRoutes.push(route + 1)
-          const dest = connect(upstreamPort, '127.0.0.1', () => {
+          if (target === 'upstream.test' || target === 'new-api.test') apiRoutes.push(route + 1)
+          const targetPort = target === 'new-api.test' ? secondaryPort : upstreamPort
+          if (!targetPort) return socket.destroy()
+          const dest = connect(targetPort, '127.0.0.1', () => {
             socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]))
             socket.pipe(dest).pipe(socket)
           })
@@ -211,6 +364,11 @@ export async function fixture(port = 0) {
     ...settings({
       ROUTER_DATA_DIR: dir,
       ROUTER_UPSTREAM_BASE_URL: 'https://upstream.test/v1',
+      ROUTER_UPSTREAMS: secondUpstream
+        ? JSON.stringify([
+            { id: 'new-api', name: 'New API', url: 'https://new-api.test' + secondaryBasePath },
+          ])
+        : undefined,
       ROUTER_CHECK_URL: 'https://exit.test/ip',
       ROUTER_TRUSTED_PROXIES: '127.0.0.1:' + proxyPort,
     }),
@@ -234,8 +392,10 @@ export async function fixture(port = 0) {
     base,
     config,
     calls,
+    secondaryCalls,
     exit,
     failures,
+    hold,
     targets,
     planRoutes,
     apiRoutes,
@@ -252,6 +412,7 @@ export async function fixture(port = 0) {
       await app.close()
       await stop(socks)
       await stop(upstream)
+      if (secondary) await stop(secondary)
       rmSync(dir, { force: true, recursive: true })
     },
   }

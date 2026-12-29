@@ -4,7 +4,13 @@ import { message, post, secretValue } from '../lib/api'
 import { Link, useSearchParams } from 'react-router'
 import { ArrowUpRight, Check, Globe, RefreshCw } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
-import { poolModels } from '../lib/chatgpt'
+import {
+  apiProtocols,
+  chatCompatibility,
+  guideAccounts,
+  planCatalog,
+  protocolNames,
+} from '../lib/key-permissions'
 import { useWorkspace } from '../components/Workspace'
 import {
   Choices,
@@ -16,7 +22,14 @@ import {
   Select,
   TextLink,
 } from '../components/ui'
-import { availableAccounts, catalog, readySteps, type ApiKey } from '../lib/workspace'
+import {
+  availableAccounts,
+  catalog,
+  readySteps,
+  type ApiKey,
+  type Channel,
+  type KeyScope,
+} from '../lib/workspace'
 import {
   baseUrl,
   planClients,
@@ -83,25 +96,79 @@ function CodeBlock({
   )
 }
 
+function useGuideKey(scope: KeyScope) {
+  const { workspace } = useWorkspace()
+  const [params, setParams] = useSearchParams()
+  const keys = workspace.keys.filter((k) => k.active && k.scope === scope)
+  const requested = params.get('keyId')
+  const active = requested ? keys.find((k) => k.id === requested) : keys[0]
+  function change(id: string) {
+    if (requested === id) return
+    const next = new URLSearchParams(params)
+    next.set('keyId', id)
+    setParams(next, { replace: true })
+  }
+  return { keys, active, change, missing: !!requested && !active }
+}
+
+function GuideKey({ keys, active, change, missing }: ReturnType<typeof useGuideKey>) {
+  if (!keys.length && !missing) return null
+  return (
+    <div className="field">
+      示例密钥
+      <Select
+        label="示例密钥"
+        value={active?.id ?? ''}
+        disabled={!keys.length}
+        onChange={change}
+        options={[
+          ...(missing ? [{ value: '', label: '密钥不可用', disabled: true }] : []),
+          ...keys.map((k) => ({ value: k.id, label: k.name })),
+        ]}
+      />
+      <small>
+        {missing
+          ? '所选密钥已不可用，请重新选择。'
+          : '仅展示此密钥获准使用的模型，示例使用占位密钥。'}
+      </small>
+    </div>
+  )
+}
+
+function UpstreamProtocols({ protocols }: { protocols: Channel['protocol'][] }) {
+  if (!protocols.length) return null
+  const chat = protocols.includes('chat_completions')
+  return (
+    <div className={chat ? 'warning' : 'guide-note'} aria-live="polite">
+      上游协议 · {protocols.map((protocol) => protocolNames[protocol]).join('、')}
+      {chat && <p>{chatCompatibility}</p>}
+    </div>
+  )
+}
+
 function ImportCard({
   tool,
   keys,
+  active,
+  change,
   model,
   models,
+  protocols,
 }: {
   tool: Tool
   keys: ApiKey[]
+  active?: ApiKey
+  change: (id: string) => void
   model: string
   models: string[]
+  protocols: Channel['protocol'][]
 }) {
-  const [selected, setSelected] = useState('')
   const [open, setOpen] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
-  const active = keys.find((k) => k.id === selected) ?? keys[0]
   const config = importConfig(tool, base, model, models)
   async function send(copy: boolean) {
-    if (!active || busy || !open) return
+    if (!active || !model || busy || !open) return
     setBusy(true)
     setFeedback('')
     try {
@@ -136,12 +203,18 @@ function ImportCard({
           className="btn importBtn"
           aria-label={'导入 ' + tool}
           onClick={() => {
+            // 导入期间固定用户看到的密钥，防止刷新后使用另一把新密钥。
+            change(active.id)
             setFeedback('')
             setOpen(true)
           }}
         >
           <span>{tool}</span>
           <ArrowUpRight size={15} aria-hidden="true" />
+        </button>
+      ) : keys.length ? (
+        <button className="btn importBtn" type="button" disabled>
+          导入 {tool}
         </button>
       ) : (
         <TextLink to="/keys">前往创建 API 密钥</TextLink>
@@ -164,14 +237,27 @@ function ImportCard({
             <Select
               label="使用我的 API 密钥"
               value={active.id}
+              disabled={busy}
               onChange={(next) => {
-                setSelected(next)
+                change(next)
                 setFeedback('')
               }}
               options={keys.map((k) => ({ value: k.id, label: k.name }))}
             />
           </div>
-          <CodeBlock title={tool + ' · 脱敏预览'} code={config} label="复制模板" copy="复制模板" />
+          <UpstreamProtocols protocols={protocols} />
+          <CodeBlock
+            title={tool + ' · 脱敏预览'}
+            code={config}
+            label="复制模板"
+            copy="复制模板"
+            disabled={!model}
+          />
+          {!model && (
+            <p role="status" className="warning">
+              此密钥暂无可用模型，请核对渠道和密钥权限。
+            </p>
+          )}
           <p className="guide-note">
             外部协议链接可能被系统或客户端记录。建议为此客户端单独创建密钥。
           </p>
@@ -181,10 +267,14 @@ function ImportCard({
             </p>
           )}
           <div className="dialog-actions">
-            <button className="btn" disabled={busy} onClick={() => void send(true)}>
+            <button className="btn" disabled={busy || !model} onClick={() => void send(true)}>
               复制含密钥的 JSON
             </button>
-            <button className="btn primary" disabled={busy} onClick={() => void send(false)}>
+            <button
+              className="btn primary"
+              disabled={busy || !model}
+              onClick={() => void send(false)}
+            >
               打开 {tool}
             </button>
           </div>
@@ -248,10 +338,12 @@ function Examples({
   model,
   models,
   setModel,
+  protocols,
 }: {
   model: string
   models: string[]
   setModel: (model: string) => void
+  protocols: Channel['protocol'][]
 }) {
   const [tab, setTab] = useState<Client>('Codex CLI')
   const [terminal, setTerminal] = useState<Terminal>('PowerShell')
@@ -282,6 +374,7 @@ function Examples({
           </div>
         )}
       </div>
+      <UpstreamProtocols protocols={protocols} />
       <div
         className="guide-detail stack"
         key={tab}
@@ -340,6 +433,7 @@ function Examples({
                 code={importConfig('Cockpit Tools', base, model, models)}
                 label="复制 JSON"
                 copy="复制 JSON"
+                disabled={!model}
               />
             </Example>
           </>
@@ -354,6 +448,7 @@ function Examples({
               title={win ? 'PowerShell (curl.exe)' : 'Bash / Zsh (curl)'}
               label="复制请求代码"
               code={requestCommand(terminal, base, model)}
+              disabled={!model}
             />
             <p className="guide-note">
               流式客户端应监听并等待完整的 <code>response.completed</code> 事件，仅收到 HTTP 200
@@ -411,7 +506,7 @@ function Checklist() {
   )
 }
 
-function Protocols({ plan = false }: { plan?: boolean }) {
+function Protocols({ plan = false, compact = false }: { plan?: boolean; compact?: boolean }) {
   return (
     <section className="guide-protocols">
       <div className="sub">
@@ -419,11 +514,12 @@ function Protocols({ plan = false }: { plan?: boolean }) {
       </div>
       <code className="endpointname">GET /v1/models</code>
       <code className="endpointname">POST /v1/responses</code>
-      {!plan && <code className="endpointname">POST /v1/responses/compact</code>}
+      {compact && <code className="endpointname">POST /v1/responses/compact</code>}
       <p className="guide-note">
         {plan
-          ? '支持 JSON 和 SSE。网关不保存对话，多轮请求请在 input 中提供必要历史。'
-          : '支持 HTTP 和 SSE。工具与输入类型取决于上游，暂不支持 WebSocket 或文件上传。'}
+          ? '套餐渠道使用 OpenAI 官方接口。网关不保存对话，多轮请求请在 input 中提供必要历史。'
+          : '客户端使用 Responses 接口，支持 JSON 和 SSE。工具与输入类型取决于上游。'}
+        {compact && '仅原生 Responses 渠道支持 Compact。'}
       </p>
     </section>
   )
@@ -435,8 +531,12 @@ export function Guide() {
   const [scope, setScope] = useState('')
   const [selected, setSelected] = useState('')
   const [params, setSearchParams] = useSearchParams()
-  const accounts = availableAccounts(workspace)
-  const keys = workspace.keys.filter((k) => k.active && k.scope === 'api')
+  const selection = useGuideKey('api')
+  const accounts = selection.missing ? [] : guideAccounts(workspace, selection.active)
+  function changeKey(id: string) {
+    selection.change(id)
+    if (id !== selection.active?.id) setScope('')
+  }
   async function reload() {
     setBusy(true)
     try {
@@ -445,7 +545,7 @@ export function Guide() {
         notify(
           failed
             ? failed + ' 个账号刷新失败，请检查账号状态'
-            : accounts.length
+            : availableAccounts(workspace).length
               ? '已从上游刷新模型目录'
               : '当前没有可用账号，暂无模型',
           !!failed,
@@ -460,6 +560,9 @@ export function Guide() {
   const activeScope = accounts.some((a) => a.id === scope) ? scope : ''
   const models = catalog(accounts, activeScope)
   const model = models.some((m) => m === selected) ? selected : (models[0] ?? '')
+  const protocols = selection.missing
+    ? []
+    : apiProtocols(workspace.channels, selection.active, model || undefined)
   return (
     <>
       <PageTitle title="接入指南">
@@ -475,12 +578,13 @@ export function Guide() {
       <Endpoint address={base} />
       <Checklist />
       <div className="guidelayout">
-        <Examples model={model} setModel={setSelected} models={models} />
+        <Examples model={model} setModel={setSelected} models={models} protocols={protocols} />
         <aside className="stack guide-aside">
           <section className="stack guide-scope">
             <div className="sub">
               <h2>账号范围</h2>
             </div>
+            <GuideKey {...selection} change={changeKey} />
             <div className="field">
               模型目录
               <Select
@@ -489,7 +593,10 @@ export function Guide() {
                 value={activeScope}
                 onChange={setScope}
                 options={[
-                  { value: '', label: '全池目录 · 所有可用账号' },
+                  {
+                    value: '',
+                    label: selection.active ? '密钥允许的所有账号' : '全池目录 · 所有可用账号',
+                  },
                   ...accounts.map((a) => ({
                     value: a.id,
                     label: a.name + ' · ' + a.plan,
@@ -507,7 +614,7 @@ export function Guide() {
               {models.length
                 ? `${models.length} 个可见模型。筛选仅影响示例和导入，实际调用取决于授权与额度。`
                 : workspace.accounts.length
-                  ? '暂无可用模型，请检查账号、线路和质检状态。'
+                  ? '暂无可用模型，请检查密钥权限、渠道、账号、线路和质检状态。'
                   : '账号池为空，请先配置 ISP 并添加账号。'}
             </small>
           </section>
@@ -516,10 +623,19 @@ export function Guide() {
               <h2>一键导入</h2>
             </div>
             {(['Cockpit Tools', 'CC Switch'] as const).map((tool) => (
-              <ImportCard key={tool} tool={tool} keys={keys} model={model} models={models} />
+              <ImportCard
+                key={selection.active ? tool : tool + '-inactive'}
+                tool={tool}
+                keys={selection.keys}
+                active={selection.active}
+                change={changeKey}
+                model={model}
+                models={models}
+                protocols={protocols}
+              />
             ))}
           </section>
-          <Protocols />
+          <Protocols compact={protocols.includes('responses')} />
           <div className="stack-sm guide-aside-links">
             <TextLink to="/keys">管理工作空间密钥</TextLink>
             <TextLink to="/chatgpt">ChatGPT 套餐号池</TextLink>
@@ -533,22 +649,23 @@ export function Guide() {
 function PlanGuide() {
   const { workspace } = useWorkspace()
   const { profiles, personal, issue, retry } = usePlans()
-  const keys = workspace.keys.filter((k) => k.active && k.scope === 'chatgpt')
+  const selection = useGuideKey('chatgpt')
+  const { keys } = selection
   const [client, setClient] = useState<PlanClient>('cURL')
   const [selected, setSelected] = useState('')
   const [pin, setPin] = useState('')
   const [, setSearchParams] = useSearchParams()
   const policy = personal?.poolPolicy ?? workspace.user.planPolicy
-  const paused = policy === 'pool_pause' && profiles.some((p) => p.pool?.paused)
-  const eligible = profiles.filter((p) => p.pool && poolModels([p], workspace.lines, policy).length)
-  const missingPin = !!pin && !eligible.some((p) => p.id === pin)
-  const models = paused
-    ? []
-    : poolModels(
-        eligible.filter((p) => !pin || p.id === pin),
-        workspace.lines,
-        policy,
-      )
+  const directory = planCatalog(
+    workspace,
+    selection.missing ? [] : profiles,
+    policy,
+    selection.active,
+  )
+  const { paused, entries } = directory
+  const pinned = entries.find((entry) => entry.profile.id === pin)
+  const missingPin = !!pin && !pinned
+  const models = pin ? (pinned?.models ?? []) : directory.models
   const model = models.includes(selected) ? selected : (models[0] ?? '')
   return (
     <>
@@ -620,16 +737,17 @@ function PlanGuide() {
                 <span className="badge">{personal.remote ? '远程已启用' : '仅限本机'}</span>
               </div>
               <small className="guide-note">
-                {paused ? 0 : eligible.length} 个已入池可用账号 · {keys.length} 把已启用的套餐密钥
+                {entries.length} 个已入池可用账号 · {keys.length} 把已启用的套餐密钥
               </small>
+              <GuideKey {...selection} />
               {(!keys.length || !model) && (
                 <div className="warning">
                   {paused
                     ? '套餐号池已暂停，请先核对账号权限和用量。'
                     : missingPin
-                      ? '指定账号不可用，请检查绑定线路和号池状态，或手动选择其他账号。'
+                      ? '指定账号不可用，请检查密钥权限、绑定线路和号池状态，或手动选择其他账号。'
                       : !model
-                        ? '在「我的号池」核对线路、完成主授权和模型质检，再选择「加入套餐号池」。'
+                        ? '请核对密钥权限和渠道出口要求，在「我的号池」完成主授权、模型质检和入池。'
                         : ''}
                   {!keys.length && ' 请创建一把 ChatGPT 套餐密钥。'}
                 </div>
@@ -639,14 +757,14 @@ function PlanGuide() {
                 <Select
                   label="选择账号"
                   value={pin}
-                  disabled={paused || !eligible.length}
+                  disabled={!entries.length && !pin}
                   onChange={setPin}
                   options={[
-                    { value: '', label: '按模型轮流分配' },
+                    { value: '', label: '按渠道策略分配' },
                     ...(missingPin
                       ? [{ value: pin, label: '指定账号不可用', disabled: true }]
                       : []),
-                    ...eligible.map((p) => ({
+                    ...entries.map(({ profile: p }) => ({
                       value: p.id,
                       label: p.label + ' · ' + p.email,
                     })),
@@ -668,9 +786,9 @@ function PlanGuide() {
                 />
               </div>
               <small className="guide-note">
-                套餐请求经绑定的 ISP 发出。未绑定时由本机直连 OpenAI。指定账号时，示例会用{' '}
-                <code>X-RouterAPI-Profile</code>{' '}
-                固定该账号。该请求头只在本机使用，不改变密钥的权限范围。
+                套餐请求经已确认的 ISP 发出。渠道允许直连时，未绑定线路的账号由运行 RouterAPI
+                的主机直连 OpenAI。指定账号时，示例会用 <code>X-RouterAPI-Profile</code>{' '}
+                固定该账号。账号仍须符合密钥权限和渠道策略。
               </small>
               <div className="row wrap guide-plan-links">
                 <Link className="btn small" to="/accounts">

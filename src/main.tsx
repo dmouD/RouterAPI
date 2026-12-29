@@ -2,7 +2,7 @@ import './styles/themes.css'
 import './styles/base.css'
 import './styles/demo.css'
 import './styles/shell.css'
-import { lazy, StrictMode, Suspense } from 'react'
+import { lazy, StrictMode, Suspense, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { WorkspaceProvider, useSession } from './components/Workspace'
@@ -10,11 +10,6 @@ import { Shell } from './components/Shell'
 import { Guide } from './pages/Guide'
 import { Dashboard } from './pages/Dashboard'
 import { LoadingBlock } from './components/ui'
-import { ChatGPTPage } from './pages/ChatGPT'
-import { Accounts } from './pages/Accounts'
-import { Keys } from './pages/Keys'
-import { Usage } from './pages/Usage'
-import { Benchmark } from './pages/Benchmark'
 import { Login } from './pages/Login'
 import { Invite } from './pages/Invite'
 import { Changelog } from './pages/Changelog'
@@ -22,7 +17,22 @@ import { Settings } from './pages/Settings'
 import { Tutorial } from './pages/Tutorial'
 import './styles/motion.css'
 
-const ProxyPage = lazy(async () => ({ default: (await import('./pages/Proxy')).ProxyPage }))
+function loadPage(label: string, load: () => Promise<ComponentType>) {
+  const Page = lazy(async () => ({ default: await load() }))
+  return (
+    <Suspense fallback={<LoadingBlock label={'正在加载' + label} />}>
+      <Page />
+    </Suspense>
+  )
+}
+
+const proxy = loadPage(' ISP 监控', async () => (await import('./pages/Proxy')).ProxyPage)
+const channels = loadPage('渠道', async () => (await import('./pages/Channels')).Channels)
+const accounts = loadPage('号池', async () => (await import('./pages/Accounts')).Accounts)
+const chatgpt = loadPage(' ChatGPT 套餐', async () => (await import('./pages/ChatGPT')).ChatGPTPage)
+const keys = loadPage(' API 密钥', async () => (await import('./pages/Keys')).Keys)
+const usage = loadPage('使用记录', async () => (await import('./pages/Usage')).Usage)
+const benchmark = loadPage('智商测试', async () => (await import('./pages/Benchmark')).Benchmark)
 
 function App() {
   const {
@@ -47,19 +57,13 @@ function App() {
       >
         <Route path="/guide" element={<Guide />} />
         <Route index element={<Dashboard />} />
-        <Route
-          path="/proxy"
-          element={
-            <Suspense fallback={<LoadingBlock label="正在加载 ISP 监控" />}>
-              <ProxyPage />
-            </Suspense>
-          }
-        />
-        <Route path="/chatgpt" element={<ChatGPTPage />} />
-        <Route path="/accounts" element={<Accounts />} />
-        <Route path="/keys" element={<Keys />} />
-        <Route path="/usage" element={<Usage />} />
-        <Route path="/iq-test" element={<Benchmark />} />
+        <Route path="/proxy" element={proxy} />
+        <Route path="/chatgpt" element={chatgpt} />
+        <Route path="/accounts" element={accounts} />
+        <Route path="/channels" element={channels} />
+        <Route path="/keys" element={keys} />
+        <Route path="/usage" element={usage} />
+        <Route path="/iq-test" element={benchmark} />
         <Route path="/invite" element={<Invite />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/changelog" element={<Changelog />} />

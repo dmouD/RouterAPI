@@ -21,13 +21,55 @@ export function requireThat(
 }
 
 export function endpoint(raw: string) {
-  const url = new URL(raw)
+  const url = URL.parse(raw)
   requireThat(
-    url.protocol === 'https:' && !url.username && !url.password && !url.hash,
+    url && url.protocol === 'https:' && !url.username && !url.password && !url.href.includes('#'),
     500,
     '上游和出口检测地址需要使用 HTTPS',
   )
   return url.href.replace(/\/$/, '')
+}
+
+function upstreamEndpoint(raw: string) {
+  requireThat(
+    /^https:\/\/[^/@\s\\?#\p{Cc}]+(?:\/[^\s\\?#\p{Cc}]*)?$/iu.test(raw),
+    500,
+    '上游入口必须是 HTTPS 地址，不能带凭据、查询参数或片段',
+  )
+  return endpoint(raw)
+}
+
+export const defaultUpstreamName = '默认上游'
+const upstreamList = z.array(
+  z.strictObject({
+    id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+    name: z.string().trim().min(1).max(64),
+    url: z.string(),
+  }),
+)
+export type UpstreamConfig = z.infer<typeof upstreamList>[number]
+
+function parseUpstreams(raw?: string): UpstreamConfig[] {
+  if (!raw?.trim()) return []
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    throw new Problem(500, 'ROUTER_UPSTREAMS 必须是 JSON 数组')
+  }
+  const parsed = upstreamList.safeParse(value)
+  requireThat(parsed.success, 500, 'ROUTER_UPSTREAMS 需要包含有效的 id、name 和 url')
+  const ids = new Set(['default', 'chatgpt'])
+  const names = new Set([defaultUpstreamName])
+  return parsed.data.map(({ id, name, url }) => {
+    const key = id.toLowerCase()
+    requireThat(!ids.has(key), 500, 'ROUTER_UPSTREAMS 的 id 重复或使用了保留名称')
+    ids.add(key)
+    const label = name.toLowerCase().replace(/\s+/g, ' ')
+    requireThat(!names.has(label), 500, 'ROUTER_UPSTREAMS 的显示名称重复或使用了默认上游名称')
+    names.add(label)
+    return { id, name, url: upstreamEndpoint(url) }
+  })
 }
 
 const rates = z.record(
@@ -86,6 +128,7 @@ export interface Config {
   allowRemotePlan: boolean
   trustRealIp: boolean
   upstream: string
+  upstreams?: UpstreamConfig[]
   checkUrl: string
   trustedProxies: string[]
   proxyCore?: ProxyCoreConfig
@@ -332,8 +375,8 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Config {
         : '公网访问请指定完整 HTTPS 源，不含路径；如需明文 HTTP 请显式设置 ROUTER_ALLOW_INSECURE_HTTP=1',
     )
   }
-  const upstream = endpoint(env.ROUTER_UPSTREAM_BASE_URL || 'https://api.openai.com/v1')
-  requireThat(!new URL(upstream).search, 500, '上游入口不能带查询参数')
+  const upstream = upstreamEndpoint(env.ROUTER_UPSTREAM_BASE_URL || 'https://api.openai.com/v1')
+  const upstreams = parseUpstreams(env.ROUTER_UPSTREAMS)
   const directory = resolve(env.ROUTER_DATA_DIR || '.routerapi')
   for (const path of ['src', 'dist', 'node_modules']) {
     const root = resolve(path)
@@ -350,6 +393,7 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Config {
     allowInsecureHttp,
     allowRemotePlan,
     upstream,
+    upstreams,
     trustRealIp: env.ROUTER_TRUST_REAL_IP === '1',
     checkUrl: endpoint(env.ROUTER_CHECK_URL || 'https://api.ipify.org?format=json'),
     trustedProxies:

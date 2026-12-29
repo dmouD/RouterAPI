@@ -12,6 +12,7 @@ test('架构文档列出本地管理和网关接口，区分外部 OAuth 地址'
     'app',
     'auth',
     'benchmark',
+    'channels',
     'resources',
     'gateway',
     'chatgpt/router',

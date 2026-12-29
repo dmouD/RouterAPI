@@ -10,8 +10,15 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { usePlans } from '../components/usePlans'
-import { planOutlet, poolModels, type PlanProfile } from '../lib/chatgpt'
-import { availableAccounts, readySteps, selectOutlet, type Line } from '../lib/workspace'
+import { planOutlet, type PlanProfile } from '../lib/chatgpt'
+import { guideAccounts, planCatalog } from '../lib/key-permissions'
+import {
+  channelAllowsOutlet,
+  keyModels,
+  readySteps,
+  selectOutlet,
+  type Workspace,
+} from '../lib/workspace'
 import { useWorkspace } from '../components/Workspace'
 import { Choices, LoadingBlock, LoadError, Refresh, TextLink, RouterArt } from '../components/ui'
 import '../styles/dashboard.css'
@@ -26,8 +33,8 @@ const apiSteps = [
 const planSteps = [
   ['授权 ChatGPT', '确认套餐权限', '/accounts'],
   ['模型质检', '验证模型可用性', '/accounts'],
-  ['加入套餐号池', '开启本机调度', '/accounts'],
-  ['创建套餐密钥', '用于本机调用', '/keys?scope=chatgpt'],
+  ['加入套餐号池', '选择套餐渠道', '/accounts'],
+  ['创建套餐密钥', '授权渠道和模型', '/keys?scope=chatgpt'],
 ] as const
 
 const scopeItems = ['API Key', '套餐 API'] as const
@@ -44,14 +51,24 @@ function formatCount(n: number) {
   return n >= 10000000 ? compact.format(n) : n.toLocaleString('zh-CN')
 }
 
-function planStatus(p: PlanProfile, lines: Line[], paused: boolean) {
+function planStatus(
+  p: PlanProfile,
+  workspace: Workspace,
+  directory: ReturnType<typeof planCatalog>,
+) {
   if (p.status === 'signed_out') return '已退出'
   if (p.status === 'identity') return '仅身份'
-  if (planOutlet(p, lines).issue) return '请核对 ISP'
+  if (planOutlet(p, workspace.lines).issue) return '请核对 ISP'
   if (!p.pool) return '未入池'
   if (p.pool.paused) return '调度暂停'
-  if (!poolModels([p], lines).length) return '待质检'
-  return paused ? '号池暂停' : '可用'
+  if (!p.checks?.some((c) => c.status === 200)) return '待质检'
+  const channel = workspace.channels.find(
+    (c) => c.scope === 'chatgpt' && c.accountIds.includes(p.id),
+  )
+  if (!channel?.enabled) return '渠道不可用'
+  if (directory.blocked.includes(channel)) return '渠道暂停'
+  if (!channelAllowsOutlet(channel, p, workspace.lines)) return '出口不符'
+  return directory.entries.some((entry) => entry.profile.id === p.id) ? '可用' : '无可用模型'
 }
 
 function statusTone(status: string) {
@@ -87,11 +104,9 @@ export function Dashboard() {
   const plan = profiles.length > 0 && !w.accounts.length
   const total = w.accounts.length + profiles.length
   const policy = personal?.poolPolicy ?? w.user.planPolicy
-  const paused = policy === 'pool_pause' && profiles.some((p) => p.pool?.paused)
-  const usable = paused
-    ? 0
-    : profiles.filter((p) => poolModels([p], w.lines, policy).length > 0).length
-  const available = availableAccounts(w).length + usable
+  const directory = planCatalog(w, profiles, policy)
+  const api = guideAccounts(w)
+  const available = api.length + directory.entries.length
   const accounts = [
     ...profiles.slice(0, 5).map((p) => ({
       id: p.id,
@@ -101,15 +116,24 @@ export function Dashboard() {
         : personal?.remote
           ? '服务器直连'
           : '本机直连',
-      status: planStatus(p, w.lines, paused),
+      status: planStatus(p, w, directory),
     })),
     ...w.accounts.slice(0, Math.max(0, 5 - profiles.length)).map((a) => {
       const outlet = selectOutlet(a, w.lines)
+      const channel = w.channels.find((c) => c.id === a.channelId)
+      const status = () => {
+        if (a.status !== '正常') return a.status
+        if (!outlet) return '请核对 ISP'
+        if (!channel?.enabled) return '渠道不可用'
+        if (!channelAllowsOutlet(channel, a, w.lines)) return '出口不符'
+        if (a.cooldown > Date.now()) return '冷却中'
+        return api.some((account) => account.id === a.id) ? '可用' : '无可用模型'
+      }
       return {
         id: a.id,
         name: a.name,
         outlet: outlet?.name ?? '线路不可用',
-        status: a.status === '正常' ? (outlet ? '可用' : '请核对 ISP') : a.status,
+        status: status(),
       }
     }),
   ]
@@ -122,8 +146,10 @@ export function Dashboard() {
     ? [
         profiles.some((p) => p.status === 'ready'),
         profiles.some((p) => p.status === 'ready' && p.checks?.some((c) => c.status === 200)),
-        usable > 0,
-        w.keys.some((k) => k.scope === 'chatgpt' && k.active),
+        directory.entries.length > 0,
+        w.keys.some(
+          (k) => k.scope === 'chatgpt' && k.active && keyModels(w.channels, k).length > 0,
+        ),
       ]
     : readySteps(w)
   const first = completed.indexOf(false)

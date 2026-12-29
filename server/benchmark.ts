@@ -1,7 +1,7 @@
 import { job, benchmarkNames, type Job } from '../src/lib/workspace.ts'
 import { benchmarks } from '../src/lib/benchmarks.ts'
 import { hour, Problem, requireThat } from './config.ts'
-import { keyById, ready, schedule, type APIKey, type JobRow } from './repository.ts'
+import { keyById, schedule, type APIKey, type JobRow } from './repository.ts'
 import { textContent } from './meter.ts'
 import type { Gateway } from './gateway.ts'
 import { id } from './store.ts'
@@ -12,7 +12,7 @@ export const benchmarkTextLimit = 100000
 function checkApi(gateway: Gateway, key: APIKey, input: Job) {
   requireThat(key.scope === 'api', 403, '套餐密钥不能用于定时测试')
   requireThat(
-    key.active && ready(gateway.db, key.owner).some((a) => a.models.includes(input.model)),
+    key.active && gateway.apiModels(key).includes(input.model),
     409,
     '请检查密钥与上游模型是否可用',
   )

@@ -29,6 +29,7 @@ import {
   type PlanProfile,
 } from '../lib/chatgpt'
 import { formatCheckTime } from '../lib/connection'
+import { channelAllowsOutlet } from '../lib/workspace'
 import logo from '../assets/chatgpt-logo-white.svg'
 import '../styles/chatgpt.css'
 
@@ -167,6 +168,9 @@ export function ChatGPTPage() {
   const remote = !!state?.remote
   const current = state?.profiles.find((p) => p.active)
   const outlet = current && planOutlet(current, workspace.lines, remote)
+  const channel =
+    current?.pool &&
+    workspace.channels.find((c) => c.scope === 'chatgpt' && c.accountIds.includes(current.id))
   const load = useCallback(async () => {
     const turn = ++seq.current
     try {
@@ -449,8 +453,21 @@ export function ChatGPTPage() {
                             : '已加入套餐号池'
                           : '未加入号池'}
                       </small>
+                      {channel && (
+                        <small>
+                          {channel.name}
+                          {!channel.enabled
+                            ? ' · 渠道停用'
+                            : !channelAllowsOutlet(channel, current, workspace.lines)
+                              ? ' · 出口不符合渠道要求'
+                              : ''}
+                        </small>
+                      )}
                     </div>
-                    <Link to="/accounts" className="btn small">
+                    <Link
+                      to={'/accounts?profile=' + encodeURIComponent(current.id)}
+                      className="btn small"
+                    >
                       管理号池
                     </Link>
                   </div>
@@ -541,7 +558,7 @@ export function ChatGPTPage() {
                     <b>应用可用额度</b>
                     <small>
                       应用实际可用额度请在 ChatGPT
-                      用量页核对。达到限额后会暂停发送，不自动切换其他账号或 API Key。
+                      用量页核对。本页对话达到限额后会暂停发送，不自动切换其他账号或 API Key。
                     </small>
                   </div>
                   <Link className="btn small" to="/usage">

@@ -65,6 +65,7 @@ export type RateSample = z.infer<typeof rateSample>
 const account = z.object({
   ...routeFields,
   id: str,
+  channelId: str,
   name: str,
   lineId: str,
   plan: z.enum(plans),
@@ -78,6 +79,39 @@ const account = z.object({
   samples: z.array(rateSample),
 })
 const keyScope = z.enum(['api', 'chatgpt'])
+export type KeyScope = z.infer<typeof keyScope>
+export const channelOrders = ['inherit', 'least_concurrent', ...planPoolOrders] as const
+export const channelPolicies = ['inherit', ...planPoolPolicies] as const
+export const channelProtocols = ['responses', 'chat_completions', 'chatgpt'] as const
+export const channelOutletPolicies = ['inherit', 'bound', 'primary', 'backup'] as const
+export function defaultChannelId(scope: KeyScope) {
+  return scope === 'api' ? 'default-api' : 'default-chatgpt'
+}
+const channel = z.object({
+  id: str,
+  name: str,
+  scope: keyScope,
+  upstreamId: str,
+  protocol: z.enum(channelProtocols),
+  enabled: bool,
+  priority: num,
+  weight: num,
+  maxConcurrency: num,
+  models: z.array(str),
+  order: z.enum(channelOrders),
+  policy: z.enum(channelPolicies),
+  outletPolicy: z.enum(channelOutletPolicies),
+  accountIds: z.array(str),
+  availableModels: z.array(str),
+  inFlight: num,
+  requests: num,
+  tokens: num,
+})
+export type Channel = z.infer<typeof channel>
+export type ChannelOrder = Channel['order']
+export type ChannelPolicy = Channel['policy']
+const upstream = z.object({ id: str, name: str, host: str })
+export type Upstream = z.infer<typeof upstream>
 const key = z.object({
   id: str,
   name: str,
@@ -85,9 +119,14 @@ const key = z.object({
   createdAt: num,
   hint: str,
   scope: keyScope,
+  channelIds: z.array(str),
+  models: z.array(str),
+  maxConcurrency: num,
 })
 const usage = z.object({
   id: str,
+  channelId: z.optional(z.nullable(str)),
+  channelName: z.optional(z.nullable(str)),
   lineId: z.optional(z.nullable(str)),
   keyId: str,
   keyName: str,
@@ -137,6 +176,8 @@ const data = z.object({
   }),
   lines: z.array(line),
   accounts: z.array(account),
+  channels: z.array(channel),
+  upstreams: z.array(upstream),
   keys: z.array(key),
   history: z.array(usage),
   invite: str,
@@ -180,6 +221,24 @@ export type ApiKey = z.infer<typeof key>
 export type Usage = z.infer<typeof usage>
 export type Job = z.infer<typeof job>
 
+export function allowsModel(models: readonly string[], model: string) {
+  return models.length === 0 || models.includes(model)
+}
+
+export function keyModels(
+  channels: readonly Channel[],
+  key: Pick<ApiKey, 'channelIds' | 'scope' | 'models'>,
+) {
+  const models = new Set<string>()
+  for (const ch of channels) {
+    if (!ch.enabled || ch.scope !== key.scope || !key.channelIds.includes(ch.id)) continue
+    for (const model of ch.availableModels) {
+      if (allowsModel(ch.models, model) && allowsModel(key.models, model)) models.add(model)
+    }
+  }
+  return [...models]
+}
+
 export function isPlanTask(task: Usage['task']) {
   return task.startsWith('ChatGPT ')
 }
@@ -215,6 +274,19 @@ export function selectOutlet<T extends { id: string; healthy: boolean | number; 
 export function availableAccounts(w: Pick<Workspace, 'lines' | 'accounts'>) {
   return w.accounts.filter((a) => a.status === '正常' && selectOutlet(a, w.lines))
 }
+// 渠道只筛选账号已选定的出口，不能绕过主备策略、可用性或确认 IP 的核对。
+export function channelAllowsOutlet(
+  channel: Pick<Channel, 'scope' | 'outletPolicy'>,
+  binding: OutletBinding | null | undefined,
+  lines: readonly { id: string; healthy: boolean | number; exitIp: string }[],
+) {
+  if (!binding?.lineId) return channel.scope === 'chatgpt' && channel.outletPolicy === 'inherit'
+  const route = selectOutlet(binding, lines)
+  if (!route) return false
+  if (channel.outletPolicy === 'primary') return route.id === binding.lineId
+  if (channel.outletPolicy === 'backup') return route.id === binding.backupLineId
+  return channel.outletPolicy === 'inherit' || channel.outletPolicy === 'bound'
+}
 export function catalog(
   accounts: Pick<Account, 'id' | 'status' | 'models' | 'probeModel'>[],
   scope: string,
@@ -224,10 +296,19 @@ export function catalog(
   return [...new Set([...proven, ...active.flatMap((a) => a.models)])]
 }
 export function readySteps(w: Workspace) {
+  const channels = w.channels.filter(
+    (c) =>
+      c.scope === 'api' &&
+      c.enabled &&
+      c.availableModels.length &&
+      w.accounts.some(
+        (a) => a.channelId === c.id && a.status === '正常' && channelAllowsOutlet(c, a, w.lines),
+      ),
+  )
   return [
     w.lines.some((l) => l.healthy),
     w.accounts.length > 0,
-    availableAccounts(w).length > 0,
-    w.keys.some((k) => k.active && k.scope === 'api'),
+    channels.length > 0,
+    w.keys.some((k) => k.active && k.scope === 'api' && keyModels(channels, k).length > 0),
   ]
 }
