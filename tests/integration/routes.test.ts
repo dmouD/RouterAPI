@@ -41,6 +41,28 @@ async function invoke(body: object = {}, status = 200) {
   return response.text()
 }
 
+it('渠道筛选当前 ISP 出口，不能强制绕过账号自己的线路选择或备用 IP 核对', async () => {
+  const bind = async (outletPolicy: string) =>
+    member.call('/api/channels/edit', { id: 'default-api', name: '有线路约束', outletPolicy })
+  await update()
+  await bind('backup')
+  expect((await member.state()).channels[0].availableModels).toEqual([])
+  const before = app.apiRoutes.length
+  await invoke({}, 503)
+  expect(app.apiRoutes).toHaveLength(before)
+  await update({ policy: 'backup' })
+  expect((await member.state()).channels[0].availableModels).toContain('test-model')
+  await invoke()
+  expect(app.apiRoutes.at(-1)).toBe(2)
+  await bind('primary')
+  await invoke({}, 503)
+  await bind('bound')
+  app.exit.ip = '203.0.113.100'
+  await member.call('/api/lines/recheck', { id: backupLineId })
+  await invoke({}, 503)
+  expect(app.apiRoutes).toHaveLength(before + 1)
+})
+
 it('仅本人能确认主备线路，保存前复检备用出口，换绑和解除后更新删除保护', async () => {
   const guest = client(app.base)
   await guest.call('/api/register', {

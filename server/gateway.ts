@@ -7,8 +7,9 @@ import { digest, type Store } from './store.ts'
 import { clientIp, json, readJson } from './http.ts'
 import {
   accounts,
+  currentKey,
+  keyByHash,
   routedLine,
-  ready,
   storedLine,
   upstreamKey,
   type APIKey,
@@ -19,7 +20,15 @@ import { through, readUpstream } from './transport.ts'
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { measure, type Trace } from './meter.ts'
 import type { PlanPool } from './chatgpt/pool.ts'
-import { catalog, type Job } from '../src/lib/workspace.ts'
+import { allowsModel, type Job } from '../src/lib/workspace.ts'
+import { permittedChannels } from './channels.ts'
+import { apiGroups } from './channel-catalog.ts'
+import type { ChannelTraffic } from './channel-routing.ts'
+import { upstreamUrl } from './upstreams.ts'
+import { PlanSessions } from './chatgpt/plan-sessions.ts'
+import { safeSessionId } from './chatgpt/inference.ts'
+import { chatRequest, chatResult } from './chat-completions.ts'
+import { streamChat } from './chat-stream.ts'
 
 const requestSchema = z.object({
   model: modelField,
@@ -27,6 +36,7 @@ const requestSchema = z.object({
   stream: z.boolean().optional(),
   reasoning: z.object({ effort: z.string().max(32).optional() }).nullish(),
   previous_response_id: z.string().max(512).nullish(),
+  prompt_cache_key: z.string().max(512).nullish(),
 })
 const resultStatus = z.object({
   status: z.string().optional(),
@@ -115,7 +125,16 @@ export class Gateway {
   cursors = new Map<string, number>()
   private plans: PlanPool
   private egress: EgressRuntime
-  constructor(db: Store, config: Config, plans: PlanPool, egress: EgressRuntime) {
+  private traffic: ChannelTraffic
+  private sessions = new PlanSessions()
+  constructor(
+    db: Store,
+    config: Config,
+    plans: PlanPool,
+    egress: EgressRuntime,
+    traffic: ChannelTraffic,
+  ) {
+    this.traffic = traffic
     this.plans = plans
     this.egress = egress
     this.db = db
@@ -124,12 +143,11 @@ export class Gateway {
 
   async handle(req: IncomingMessage, res: ServerResponse, path: string) {
     const token = /^Bearer (rp-[a-zA-Z0-9_-]{43})$/i.exec(req.headers.authorization ?? '')?.[1]
-    const key =
-      token && this.db.one<APIKey>('SELECT * FROM keys WHERE hash=? AND active=1', digest(token))
+    const key = token && keyByHash(this.db, digest(token))
     requireThat(key, 401, '需要有效的工作空间 API 密钥')
     if (key.scope === 'chatgpt') return this.plans.handle(key, req, res, path)
     if (req.method === 'GET' && path === '/v1/models') {
-      const ids = catalog(ready(this.db, key.owner), '')
+      const ids = this.apiModels(key)
       return json(res, {
         object: 'list',
         data: ids.map((id) => ({ object: 'model', id, owned_by: 'private_pool' })),
@@ -151,6 +169,12 @@ export class Gateway {
         endpoint: path,
         ip: clientIp(this.config, req),
         res,
+        sessionId:
+          safeSessionId(req.headers['session-id']) ??
+          safeSessionId(req.headers.session_id) ??
+          safeSessionId(req.headers['x-session-id']) ??
+          safeSessionId(req.headers['thread-id']) ??
+          safeSessionId(req.headers.thread_id),
         signal: controller.signal,
       })
     } finally {
@@ -158,33 +182,76 @@ export class Gateway {
     }
   }
 
-  private candidates(owner: string, model: string, previous?: string | null) {
-    const pool = ready(this.db, owner)
-    const eligible = pool.filter((a) => a.models.includes(model))
+  apiModels(key: APIKey) {
+    const groups = apiGroups(this.db, key.owner, permittedChannels(this.db, key))
+    return [
+      ...new Set(groups.flatMap((g) => g.models).filter((model) => allowsModel(key.models, model))),
+    ]
+  }
+
+  private candidates(
+    key: APIKey,
+    model: string,
+    raw: unknown,
+    endpoint: string,
+    previous?: string | null,
+  ) {
+    const { owner } = key
+    let channels = permittedChannels(this.db, key, model)
+    const pool = apiGroups(this.db, owner, channels).flatMap((g) => g.accounts)
+    let eligible = pool.filter((a) => a.models.includes(model))
+    let converted: ReturnType<typeof chatRequest> | undefined
+    // 在选择渠道之前校验能力。不能把附件等无法转换的输入简化后发送，或发出请求后才跨协议重试。
+    const native = channels.filter((c) => c.protocol === 'responses')
+    if (native.length !== channels.length) {
+      try {
+        requireThat(
+          !previous && endpoint === '/v1/responses',
+          400,
+          'Chat Completions 渠道不支持前序响应或 Compact，请使用原生 Responses 渠道',
+        )
+        converted = chatRequest(raw)
+      } catch (error) {
+        if (!(error instanceof Problem) || !native.length) throw error
+        channels = native
+        const supported = eligible.filter((a) => native.some((c) => c.id === a.channelId))
+        if (!previous && eligible.length && !supported.length) throw error
+        eligible = supported
+      }
+    }
     if (previous) {
-      const pinned = this.db.one<{ accountId: string }>(
-        'SELECT accountId FROM bindings WHERE owner=? AND response=?',
-        owner,
-        previous,
-      )
-      const match = eligible.find((a) => a.id === pinned?.accountId)
+      const pinned = this.db
+        .all<{ accountId: string; channelId: string }>(
+          `SELECT b.accountId,a.channelId FROM bindings b JOIN accounts a ON a.id=b.accountId AND a.owner=b.owner
+          WHERE b.owner=? AND b.response=?`,
+          owner,
+          previous,
+        )
+        .filter((b) => key.channelIds.includes(b.channelId))
+      requireThat(pinned.length <= 1, 409, '前序响应对应多个账号，请限定密钥的渠道或开启新对话')
+      const match = eligible.find((a) => a.id === pinned[0]?.accountId)
       requireThat(match, 409, '前序响应不存在或其绑定账号不可用，请开启新对话')
-      return [match]
+      eligible = [match]
     }
     if (
       !eligible.length &&
       pool.length &&
-      !accounts(this.db, owner).some((a) => a.models.includes(model))
-    ) {
+      !accounts(this.db, owner).some(
+        (a) => channels.some((c) => c.id === a.channelId) && a.models.includes(model),
+      )
+    )
       throw new Problem(400, '请求的模型不在当前工作空间的模型目录中')
-    }
     requireThat(eligible.length, 503, '私人池暂无可调度该模型的账号')
-    const cursorKey = owner + ':' + model
-    const start = (this.cursors.get(cursorKey) ?? 0) % eligible.length
-    this.cursors.set(cursorKey, (start + 1) % eligible.length)
-    return eligible.slice(start).concat(eligible.slice(0, start))
+    return {
+      eligible,
+      converted,
+      channels: channels.filter((c) => eligible.some((a) => a.channelId === c.id)),
+    }
   }
 
+  private membership(account: SavedAccount) {
+    return account.channelId + ':' + account.id + ':' + digest(account.sealed)
+  }
   private suspend(account: SavedAccount, status: number, retryAfter?: string) {
     if (status === 401) {
       this.db.run(
@@ -206,105 +273,167 @@ export class Gateway {
   }
 
   async invoke(
-    key: APIKey,
+    authenticated: APIKey,
     raw: unknown,
     options: {
       endpoint: string
       ip: string
       res?: ServerResponse
       signal?: AbortSignal
+      sessionId?: string
       job?: Job
     },
   ): Promise<unknown> {
+    const key = currentKey(this.db, authenticated)
     requireThat(key.scope === 'api', 403, '套餐密钥不能调用 API Key 账号')
     const payload = requestSchema.parse(raw)
     const { model, previous_response_id: previous } = payload
     const { endpoint, ip, res, job } = options
     const streaming = !!payload.stream
-    const signal = options.signal ?? new AbortController().signal
     requireThat(!streaming || (res && endpoint === '/v1/responses'), 400, '此请求不支持流式输出')
-    const body = Buffer.from(JSON.stringify(raw))
-    const list = this.candidates(key.owner, model, previous)
-    for (const [i, candidate] of list.entries()) {
-      requireThat(
-        this.db.one('SELECT 1 FROM keys WHERE owner=? AND id=? AND active=1', key.owner, key.id),
-        401,
-        '密钥已停用或删除',
-      )
-      const account =
-        i === 0
-          ? candidate
-          : ready(this.db, key.owner).find(
-              (a) =>
-                a.id === candidate.id && a.sealed === candidate.sealed && a.models.includes(model),
-            )
-      if (!account) continue
-      const route = routedLine(this.db, key.owner, account)
-      const trace: Trace = {
-        key,
-        accountName: account.name,
-        model,
-        endpoint,
-        ip,
-        stream: streaming,
-        start: Date.now(),
-        strength: payload.reasoning?.effort ?? '默认',
-        task: job?.task ?? 'API 调用',
-        variant: !!job?.variant,
+    const { channels, eligible, converted } = this.candidates(key, model, raw, endpoint, previous)
+    const session = job
+      ? undefined
+      : this.sessions.get(key.owner, model, options.sessionId ?? payload.prompt_cache_key)
+    const sticky = session?.membership
+      ? eligible.find((a) => this.membership(a) === session.membership)
+      : undefined
+    return this.traffic.run(key, model, channels, sticky?.channelId, async (channel, slot) => {
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, slot.controller.signal])
+        : slot.controller.signal
+      const chat = channel.protocol === 'chat_completions'
+      const upstreamPath = chat ? '/chat/completions' : endpoint.slice(3)
+      const body = Buffer.from(JSON.stringify(chat ? converted : raw))
+      const base = upstreamUrl(this.config, channel.upstreamId)
+      res?.setHeader('x-routerapi-channel', channel.id)
+      let list = eligible.filter((a) => a.channelId === channel.id)
+      const pinned = sticky && channel.order !== 'inherit' ? sticky : undefined
+      if (!previous) {
+        if (channel.order !== 'priority') {
+          const cursorKey = key.owner + ':' + channel.id + ':' + model
+          const start = (this.cursors.get(cursorKey) ?? 0) % list.length
+          if (!pinned) this.cursors.set(cursorKey, (start + 1) % list.length)
+          list = list.slice(start).concat(list.slice(0, start))
+        }
+        if (channel.order === 'least_concurrent')
+          list.sort(
+            (a, b) =>
+              this.traffic.count(key.owner, channel.id, a.id) -
+              this.traffic.count(key.owner, channel.id, b.id),
+          )
+        if (pinned) list = [pinned, ...list.filter((a) => a !== pinned)]
+        if (channel.policy === 'account_pause') list = list.slice(0, 1)
       }
-      let result: unknown
-      let status = 502
-      let lease
-      try {
-        lease = await this.egress.acquire(storedLine(this.db, route), { signal })
-        // 仅在真正准备向模型上游发起请求前才记录线路统计与耗时（排除核心冷启动耗时）。
-        trace.line = { id: route.id }
-        trace.start = Date.now()
-        const up = await through(this.config, lease, this.config.upstream + endpoint.slice(3), {
-          token: upstreamKey(this.db, account),
-          body,
-          signal,
-        })
-        saveLimits(this.db, account, limitsFrom(up.headers, model))
-        // 只在上游明确拒绝请求、尚未返回任何内容时尝试下一账号。网络超时与中断不重放。
-        if ([401, 429, 503].includes(up.statusCode ?? 0)) {
-          status = up.statusCode!
-          this.suspend(account, status, up.headers['retry-after'])
-          if (i + 1 < list.length && !signal.aborted) {
-            up.destroy()
-            continue
+      for (const [i, candidate] of list.entries()) {
+        requireThat(!signal.aborted, 409, '调用已中断')
+        requireThat(
+          this.db.one('SELECT 1 FROM keys WHERE owner=? AND id=? AND active=1', key.owner, key.id),
+          401,
+          '密钥已停用或删除',
+        )
+        const account =
+          i === 0
+            ? candidate
+            : apiGroups(this.db, key.owner, [channel])[0].accounts.find(
+                (a) =>
+                  a.id === candidate.id &&
+                  a.sealed === candidate.sealed &&
+                  a.channelId === channel.id &&
+                  a.models.includes(model),
+              )
+        if (!account) continue
+        const route = routedLine(this.db, key.owner, account)
+        slot.accountId = account.id
+        const attempt = session?.begin(this.membership(account), false)
+        const trace: Trace = {
+          key,
+          channelId: channel.id,
+          channelName: channel.name,
+          upstreamId: channel.upstreamId,
+          accountName: account.name,
+          model,
+          endpoint: '/v1' + upstreamPath,
+          ip,
+          stream: streaming,
+          start: Date.now(),
+          strength: payload.reasoning?.effort ?? '默认',
+          task: job?.task ?? 'API 调用',
+          variant: !!job?.variant,
+        }
+        let result: unknown
+        let status = 502
+        let lease
+        try {
+          lease = await this.egress.acquire(storedLine(this.db, route), { signal })
+          requireThat(
+            !signal.aborted &&
+              this.db.one(
+                "SELECT 1 FROM accounts WHERE owner=? AND id=? AND channelId=? AND sealed=? AND status='正常' AND cooldown<=?",
+                key.owner,
+                account.id,
+                channel.id,
+                account.sealed,
+                Date.now(),
+              ),
+            409,
+            '账号或渠道已变更，已取消此次调用',
+          )
+          // 仅在真正准备向模型上游发起请求前才记录线路统计与耗时（排除核心冷启动耗时）。
+          trace.line = { id: route.id }
+          trace.start = Date.now()
+          const up = await through(this.config, lease, base + upstreamPath, {
+            token: upstreamKey(this.db, account),
+            body,
+            signal,
+          })
+          saveLimits(this.db, account, limitsFrom(up.headers, model))
+          // 只在上游明确拒绝请求、尚未返回任何内容时尝试下一账号。网络超时与中断不重放。
+          if ([401, 429, 503].includes(up.statusCode ?? 0)) {
+            status = up.statusCode!
+            this.suspend(account, status, up.headers['retry-after'])
+            if (i + 1 < list.length && !signal.aborted) {
+              up.destroy()
+              continue
+            }
+            if (status !== 401 && res)
+              res.setHeader(
+                'Retry-After',
+                Math.ceil(retryDelay(up.headers['retry-after'], status) / 1000),
+              )
           }
-          if (status !== 401 && res)
-            res.setHeader(
-              'Retry-After',
-              Math.ceil(retryDelay(up.headers['retry-after'], status) / 1000),
-            )
+          if (streaming && up.statusCode === 200 && res) {
+            const handled = chat
+              ? await streamChat(res, up, signal, model)
+              : await stream(res, up, signal)
+            result = handled.result
+            status = handled.status
+            res.end()
+          } else {
+            const reply = await readUpstream(up)
+            requireThat(!signal.aborted, 409, '调用已中断')
+            result = chat ? chatResult(reply.data, model) : reply.data
+            const parsed = resultStatus.safeParse(result).data
+            requireThat(parsed && (parsed.id || parsed.output), 502, '上游未返回 Responses 数据')
+            status = parsed.status === 'failed' || parsed.status === 'incomplete' ? 502 : 200
+            if (res) {
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+              res.end(chat ? JSON.stringify(result) : reply.bytes)
+            } else requireThat(status === 200, 502, '上游未完成生成')
+          }
+          return result
+        } catch (e) {
+          status = signal.aborted ? 499 : e instanceof Problem ? e.status : 502
+          if (slot.controller.signal.aborted)
+            throw new Problem(409, '账号、密钥或渠道已变更，调用已中断')
+          throw e
+        } finally {
+          attempt?.finish(status === 200)
+          lease?.release()
+          measure(this.db, this.config, trace, status, result, chat ? undefined : account)
         }
-        if (streaming && up.statusCode === 200 && res) {
-          const handled = await stream(res, up, signal)
-          result = handled.result
-          status = handled.status
-          res.end()
-        } else {
-          const reply = await readUpstream(up)
-          result = reply.data
-          const parsed = resultStatus.safeParse(result).data
-          requireThat(parsed && (parsed.id || parsed.output), 502, '上游未返回 Responses 数据')
-          status = parsed.status === 'failed' || parsed.status === 'incomplete' ? 502 : 200
-          if (res) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-            res.end(reply.bytes)
-          } else requireThat(status === 200, 502, '上游未完成生成')
-        }
-        return result
-      } catch (e) {
-        status = signal.aborted ? 499 : e instanceof Problem ? e.status : 502
-        throw e
-      } finally {
-        lease?.release()
-        measure(this.db, this.config, trace, status, result, account)
       }
-    }
-    throw new Problem(503, '没有可调度账号')
+      throw new Problem(503, '没有可调度账号')
+    })
   }
 }

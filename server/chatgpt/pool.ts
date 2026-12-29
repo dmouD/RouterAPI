@@ -5,19 +5,27 @@ import { benchmarkRequest, benchmarkTextLimit } from '../benchmark.ts'
 import { idField, modelField, Problem, requireThat, type Config } from '../config.ts'
 import { clientIp, json, planAccess, readJson } from '../http.ts'
 import { measure, textContent, type LineAttempt } from '../meter.ts'
-import { lineStates, routedLine, type APIKey } from '../repository.ts'
-import { decayTokens, orderPlanSeats, type PlanSeatInput } from '../../src/lib/plan-scheduler.ts'
+import { currentKey, routedLine, type APIKey } from '../repository.ts'
+import { listChannels, permittedChannels } from '../channels.ts'
+import { planGroups, type PlanGroup, type PlanMember } from '../channel-catalog.ts'
+import type { ChannelTraffic } from '../channel-routing.ts'
 import {
-  selectOutlet,
+  decayTokens,
+  inspectSeatQuota,
+  orderPlanSeats,
+  type PlanSeatInput,
+} from '../../src/lib/plan-scheduler.ts'
+import {
+  allowsModel,
+  defaultChannelId,
   type Job,
-  type OutletBinding,
   type PlanPoolOrder,
   type PlanPoolPolicy,
 } from '../../src/lib/workspace.ts'
 import { id, type Store } from '../store.ts'
 import { PlanError, responses, safeSessionId, safeTurnState, type PlanEvent } from './inference.ts'
 import type { Management } from './management.ts'
-import { enabled } from './oauth.ts'
+import { enabled, ExpiredGrant } from './oauth.ts'
 import { PlanSessions } from './plan-sessions.ts'
 import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
@@ -225,8 +233,6 @@ function parseRequest(body: unknown) {
     input: turns,
   }
 }
-type Member = { profileId: string; membership: string; model: string }
-type Request = { owner: string; profileId: string; keyId: string; controller: AbortController }
 
 // 只返回 Responses 协议的数据，不暴露供应商附带的账号资料、授权头或原始错误正文。
 const resultFields = new Set([
@@ -306,17 +312,38 @@ export class PlanPool {
   private cursor = new Map<string, number>()
   private sessions = new PlanSessions()
   private loads = new Map<string, { tokens: number; at: number }>()
-  private active = new Set<Request>()
-  constructor(db: Store, profiles: Profiles, config: Config, management: Management) {
+  private traffic: ChannelTraffic
+  constructor(
+    db: Store,
+    profiles: Profiles,
+    config: Config,
+    management: Management,
+    traffic: ChannelTraffic,
+  ) {
+    this.traffic = traffic
     this.db = db
     this.profiles = profiles
     this.config = config
     this.management = management
   }
-  set(owner: string, profileId: string, join: boolean) {
+  set(owner: string, profileId: string, join: boolean, requested?: string) {
     this.db.atomic(() => {
       const account = this.profiles.load(owner, profileId)
       if (join) {
+        const prior = this.db.one<{ channelId: string }>(
+          'SELECT channelId FROM chatgpt_pool WHERE owner=? AND profileId=?',
+          owner,
+          profileId,
+        )
+        requireThat(
+          !prior || !requested || requested === prior.channelId,
+          409,
+          '已入池账号请在「渠道管理」中变更所属渠道',
+        )
+        const channelId = prior?.channelId ?? requested ?? defaultChannelId('chatgpt')
+        const channel = listChannels(this.db, owner, 'chatgpt').find((c) => c.id === channelId)
+        requireThat(channel, 404, '未找到指定的套餐渠道')
+        requireThat(channel.enabled, 409, '请先启用目标套餐渠道')
         requireThat(
           account.lockedUntil <= Date.now() && enabled(account.data),
           409,
@@ -329,11 +356,12 @@ export class PlanPool {
           '至少需要一个通过质检的模型才能加入套餐号池',
         )
         this.db.run(
-          `INSERT INTO chatgpt_pool(owner,profileId,membership) VALUES (?,?,?)
+          `INSERT INTO chatgpt_pool(owner,profileId,membership,channelId) VALUES (?,?,?,?)
         ON CONFLICT(profileId) DO UPDATE SET membership=excluded.membership,paused=0 WHERE paused<>0`,
           owner,
           profileId,
           id(),
+          channelId,
         )
       } else this.remove(owner, profileId)
     })
@@ -341,14 +369,9 @@ export class PlanPool {
   remove(owner: string, profileId: string) {
     this.db.run('DELETE FROM chatgpt_pool WHERE owner=? AND profileId=?', owner, profileId)
     this.loads.delete(owner + ':' + profileId)
-    for (const request of this.active)
-      if (request.owner === owner && request.profileId === profileId) request.controller.abort()
-  }
-  stopKey(keyId: string) {
-    for (const request of this.active) if (request.keyId === keyId) request.controller.abort()
+    this.traffic.stopAccount(owner, 'chatgpt', profileId)
   }
   close() {
-    for (const request of this.active) request.controller.abort()
     this.cursor.clear()
     this.sessions.clear()
     this.loads.clear()
@@ -384,20 +407,32 @@ export class PlanPool {
   }
   setOrder(owner: string, order: PlanPoolOrder) {
     this.db.run('UPDATE users SET planOrder=? WHERE id=?', order, owner)
-    this.sessions.clear(owner)
+    this.clearAssignments(owner)
     return { order }
   }
+  private clearAssignments(owner: string, channelId?: string) {
+    const rows = this.db.all<{ membership: string }>(
+      `SELECT p.membership FROM chatgpt_pool p
+       JOIN channels c ON p.channelId=c.id AND p.owner=c.owner
+       WHERE p.owner=? AND ((? IS NULL AND c.accountOrder='inherit') OR c.id=?)`,
+      owner,
+      channelId ?? null,
+      channelId ?? null,
+    )
+    this.sessions.clearMembers(owner, new Set(rows.map((row) => row.membership)))
+  }
   prioritize(owner: string, profileId: string) {
-    this.db.atomic(() => {
-      const member = this.db.one<{ profileId: string }>(
-        'SELECT profileId FROM chatgpt_pool WHERE owner=? AND profileId=?',
+    const channelId = this.db.atomic(() => {
+      const member = this.db.one<{ channelId: string }>(
+        'SELECT channelId FROM chatgpt_pool WHERE owner=? AND profileId=?',
         owner,
         profileId,
       )
       requireThat(member, 409, '请先将该账号加入套餐号池')
       const top = this.db.one<{ max: number | null }>(
-        'SELECT MAX(priority) AS max FROM chatgpt_pool WHERE owner=?',
+        'SELECT MAX(priority) AS max FROM chatgpt_pool WHERE owner=? AND channelId=?',
         owner,
+        member.channelId,
       )
       this.db.run(
         'UPDATE chatgpt_pool SET priority=? WHERE owner=? AND profileId=?',
@@ -405,8 +440,9 @@ export class PlanPool {
         owner,
         profileId,
       )
+      return member.channelId
     })
-    this.sessions.clear(owner)
+    this.clearAssignments(owner, channelId)
   }
   private recentTokens(owner: string, profileId: string, now: number) {
     const entry = this.loads.get(owner + ':' + profileId)
@@ -418,83 +454,69 @@ export class PlanPool {
     const tokens = decayTokens(entry?.tokens ?? 0, entry?.at ?? now, now, responseTokens(data))
     this.loads.set(key, { tokens, at: now })
   }
-  private members(owner: string, policy = this.policy(owner)) {
-    // 整池熔断模式下，任一账号触发限制后停止自动分配，等用户主动处理。
-    if (policy === 'pool_pause') {
-      const paused = this.db.one<{ paused: number }>(
-        'SELECT paused FROM chatgpt_pool WHERE owner=? AND paused<>0 LIMIT 1',
-        owner,
+  private groups(key: APIKey, pin?: string, model?: string) {
+    const channels = permittedChannels(this.db, key, model)
+    const groups = planGroups(this.db, key.owner, channels, this.policy(key.owner))
+      .filter((g) => !pin || g.accountIds.includes(pin))
+      .map((g) => ({
+        ...g,
+        members: g.members.filter(
+          (m) =>
+            allowsModel(key.models, m.model) &&
+            (!model || m.model === model) &&
+            (!pin || pin === m.profileId),
+        ),
+      }))
+    const available = groups.filter((g) => g.members.length)
+    if (available.length) return available
+    const blocked = groups.find((g) => g.blocked)
+    if (blocked && (model || groups.every((g) => g.blocked)))
+      throw new Problem(
+        blocked.blocked === 429 ? 429 : 403,
+        'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
       )
+    if (model) {
+      const paused = groups
+        .flatMap((g) => g.paused)
+        .find((p) => (pin ? p.profileId === pin : p.model === model))
       if (paused)
         throw new Problem(
           paused.paused === 429 ? 429 : 403,
-          'ChatGPT 套餐号池已暂停，请在「我的号池」核对授权和用量后手动处理',
+          pin
+            ? '指定的 ChatGPT 账号已暂停调度，请在「我的号池」核对授权和用量后手动恢复'
+            : '此模型已入池的 ChatGPT 账号均已暂停，请在「我的号池」核对授权和用量后手动恢复',
         )
+      throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
     }
-    const lines = lineStates(this.db, owner)
-    return this.db
-      .all<Member & OutletBinding>(
-        `SELECT p.profileId,p.membership,c.model,b.lineId,b.exitIp,b.backupLineId,b.backupExitIp,b.policy
-      FROM chatgpt_pool p
-      JOIN chatgpt_checks c ON c.profileId=p.profileId AND c.status=200
-      LEFT JOIN chatgpt_lines b ON b.owner=p.owner AND b.profileId=p.profileId
-      WHERE p.owner=? AND p.paused=0
-      ORDER BY p.priority DESC,p.rowid,c.checkedAt DESC`,
-        owner,
-      )
-      .filter((m) => m.lineId == null || selectOutlet(m, lines))
+    return []
+  }
+  private stillEligible(owner: string, group: PlanGroup, candidate: PlanMember) {
+    const [current] = planGroups(this.db, owner, [group.channel], group.policy)
+    return current.members.some(
+      (m) => m.membership === candidate.membership && m.model === candidate.model,
+    )
   }
   private select(
     owner: string,
     model: string,
-    pin: string | undefined,
-    policy: PlanPoolPolicy,
-    order: PlanPoolOrder,
+    group: PlanGroup,
+    pin?: string,
     membership?: string,
   ) {
-    const eligible = this.members(owner, policy).filter(
-      (m) => m.model === model && (!pin || m.profileId === pin),
-    )
-    if (!eligible.length) {
-      if (pin) {
-        const paused = this.db.one<{ paused: number }>(
-          'SELECT paused FROM chatgpt_pool WHERE owner=? AND profileId=? AND paused<>0',
-          owner,
-          pin,
-        )
-        if (paused)
-          throw new Problem(
-            paused.paused === 429 ? 429 : 403,
-            '指定的 ChatGPT 账号已暂停调度，请在「我的号池」核对授权和用量后手动恢复',
-          )
-      } else if (policy !== 'pool_pause') {
-        const paused = this.db.one<{ paused: number }>(
-          `SELECT p.paused FROM chatgpt_pool p
-          JOIN chatgpt_checks c ON c.profileId=p.profileId AND c.status=200
-          WHERE p.owner=? AND c.model=? AND p.paused<>0 LIMIT 1`,
-          owner,
-          model,
-        )
-        if (paused)
-          throw new Problem(
-            paused.paused === 429 ? 429 : 403,
-            '此模型已入池的 ChatGPT 账号均已暂停，请在「我的号池」核对授权和用量后手动恢复',
-          )
-      }
-      throw new Problem(503, '套餐号池暂无此模型可用的账号，请先完成授权、模型质检并加入号池')
-    }
+    const { members: eligible, channel, policy } = group
     if (pin) return [eligible[0]]
+    const order = channel.order === 'inherit' ? this.order(owner) : channel.order
     const sticky = eligible.find((m) => m.membership === membership)
     const now = Date.now()
     let cursor = 0
-    if (order === 'round_robin' && !sticky) {
-      // 只有新会话、原账号不可用或没有会话标识时才推进轮询位置。
-      const key = owner + ':' + model
+    const rotate = order === 'round_robin' || order === 'least_concurrent'
+    if (rotate && !sticky) {
+      const key = owner + ':' + channel.id + ':' + model
       cursor = (this.cursor.get(key) ?? 0) % eligible.length
       this.cursor.set(key, (cursor + 1) % eligible.length)
     }
     const seats: PlanSeatInput[] = eligible.map(({ profileId: id }) =>
-      order === 'round_robin'
+      rotate
         ? { id }
         : {
             id,
@@ -502,7 +524,18 @@ export class PlanPool {
             recentTokens: this.recentTokens(owner, id, now),
           },
     )
-    const ordered = orderPlanSeats(seats, order, now, sticky?.profileId, cursor)
+    const ordered = orderPlanSeats(
+      seats,
+      order === 'least_concurrent' ? 'round_robin' : order,
+      now,
+      sticky?.profileId,
+      cursor,
+    )
+    if (order === 'least_concurrent') {
+      const load = (i: number) =>
+        eligible[i] === sticky ? -1 : this.traffic.count(owner, channel.id, eligible[i].profileId)
+      ordered.sort((a, b) => load(a) - load(b))
+    }
     return (policy === 'failover' ? ordered : ordered.slice(0, 1)).map((i) => eligible[i])
   }
   private checkKey(key: APIKey) {
@@ -522,11 +555,7 @@ export class PlanPool {
     requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
     const pin = idField.optional().parse(req.headers['x-routerapi-profile'])
     if (path === '/v1/models' && req.method === 'GET') {
-      const ids = new Set(
-        this.members(key.owner)
-          .filter((m) => !pin || m.profileId === pin)
-          .map((m) => m.model),
-      )
+      const ids = new Set(this.groups(key, pin).flatMap((g) => g.members.map((m) => m.model)))
       return json(res, {
         object: 'list',
         data: [...ids].map((id) => ({ id, object: 'model', owned_by: 'chatgpt_plan' })),
@@ -545,16 +574,17 @@ export class PlanPool {
     return this.invoke(key, req, res, parseRequest(benchmarkRequest(job)), { job })
   }
   private async invoke(
-    key: APIKey,
+    authenticated: APIKey,
     req: IncomingMessage,
     res: ServerResponse,
     payload: ReturnType<typeof parseRequest>,
     { pin, job }: { pin?: string; job?: never } | { job: Job; pin?: never },
   ) {
-    this.checkKey(key)
+    const key = currentKey(this.db, authenticated)
+    requireThat(key.scope === 'chatgpt', 403, '请使用套餐密钥')
     const { owner } = key
-    const policy = this.policy(owner)
     const { model, stream } = payload
+    const groups = this.groups(key, pin, model)
     // 每次智商测试都是独立请求，不使用浏览器提供的账号、会话或续轮标记。
     const headers: IncomingHttpHeaders = job ? {} : req.headers
     // 账号分配优先采用客户端的会话或线程标识，避免变化的缓存键覆盖稳定的线程。
@@ -570,230 +600,248 @@ export class PlanPool {
       model,
       clientSession ?? threadId ?? payload.prompt_cache_key,
     )
-    const candidates = this.select(
-      owner,
-      model,
-      pin,
-      policy,
-      this.order(owner),
-      session?.membership,
+    const preferred = groups.find((g) =>
+      g.members.some((m) => m.membership === session?.membership),
     )
-    const deadline = AbortSignal.timeout(this.config.timeout)
-    const ip = clientIp(this.config, req)
-    let clientClosed = false
-    const onClose = () => {
-      clientClosed = true
-    }
-    res.once('close', onClose)
-    try {
-      for (const [i, candidate] of candidates.entries()) {
-        const { profileId, membership } = candidate
-        if (i > 0) {
-          this.checkKey(key)
-          // 并发请求可能已经暂停了某个候选账号。先复核，避免用失效候选覆盖新的会话绑定。
-          if (
-            !this.members(owner, policy).some(
-              (m) => m.membership === membership && m.model === model,
-            )
-          ) {
-            if (i + 1 < candidates.length) continue
-            throw new Problem(409, '套餐号池已变更，已取消此次调用')
-          }
-        }
-        const controller = new AbortController()
-        const request = { owner, keyId: key.id, profileId, controller }
-        this.active.add(request)
-        const stop = () => controller.abort()
-        if (clientClosed || res.destroyed) controller.abort()
-        else res.once('close', stop)
-        const signal = AbortSignal.any([controller.signal, deadline])
-        const start = Date.now()
-        let status = 502
-        let result: unknown
-        let line: LineAttempt | undefined
-        let responseTurnState: string | undefined
-        let outputStarted = false
-        let benchmarkText = ''
-        const attempt = session?.begin(membership, !!pin, i === 0 ? turnState : undefined)
-        try {
-          const access = await this.profiles.access(owner, profileId, {
-            membership,
-            signal,
-          })
-          const { network, token } = access
-          line = access.line
-          this.checkKey(key)
-          requireThat(
-            !res.destroyed &&
-              !signal.aborted &&
-              this.members(owner, policy).some(
-                (m) => m.membership === membership && m.model === model,
-              ),
-            409,
-            '套餐号池已变更，已取消此次调用',
-          )
-          const write = async (frame: PlanEvent) => {
-            if (!res.headersSent) {
-              res.setHeader('x-routerapi-profile', profileId)
-              if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
-              res.writeHead(200, {
-                'Content-Type': 'text/event-stream; charset=utf-8',
-                'X-Accel-Buffering': 'no',
-              })
+    const now = Date.now()
+    const channels = groups.map(({ channel, members }) => {
+      if (preferred || groups.length === 1) return channel
+      // 同优先级才参考已同步的窗口。缺失、读取失败或已重置的快照不能当成零额度。
+      const quotaTier = Math.min(
+        ...members.map((m) => {
+          const snapshot = this.management.status(owner, m.profileId)
+          return snapshot?.error ? 0 : inspectSeatQuota(snapshot, now).tier
+        }),
+      )
+      return { ...channel, quotaTier }
+    })
+    return this.traffic.run(key, model, channels, preferred?.channel.id, async (channel, slot) => {
+      const group = groups.find((g) => g.channel.id === channel.id)!
+      const { policy } = group
+      const candidates = this.select(owner, model, group, pin, session?.membership)
+      if (!job) res.setHeader('x-routerapi-channel', channel.id)
+      const deadline = AbortSignal.timeout(this.config.timeout)
+      const ip = clientIp(this.config, req)
+      let clientClosed = false
+      const onClose = () => {
+        clientClosed = true
+      }
+      res.once('close', onClose)
+      try {
+        for (const [i, candidate] of candidates.entries()) {
+          const { profileId, membership } = candidate
+          if (i > 0) {
+            this.checkKey(key)
+            // 并发请求可能已经暂停了某个候选账号。先复核，避免用失效候选覆盖新的会话绑定。
+            if (!this.stillEligible(owner, group, candidate)) {
+              if (i + 1 < candidates.length) continue
+              throw new Problem(409, '套餐号池已变更，已取消此次调用')
             }
-            if (
-              !res.write(
-                'event: ' + frame.type + '\ndata: ' + JSON.stringify(publicEvent(frame)) + '\n\n',
-              )
-            )
-              await once(res, 'drain', { signal })
           }
-          const completed = await responses(
-            network,
-            token,
-            signal,
-            payload,
-            async (frame) => {
-              // 非流式客户端也会在网关内接收 SSE，已开始输出后不能重放到另一账号。
+          const controller = new AbortController()
+          slot.accountId = profileId
+          const stop = () => controller.abort()
+          if (clientClosed || res.destroyed) controller.abort()
+          else res.once('close', stop)
+          const signal = AbortSignal.any([controller.signal, slot.controller.signal, deadline])
+          const start = Date.now()
+          let status = 502
+          let result: unknown
+          let line: LineAttempt | undefined
+          let responseTurnState: string | undefined
+          let outputStarted = false
+          let benchmarkText = ''
+          const attempt = session?.begin(membership, !!pin, i === 0 ? turnState : undefined)
+          try {
+            const access = await this.profiles.access(owner, profileId, {
+              membership,
+              signal,
+            })
+            const { network, token } = access
+            line = access.line
+            this.checkKey(key)
+            requireThat(
+              !res.destroyed && !signal.aborted && this.stillEligible(owner, group, candidate),
+              409,
+              '套餐号池已变更，已取消此次调用',
+            )
+            const write = async (frame: PlanEvent) => {
+              signal.throwIfAborted()
+              if (!res.headersSent) {
+                res.setHeader('x-routerapi-profile', profileId)
+                if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
+                res.writeHead(200, {
+                  'Content-Type': 'text/event-stream; charset=utf-8',
+                  'X-Accel-Buffering': 'no',
+                })
+              }
               if (
-                !['response.created', 'response.queued', 'response.in_progress'].includes(
-                  frame.type,
+                !res.write(
+                  'event: ' + frame.type + '\ndata: ' + JSON.stringify(publicEvent(frame)) + '\n\n',
                 )
               )
-                outputStarted = true
-              if (
-                job &&
-                frame.type === 'response.output_text.delta' &&
-                typeof frame.delta === 'string'
-              )
-                benchmarkText += frame.delta.slice(0, benchmarkTextLimit - benchmarkText.length)
-              if (!stream) return
-              // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
-              // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
-              const output = frame.response?.output
-              if (
-                !res.headersSent &&
-                frame.type === 'response.completed' &&
-                Array.isArray(output)
-              ) {
-                for (const [index, item] of output.entries()) {
-                  if (isRecord(item) && (item.status === undefined || item.status === 'completed'))
-                    await write({ type: 'response.output_item.done', output_index: index, item })
+                await once(res, 'drain', { signal })
+            }
+            const completed = await responses(
+              network,
+              token,
+              signal,
+              payload,
+              async (frame) => {
+                // 非流式客户端也会在网关内接收 SSE，已开始输出后不能重放到另一账号。
+                if (
+                  !['response.created', 'response.queued', 'response.in_progress'].includes(
+                    frame.type,
+                  )
+                )
+                  outputStarted = true
+                if (
+                  job &&
+                  frame.type === 'response.output_text.delta' &&
+                  typeof frame.delta === 'string'
+                )
+                  benchmarkText += frame.delta.slice(0, benchmarkTextLimit - benchmarkText.length)
+                if (!stream) return
+                // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
+                // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
+                const output = frame.response?.output
+                if (
+                  !res.headersSent &&
+                  frame.type === 'response.completed' &&
+                  Array.isArray(output)
+                ) {
+                  for (const [index, item] of output.entries()) {
+                    if (
+                      isRecord(item) &&
+                      (item.status === undefined || item.status === 'completed')
+                    )
+                      await write({
+                        type: 'response.output_item.done',
+                        output_index: index,
+                        item,
+                      })
+                  }
                 }
-              }
-              await write(frame)
-            },
-            {
-              sessionId,
-              threadId,
-              turnState: attempt?.turnState,
-              onResponseHeaders: ({ turnState: next }) => {
-                responseTurnState = next
+                await write(frame)
               },
-            },
-          )
-          result = completed
-          this.recordLoad(owner, profileId, completed, Date.now())
-          if (job) {
-            signal.throwIfAborted()
-            // 部分上游只在增量事件中发送正文，仍须收到完整的完成事件才能保存。
-            const content = textContent(completed) || benchmarkText.trim()
-            requireThat(content, 502, '上游未返回可展示的文本')
-            status = 200
-            return content
-          }
-          status = 200
-          if (stream) res.end()
-          else {
-            res.setHeader('x-routerapi-profile', profileId)
-            if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
-            json(res, publicResult(completed))
-          }
-          return
-        } catch (error) {
-          status =
-            error instanceof Problem && [401, 403].includes(error.status)
-              ? error.status
-              : controller.signal.aborted
-                ? 499
-                : signal.aborted
-                  ? 504
-                  : error instanceof Problem
-                    ? error.status
-                    : 502
-          this.pause(owner, profileId, status, membership)
-          if (res.destroyed) return
-          const canFailover =
-            policy === 'failover' &&
-            !pin &&
-            [401, 403, 429].includes(status) &&
-            i + 1 < candidates.length &&
-            !outputStarted &&
-            !res.headersSent &&
-            !clientClosed &&
-            !deadline.aborted
-          if (canFailover) continue
-          const upstream = error instanceof PlanError ? error : undefined
-          const capabilityHint =
-            upstream?.code === 'subscription_sharing_unsupported_capability' &&
-            (!upstream.param || /^input(?:$|[.\[])/.test(upstream.param))
-              ? inspectInputCapabilities(payload.input)
-              : []
-          const baseMessage =
-            status === 499
-              ? '套餐授权或密钥已撤销，调用已中断'
-              : error instanceof Problem
-                ? error.message
-                : '未能完成套餐调用'
-          if (job) throw new Problem(status === 499 ? 409 : status, baseMessage)
-          const detail = {
-            message: capabilityHint.length
-              ? `${baseMessage}（检测到输入项：${capabilityHint.join(', ')}）`
-              : baseMessage,
-            type: status === 429 ? 'rate_limit_error' : 'request_error',
-            code: upstream?.code ?? (status === 499 ? 'cancelled' : 'plan_request_failed'),
-            param: upstream?.param,
-          }
-          if (res.headersSent)
-            res.end(
-              'event: error\ndata: ' +
-                JSON.stringify({ ...detail, type: 'error', status }) +
-                '\n\n',
+              {
+                sessionId,
+                threadId,
+                turnState: attempt?.turnState,
+                onResponseHeaders: ({ turnState: next }) => {
+                  responseTurnState = next
+                },
+              },
             )
-          else {
-            res.setHeader('x-routerapi-profile', profileId)
-            if (upstream?.requestId) res.setHeader('x-request-id', upstream.requestId)
-            json(res, { error: detail }, status === 499 ? 409 : status)
+            result = completed
+            signal.throwIfAborted()
+            this.recordLoad(owner, profileId, completed, Date.now())
+            if (job) {
+              // 部分上游只在增量事件中发送正文，仍须收到完整的完成事件才能保存。
+              const content = textContent(completed) || benchmarkText.trim()
+              requireThat(content, 502, '上游未返回可展示的文本')
+              status = 200
+              return content
+            }
+            status = 200
+            if (stream) res.end()
+            else {
+              res.setHeader('x-routerapi-profile', profileId)
+              if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
+              json(res, publicResult(completed))
+            }
+            return
+          } catch (error) {
+            // 续期失效会同时触发移出号池和中断，保留原始授权错误。
+            status =
+              error instanceof ExpiredGrant
+                ? error.status
+                : slot.controller.signal.aborted
+                  ? 499
+                  : error instanceof Problem && [401, 403].includes(error.status)
+                    ? error.status
+                    : controller.signal.aborted
+                      ? 499
+                      : signal.aborted
+                        ? 504
+                        : error instanceof Problem
+                          ? error.status
+                          : 502
+            this.pause(owner, profileId, status, membership)
+            if (res.destroyed) return
+            const canFailover =
+              policy === 'failover' &&
+              !pin &&
+              [401, 403, 429].includes(status) &&
+              i + 1 < candidates.length &&
+              !outputStarted &&
+              !res.headersSent &&
+              !clientClosed &&
+              !signal.aborted
+            if (canFailover) continue
+            const upstream = error instanceof PlanError ? error : undefined
+            const capabilityHint =
+              upstream?.code === 'subscription_sharing_unsupported_capability' &&
+              (!upstream.param || /^input(?:$|[.\[])/.test(upstream.param))
+                ? inspectInputCapabilities(payload.input)
+                : []
+            const baseMessage =
+              status === 499
+                ? '套餐授权、密钥或渠道已变更，调用已中断'
+                : error instanceof Problem
+                  ? error.message
+                  : '未能完成套餐调用'
+            if (job) throw new Problem(status === 499 ? 409 : status, baseMessage)
+            const detail = {
+              message: capabilityHint.length
+                ? `${baseMessage}（检测到输入项：${capabilityHint.join(', ')}）`
+                : baseMessage,
+              type: status === 429 ? 'rate_limit_error' : 'request_error',
+              code: upstream?.code ?? (status === 499 ? 'cancelled' : 'plan_request_failed'),
+              param: upstream?.param,
+            }
+            if (res.headersSent)
+              res.end(
+                'event: error\ndata: ' +
+                  JSON.stringify({ ...detail, type: 'error', status }) +
+                  '\n\n',
+              )
+            else {
+              res.setHeader('x-routerapi-profile', profileId)
+              if (upstream?.requestId) res.setHeader('x-request-id', upstream.requestId)
+              json(res, { error: detail }, status === 499 ? 409 : status)
+            }
+            return
+          } finally {
+            attempt?.finish(status === 200, responseTurnState)
+            res.off('close', stop)
+            this.management.afterUsage(owner, profileId, status)
+            measure(
+              this.db,
+              this.config,
+              {
+                key,
+                line,
+                channelId: channel.id,
+                channelName: channel.name,
+                accountName: profileLabel(profileId),
+                model,
+                stream,
+                endpoint: '/v1/responses',
+                strength: payload.reasoning?.effort ?? '默认',
+                task: job ? `ChatGPT ${job.task}` : 'ChatGPT API',
+                variant: job?.variant ?? false,
+                ip,
+                start,
+              },
+              status,
+              result,
+            )
           }
-          return
-        } finally {
-          attempt?.finish(status === 200, responseTurnState)
-          this.active.delete(request)
-          res.off('close', stop)
-          this.management.afterUsage(owner, profileId, status)
-          measure(
-            this.db,
-            this.config,
-            {
-              key,
-              line,
-              accountName: profileLabel(profileId),
-              model,
-              stream,
-              endpoint: '/v1/responses',
-              strength: payload.reasoning?.effort ?? '默认',
-              task: job ? `ChatGPT ${job.task}` : 'ChatGPT API',
-              variant: job?.variant ?? false,
-              ip,
-              start,
-            },
-            status,
-            result,
-          )
         }
+      } finally {
+        res.off('close', onClose)
       }
-    } finally {
-      res.off('close', onClose)
-    }
+    })
   }
 }

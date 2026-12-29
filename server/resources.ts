@@ -18,10 +18,13 @@ import { checkExit, queryModels, readUpstream, resolveProxySpec, through } from 
 import type { EgressRuntime, ResolvedProxySpec } from './proxy/types.ts'
 import { proxySummary } from '../src/lib/line.ts'
 import { measure, textContent, type Trace } from './meter.ts'
-import { checkIntervals, plans } from '../src/lib/workspace.ts'
+import { checkIntervals, defaultChannelId, plans } from '../src/lib/workspace.ts'
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { Limiter } from './http.ts'
 import { LineHealth } from './health.ts'
+import { apiChannel, channelIdField, keyPermissions, validateGrants } from './channels.ts'
+import { upstreamUrl } from './upstreams.ts'
+import { chatRequest, chatResult } from './chat-completions.ts'
 
 const ref = z.object({ id: idField })
 const interval = z.strictObject({ id: idField, minutes: z.literal(checkIntervals) })
@@ -31,12 +34,40 @@ const apiToken = z
   .min(8)
   .max(4096)
   .regex(/^[!-~]+$/)
-const discover = z.object({ token: apiToken, lineId: idField })
+const discover = z.strictObject({
+  token: apiToken,
+  lineId: idField,
+  channelId: channelIdField.optional(),
+  replace: idField.optional(),
+})
 const confirm = z.object({ confirm: z.literal(true) })
 type Exit = Awaited<ReturnType<typeof checkExit>>
+type AccountTarget = {
+  channelId: string
+  channelName: string
+  upstreamId: string
+  protocol: 'responses' | 'chat_completions'
+  url: string
+}
+type AccountProbe = {
+  owner: string
+  route: LineRow
+  token: string
+  model: string
+  name: string
+  target: AccountTarget
+  validate: () => void
+}
 type Temporary = { owner: string; expires: number } & (
   | { kind: 'proxy'; line: ResolvedProxySpec; check: Exit }
-  | { kind: 'account'; models: string[]; lineId: string; token: string }
+  | {
+      kind: 'account'
+      models: string[]
+      lineId: string
+      token: string
+      target: AccountTarget
+      replace?: Pick<SavedAccount, 'id' | 'sealed'>
+    }
 )
 
 export class Resources {
@@ -169,14 +200,47 @@ export class Resources {
     return this.health.check(line)
   }
 
-  private async probe(owner: string, route: LineRow, token: string, model: string, name: string) {
+  private accountTarget(owner: string, channelId: string, previous?: AccountTarget): AccountTarget {
+    const channel = apiChannel(this.db, owner, channelId)
+    requireThat(channel.enabled, 409, '渠道已停用，请启用后重试')
+    const { protocol } = channel
+    requireThat(
+      protocol === 'responses' || protocol === 'chat_completions',
+      409,
+      '该渠道不支持普通 API 账号',
+    )
+    const url = upstreamUrl(this.config, channel.upstreamId)
+    if (previous)
+      requireThat(
+        previous.channelId === channel.id &&
+          previous.upstreamId === channel.upstreamId &&
+          previous.protocol === protocol &&
+          previous.url === url,
+        409,
+        '账号渠道、上游或协议已变化，请重新授权',
+      )
+    return {
+      channelId: channel.id,
+      channelName: channel.name,
+      upstreamId: channel.upstreamId,
+      protocol,
+      url,
+    }
+  }
+
+  private async probe({ owner, route, token, model, name, target, validate }: AccountProbe) {
+    const chat = target.protocol === 'chat_completions'
+    const path = chat ? '/chat/completions' : '/responses'
     const trace: Trace = {
       key: { owner, name: '接入质检', id: 'probe' },
       line: { id: route.id },
       accountName: name,
+      channelId: target.channelId,
+      channelName: target.channelName,
+      upstreamId: target.upstreamId,
       model,
       task: '模型质检',
-      endpoint: '/v1/responses',
+      endpoint: '/v1' + path,
       ip: '服务端',
       strength: '默认',
       variant: false,
@@ -184,26 +248,27 @@ export class Resources {
       start: Date.now(),
     }
     const code = 'ready-' + id().slice(0, 8)
-    const body = Buffer.from(
-      JSON.stringify({
-        model,
-        input: 'Reply with exactly this string and no other text: ' + code,
-        store: false,
-        max_output_tokens: 256,
-      }),
-    )
+    const payload = {
+      model,
+      input: 'Reply with exactly this string and no other text: ' + code,
+      store: false,
+      max_output_tokens: 256,
+    }
+    const body = Buffer.from(JSON.stringify(chat ? chatRequest(payload) : payload))
     let data: unknown
     let status = 502
     let lease
     try {
       lease = await this.egress.acquire(storedLine(this.db, route))
+      validate()
       trace.line = { id: route.id }
       trace.start = Date.now()
-      const up = await through(this.config, lease, this.config.upstream + '/responses', {
+      const up = await through(this.config, lease, target.url + path, {
         token,
         body,
       })
-      data = (await readUpstream(up)).data
+      const reply = await readUpstream(up)
+      data = chat ? chatResult(reply.data, model) : reply.data
       const complete = z.object({ status: z.literal('completed') }).safeParse(data).success
       requireThat(
         complete && textContent(data).includes(code),
@@ -223,30 +288,45 @@ export class Resources {
 
   private async refresh(account: SavedAccount, check = false) {
     const { owner, id: accountId } = account
+    const target = this.accountTarget(owner, account.channelId)
+    const validate = () => {
+      const current = accountById(this.db, owner, accountId)
+      requireThat(current.sealed === account.sealed, 409, '授权已变化，请重新质检')
+      this.accountTarget(owner, current.channelId, target)
+      return current
+    }
     const route = routedLine(this.db, owner, account)
     const token = upstreamKey(this.db, account)
     let traceStart = false
     let lease
     try {
       lease = await this.egress.acquire(storedLine(this.db, route))
+      validate()
       traceStart = true
-      const models = await queryModels(this.config, lease, token)
+      const models = await queryModels(this.config, lease, token, target.upstreamId)
       lease.release()
       lease = undefined
+      const current = validate()
       if (check) {
         requireThat(
           models.includes(account.probeModel),
           422,
           '原质检模型已不可用，请重新授权并指定可用模型',
         )
-        const current = accountById(this.db, owner, accountId)
-        requireThat(current.sealed === account.sealed, 409, '授权已变化，请重新质检')
-        const activeRoute = routedLine(this.db, owner, current)
-        const sample = await this.probe(owner, activeRoute, token, account.probeModel, account.name)
+        const sample = await this.probe({
+          owner,
+          route: routedLine(this.db, owner, current),
+          token,
+          model: account.probeModel,
+          name: current.name,
+          target,
+          validate,
+        })
+        validate()
         saveLimits(this.db, account, sample)
       }
       this.db.run(
-        `UPDATE accounts SET models=?,status=?,reason='',cooldown=0,checkedAt=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=?`,
+        `UPDATE accounts SET models=?,status=?,reason='',cooldown=0,checkedAt=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=? AND channelId=?`,
         JSON.stringify(models),
         check ? '正常' : account.status,
         check ? Date.now() : account.checkedAt,
@@ -255,6 +335,7 @@ export class Resources {
         account.sealed,
         account.status,
         account.cooldown,
+        account.channelId,
       )
       return { models }
     } catch (e) {
@@ -264,7 +345,7 @@ export class Resources {
       const lost = traceStart && [401, 403].includes(failure.status)
       const transient = !check && (failure.status === 429 || failure.status >= 500)
       this.db.run(
-        'UPDATE accounts SET status=?,reason=?,cooldown=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=?',
+        'UPDATE accounts SET status=?,reason=?,cooldown=? WHERE owner=? AND id=? AND sealed=? AND status=? AND cooldown=? AND channelId=?',
         lost ? '掉授权' : transient ? account.status : '待处理',
         failure.message,
         transient ? Date.now() + retryDelay(undefined, failure.status) : 0,
@@ -273,6 +354,7 @@ export class Resources {
         account.sealed,
         account.status,
         account.cooldown,
+        account.channelId,
       )
       throw failure
     } finally {
@@ -281,26 +363,40 @@ export class Resources {
   }
 
   private async createAccount(owner: string, body: unknown) {
-    const input = confirm
-      .extend({
+    const input = z
+      .strictObject({
+        ...confirm.shape,
         ticket: idField,
         name: nameField,
         model: modelField,
         plan: z.enum(plans).default('API'),
+        channelId: channelIdField.optional(),
         replace: idField.optional(),
       })
       .parse(body)
     const cached = this.lookup(owner, input.ticket)
     requireThat(cached.kind === 'account', 400, '授权结果无效')
     const { models, lineId, token } = cached
+    const channelId = input.channelId ?? cached.target.channelId
+    requireThat(channelId === cached.target.channelId, 409, '渠道与授权结果不一致，请重新授权')
+    requireThat(
+      !cached.replace || cached.replace.id === input.replace,
+      409,
+      '重授权账号与授权结果不一致',
+    )
     requireThat(models.includes(input.model), 400, '请从授权账号的模型目录选择质检模型')
     const line = lineById(this.db, owner, lineId)
     const accountId = input.replace ?? id()
+    const replace =
+      cached.replace ?? (input.replace ? accountById(this.db, owner, accountId) : undefined)
     const fingerprint = digest(token)
     const validate = () => {
       lineById(this.db, owner, lineId)
-      if (input.replace) accountById(this.db, owner, accountId)
-      else
+      if (replace) {
+        const current = accountById(this.db, owner, accountId)
+        requireThat(current.channelId === channelId, 409, '重新授权不能更改账号渠道')
+        requireThat(replace.sealed === current.sealed, 409, '账号授权已变化，请重新授权')
+      } else
         requireThat(
           accounts(this.db, owner).length < limitFor(this.db, owner),
           409,
@@ -317,20 +413,29 @@ export class Resources {
         409,
         '该凭据或账号名称已存在',
       )
+      return this.accountTarget(owner, channelId, cached.target)
     }
-    validate()
+    const target = validate()
     this.tickets.delete(input.ticket)
-    const sample = await this.probe(owner, line, token, input.model, input.name)
+    const sample = await this.probe({
+      owner,
+      route: line,
+      token,
+      model: input.model,
+      name: input.name,
+      target,
+      validate,
+    })
     this.db.atomic(() => {
       validate()
       const secret = this.db.seal('account:' + owner + ':' + accountId, token)
       this.db.run(
-        `INSERT INTO accounts(id,owner,name,lineId,plan,status,models,probeModel,checkedAt,sealed,fingerprint)
-        VALUES(?,?,?,?,?,'正常',?,?,?,?,?)
+        `INSERT INTO accounts(id,owner,name,lineId,plan,status,models,probeModel,checkedAt,sealed,fingerprint,channelId)
+        VALUES(?,?,?,?,?,'正常',?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,lineId=excluded.lineId,plan=excluded.plan,
         backupLineId=NULL,backupExitIp=NULL,policy='primary',
         status='正常',models=excluded.models,probeModel=excluded.probeModel,checkedAt=excluded.checkedAt,
-        sealed=excluded.sealed,fingerprint=excluded.fingerprint,reason='',cooldown=0 WHERE owner=excluded.owner`,
+        sealed=excluded.sealed,fingerprint=excluded.fingerprint,reason='',cooldown=0 WHERE owner=excluded.owner AND channelId=excluded.channelId`,
         accountId,
         owner,
         input.name,
@@ -341,6 +446,7 @@ export class Resources {
         Date.now(),
         secret,
         fingerprint,
+        channelId,
       )
       if (input.replace) {
         this.db.run('DELETE FROM bindings WHERE owner=? AND accountId=?', owner, accountId)
@@ -356,14 +462,32 @@ export class Resources {
     const db = this.db
     if (path === '/api/accounts/discover') {
       this.limiter.allow('auth:' + owner, 12)
-      const { lineId, token } = discover.parse(body)
+      const { lineId, token, channelId, replace } = discover.parse(body)
+      const current = replace ? accountById(db, owner, replace) : undefined
+      const target = this.accountTarget(
+        owner,
+        channelId ?? current?.channelId ?? defaultChannelId('api'),
+      )
+      requireThat(
+        !current || current.channelId === target.channelId,
+        409,
+        '重新授权不能更改账号渠道',
+      )
+      const known = db.one<{ channelId: string }>(
+        'SELECT channelId FROM accounts WHERE owner=? AND fingerprint=?',
+        owner,
+        digest(token),
+      )
+      requireThat(!known || known.channelId === target.channelId, 409, '该凭据已绑定其他渠道')
       const lease = await this.egress.acquire(storedLine(db, lineById(db, owner, lineId)))
       let models: string[]
       try {
-        models = await queryModels(this.config, lease, token)
+        this.accountTarget(owner, target.channelId, target)
+        models = await queryModels(this.config, lease, token, target.upstreamId)
       } finally {
         lease.release()
       }
+      this.accountTarget(owner, target.channelId, target)
       const ticket = id()
       this.tickets.set(ticket, {
         kind: 'account',
@@ -372,6 +496,8 @@ export class Resources {
         lineId,
         token,
         models,
+        target,
+        replace: current && { id: current.id, sealed: current.sealed },
       })
       return { ticket, models }
     }
@@ -379,7 +505,10 @@ export class Resources {
     if (path === '/api/accounts/catalog') {
       this.limiter.allow('catalog:' + owner, 10)
       const list = accounts(db, owner).filter(
-        (a) => a.status === '正常' && a.cooldown <= Date.now(),
+        (a) =>
+          a.status === '正常' &&
+          a.cooldown <= Date.now() &&
+          apiChannel(db, owner, a.channelId).enabled,
       )
       const results = await Promise.allSettled(list.map((a) => this.refresh(a)))
       return { failed: results.filter((r) => r.status === 'rejected').length }
@@ -436,21 +565,33 @@ export class Resources {
   keys(owner: string, path: string, body: unknown, local: boolean) {
     const db = this.db
     if (path === '/api/keys/create') {
-      const { name, scope, confirm } = z
+      const {
+        name,
+        scope,
+        confirm,
+        channelIds: requested,
+        models,
+        maxConcurrency,
+      } = z
         .strictObject({
           name: nameField,
           scope: z.enum(['api', 'chatgpt']).default('api'),
           confirm: z.literal(true).optional(),
+          channelIds: keyPermissions.shape.channelIds.optional(),
+          models: keyPermissions.shape.models.default([]),
+          maxConcurrency: keyPermissions.shape.maxConcurrency.default(0),
         })
         .parse(body)
       if (scope === 'chatgpt') {
         requireThat(local, 403, '套餐密钥仅供本人在本机使用')
         requireThat(confirm, 400, '请明确确认使用 ChatGPT 套餐额度')
       }
+      const channelIds = requested ?? [defaultChannelId(scope)]
+      validateGrants(db, owner, scope, channelIds)
       const keyId = id()
       const value = 'rp-' + random()
       db.run(
-        'INSERT INTO keys(id,owner,name,active,createdAt,hint,hash,sealed,scope) VALUES (?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO keys(id,owner,name,active,createdAt,hint,hash,sealed,scope,channelIds,models,maxConcurrency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         keyId,
         owner,
         name,
@@ -460,13 +601,35 @@ export class Resources {
         digest(value),
         db.seal('key:' + owner + ':' + keyId, value),
         scope,
+        JSON.stringify(channelIds),
+        JSON.stringify(models),
+        maxConcurrency,
       )
       return { id: keyId, value }
     }
     const { id: keyId } = ref.parse(body)
     const key = keyById(db, owner, keyId)
-    if (key.scope === 'chatgpt' && (path === '/api/keys/reveal' || path === '/api/keys/enable'))
+    if (
+      key.scope === 'chatgpt' &&
+      ['/api/keys/reveal', '/api/keys/enable', '/api/keys/permissions'].includes(path)
+    )
       requireThat(local, 403, '套餐密钥仅供本人在本机使用')
+    if (path === '/api/keys/permissions') {
+      const { channelIds, models, maxConcurrency } = keyPermissions
+        .extend({ id: idField, confirm: z.literal(true) })
+        .parse(body)
+      validateGrants(db, owner, key.scope, channelIds, key.channelIds)
+      db.run(
+        'UPDATE keys SET channelIds=?,models=?,maxConcurrency=? WHERE owner=? AND id=?',
+        JSON.stringify(channelIds),
+        JSON.stringify(models),
+        maxConcurrency,
+        owner,
+        keyId,
+      )
+      this.onKeyRevoked?.(keyId)
+      return {}
+    }
     if (path === '/api/keys/reveal') {
       this.limiter.allow('reveal:' + owner, 30)
       requireThat(key.active, 409, '已停用的密钥不可导出')
@@ -482,7 +645,7 @@ export class Resources {
           db.run('DELETE FROM keys WHERE owner=? AND id=?', owner, keyId)
         else db.run('UPDATE keys SET active=0 WHERE owner=? AND id=?', owner, keyId)
       })
-      if (key.scope === 'chatgpt') this.onKeyRevoked?.(keyId)
+      this.onKeyRevoked?.(keyId)
     }
     return {}
   }

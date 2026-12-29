@@ -25,6 +25,7 @@ import {
   Sun,
   UserPlus,
   Users,
+  Waypoints,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -41,6 +42,7 @@ const destinations: Destination[] = [
   ['/', '工作台', LayoutGrid, '首页 概览 dashboard'],
   ['/proxy', '我的 ISP', Network, '网络 代理 出口 线路 proxy'],
   ['/accounts', '我的号池', Users, '账号 授权 质检 accounts'],
+  ['/channels', '渠道管理', Waypoints, '渠道 路由 上游 调度 channels routing'],
   ['/keys', 'API 密钥', KeyRound, '秘钥 key'],
   ['/chatgpt', 'ChatGPT 套餐', MessageSquare, '本机 对话 套餐 chatgpt'],
   ['/usage', '使用记录', ChartColumn, '用量 统计 费用 usage'],
@@ -54,7 +56,7 @@ const destinations: Destination[] = [
 
 const groups: { label?: string; paths: string[] }[] = [
   { paths: ['/'] },
-  { label: '资源', paths: ['/proxy', '/accounts', '/keys', '/chatgpt'] },
+  { label: '资源', paths: ['/proxy', '/accounts', '/channels', '/keys', '/chatgpt'] },
   { label: '使用与接入', paths: ['/usage', '/iq-test', '/guide'] },
   { label: '更多', paths: ['/tutorial', '/changelog', '/invite'] },
 ]

@@ -76,6 +76,207 @@ afterEach(async () => {
   await app.close()
 })
 
+async function addPlanChannel(extra: object = {}) {
+  const { id } = await owner.call('/api/channels/create', {
+    name: '独立套餐',
+    scope: 'chatgpt',
+    ...extra,
+  })
+  return String(id)
+}
+const planKey = (channelIds: string[], extra: object = {}) =>
+  owner.call('/api/keys/create', {
+    name: '受限套餐',
+    scope: 'chatgpt',
+    confirm: true,
+    channelIds,
+    ...extra,
+  })
+
+it('套餐直接入指定渠道，密钥、模型、显式指定账号和测试均遵守授权范围', async () => {
+  const channelId = await addPlanChannel()
+  const a = await joinPool()
+  const b = await connect('second')
+  await check(b)
+  const join = { id: b, join: true, confirm: true }
+  await owner.call(base + 'pool', { ...join, channelId: 'default-api' }, 404)
+  await owner.call(base + 'pool', { ...join, channelId })
+  await owner.call(base + 'pool', { ...join, channelId: 'default-chatgpt' }, 409)
+  const old = await addKey()
+  const key = await planKey([channelId], { models: [model] })
+  const before = app.plan.inputs.length
+  expect((await api(old.value, 'pin', { 'x-routerapi-profile': b })).status).toBe(503)
+  expect((await api(key.value, 'pin', { 'x-routerapi-profile': a })).status).toBe(503)
+  expect((await api(key.value, 'not permitted', {}, { model: 'second-model' })).status).toBe(403)
+  expect(
+    (await (await api(key.value, undefined, { 'x-routerapi-profile': a })).json()).data,
+  ).toEqual([])
+  await owner.call('/api/tests/start', benchmark(key.id), 403)
+  expect(app.plan.inputs).toHaveLength(before)
+  const reply = await api(key.value, 'ok')
+  expect(reply.headers.get('x-routerapi-profile')).toBe(b)
+  expect(reply.headers.get('x-routerapi-channel')).toBe(channelId)
+  await owner.call('/api/tests/run', benchmark(key.id))
+  const state = await owner.state()
+  expect(state.channels.find((c) => c.id === channelId)).toMatchObject({
+    accountIds: [b],
+    availableModels: [model],
+    requests: 2,
+  })
+  expect(state.history.slice(0, 2)).toMatchObject([
+    { task: 'ChatGPT 糖果测试', channelId, cost: null },
+    { task: 'ChatGPT API', channelId, cost: null },
+  ])
+  await app.restart()
+  expect((await api(old.value, 'old')).headers.get('x-routerapi-profile')).toBe(a)
+  expect((await api(key.value, 'new')).headers.get('x-routerapi-profile')).toBe(b)
+  await owner.call('/api/channels/edit', {
+    id: channelId,
+    name: '独立套餐',
+    models: ['second-model'],
+  })
+  expect((await (await api(key.value)).json()).data).toEqual([])
+  expect((await api(key.value, 'refused')).status).toBe(403)
+  await owner.call('/api/channels/edit', {
+    id: channelId,
+    name: '独立套餐',
+    models: [],
+    outletPolicy: 'bound',
+  })
+  expect((await api(key.value, 'no-line')).status).toBe(503)
+  expect((await (await api(key.value)).json()).data).toEqual([])
+})
+
+it('置顶和修改默认顺序只清理相关渠道，独立渠道保留原会话和轮内状态', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const id = await addPlanChannel({ order: 'round_robin', priority: 200 })
+  await owner.call('/api/channels/move', { id, accountId: b, confirm: true })
+  const { value } = await planKey(['default-chatgpt', id])
+  const stable = { 'session-id': 'independent-channel' }
+  app.plan.turnState = 'ts-independent'
+  const initial = await api(value, 'first', stable)
+  expect(initial.headers.get('x-routerapi-profile')).toBe(b)
+  await owner.call('/api/channels/edit', { id, priority: 1 })
+  await owner.call(base + 'pool/order', { order: 'priority' })
+  await owner.call(base + 'pool/prioritize', { id: a })
+  const repeat = await api(value, 'again', { ...stable, 'x-codex-turn-state': 'ts-independent' })
+  expect(repeat.headers.get('x-routerapi-profile')).toBe(b)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBe('ts-independent')
+  expect(
+    (await api(value, 'new', { 'session-id': 'another-channel' })).headers.get(
+      'x-routerapi-profile',
+    ),
+  ).toBe(a)
+  expect((await status()).profiles.map((p: { pool: { rank: number } }) => p.pool.rank)).toEqual([
+    1, 1,
+  ])
+})
+
+it('已建立的套餐会话优先沿用原渠道和账号，调动后不发送旧 turn-state，拒绝不跨渠道重放', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const id = await addPlanChannel({ priority: 20, policy: 'failover' })
+  const move = (channel: string, accountId: string) =>
+    owner.call('/api/channels/move', { id: channel, accountId, confirm: true })
+  await move(id, b)
+  const { value } = await planKey([id, 'default-chatgpt'])
+  const session = { 'session-id': 'channel-alias' }
+  app.plan.turnState = 'ts-old-channel'
+  const first = await api(value, 'A', session)
+  expect(first.headers.get('x-routerapi-profile')).toBe(a)
+  await owner.call('/api/channels/edit', {
+    id,
+    name: '独立套餐',
+    priority: 200,
+    policy: 'failover',
+  })
+  expect(
+    (await api(value, 'new', { 'session-id': 'fresh' })).headers.get('x-routerapi-profile'),
+  ).toBe(b)
+  const repeat = { ...session, 'x-codex-turn-state': app.plan.turnState }
+  expect((await api(value, 'A', repeat)).headers.get('x-routerapi-profile')).toBe(a)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBe('ts-old-channel')
+  await move(id, a)
+  await move('default-chatgpt', a)
+  expect(
+    (await api(value, 'pinned', { ...repeat, 'x-routerapi-profile': a })).headers.get(
+      'x-routerapi-profile',
+    ),
+  ).toBe(a)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBeUndefined()
+  expect((await api(value, 'changed', repeat)).headers.get('x-routerapi-profile')).toBe(b)
+  expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBeUndefined()
+  const count = app.plan.inputs.length
+  expect((await api(value, 'limited', session)).status).toBe(429)
+  expect(app.plan.inputs).toHaveLength(count + 1)
+  expect((await api(value, 'next')).headers.get('x-routerapi-profile')).toBe(a)
+  await setPool(b)
+  expect((await api(value, 'again')).headers.get('x-routerapi-profile')).toBe(b)
+})
+
+it('套餐渠道并发满时不迁移已绑定会话，停用、调动和密钥缩权都能终止流并释放名额', async () => {
+  const a = await joinPool()
+  const b = await joinPool('second')
+  const id = await addPlanChannel({ maxConcurrency: 1, priority: 200 })
+  const move = (channel: string) =>
+    owner.call('/api/channels/move', { id: channel, accountId: b, confirm: true })
+  await move(id)
+  const key = await planKey(['default-chatgpt', id])
+  const session = { 'session-id': 'streamed' }
+  for (const action of ['toggle', 'move', 'permissions']) {
+    const stream = await api(key.value, 'stall', session, { stream: true })
+    expect(stream.headers.get('x-routerapi-profile')).toBe(b)
+    expect((await owner.state()).channels.find((c) => c.id === id)?.inFlight).toBe(1)
+    expect((await api(key.value, 'same', session)).status).toBe(429)
+    expect((await api(key.value, 'new')).headers.get('x-routerapi-profile')).toBe(a)
+    if (action === 'toggle')
+      await owner.call('/api/channels/toggle', { id, enabled: false, confirm: true })
+    if (action === 'move') await move('default-chatgpt')
+    if (action === 'permissions')
+      await owner.call('/api/keys/permissions', {
+        id: key.id,
+        channelIds: ['default-chatgpt'],
+        models: [],
+        maxConcurrency: 1,
+        confirm: true,
+      })
+    expect(await stream.text()).toContain('cancelled')
+    const state = await owner.state()
+    expect(state.channels.find((c) => c.id === id)?.inFlight).toBe(0)
+    expect(state.history.some((h) => h.status === 499 && h.channelId === id)).toBe(true)
+    if (action === 'toggle')
+      await owner.call('/api/channels/toggle', { id, enabled: true, confirm: true })
+    if (action === 'move') await move(id)
+  }
+  expect((await api(key.value, 'new', session)).headers.get('x-routerapi-profile')).toBe(a)
+})
+
+it('同优先级套餐新会话依据已同步额度降档，已有会话复用，渠道整池熔断彼此隔离', async () => {
+  const a = await joinPool()
+  const id = await addPlanChannel()
+  const { value } = await planKey(['default-chatgpt', id])
+  const headers = { 'session-id': 'preserve' }
+  expect((await api(value, 'first', headers)).headers.get('x-routerapi-profile')).toBe(a)
+  app.codex.used = 99
+  await manageAccount(a)
+  const b = await joinPool('second')
+  app.codex.email = 'second@example.org'
+  app.codex.used = 15
+  await manageAccount(b)
+  await owner.call('/api/channels/move', { id, accountId: b, confirm: true })
+  expect((await api(value, 'first', headers)).headers.get('x-routerapi-profile')).toBe(a)
+  for (const session of ['new', 'next', 'fresh'])
+    expect(
+      (await api(value, 'choose', { 'session-id': session })).headers.get('x-routerapi-profile'),
+    ).toBe(b)
+  expect((await api(value, 'limited')).status).toBe(429)
+  const limited = await owner.state()
+  expect(limited.channels.find((c) => c.id === id)?.availableModels).toEqual([])
+  expect(limited.channels.find((c) => c.id === 'default-chatgpt')?.availableModels).toEqual([model])
+  expect((await api(value, 'after')).headers.get('x-routerapi-profile')).toBe(a)
+}, 20000)
+
 it('授权、单模型质检、显式加入和专用密钥缺一不可，旧密钥和定时测试不会触发套餐', async () => {
   const normal = await owner.call('/api/keys/create', { name: 'existing' })
   await owner.call('/api/keys/create', { name: 'missing', scope: 'chatgpt' }, 400)
@@ -1236,6 +1437,18 @@ it('启用公网源后封闭所有套餐接口与专用密钥导出，连后台�
   forceDue()
   await app.tick()
   expect(app.codex.reads).toBe(1)
+  expect((await owner.state()).channels.map((c) => c.id)).toEqual(['default-api'])
+  await owner.call('/api/channels/create', { name: '远程', scope: 'chatgpt' }, 403)
+  await owner.call(
+    '/api/channels/toggle',
+    { id: 'default-chatgpt', enabled: false, confirm: true },
+    403,
+  )
+  await owner.call(
+    '/api/keys/permissions',
+    { id: key.id, channelIds: ['default-chatgpt'], models: [], maxConcurrency: 1, confirm: true },
+    403,
+  )
   await owner.call('/api/keys/create', { name: 'other', scope: 'chatgpt', confirm: true }, 403)
   await owner.call('/api/keys/reveal', { id: key.id }, 403)
   await owner.call(manage + 'refresh', { id }, 403)

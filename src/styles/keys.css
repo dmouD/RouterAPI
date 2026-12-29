@@ -62,8 +62,41 @@
   overflow-wrap: anywhere;
 }
 .keys-page .keyrow .identity small {
+  display: block;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--mut);
+}
+.key-permissions .key-options {
+  max-height: 128px;
+  overflow-y: auto;
+  padding: 3px;
+  gap: 6px;
+}
+.key-permissions .chip {
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.key-permissions .chip svg {
+  flex: none;
+}
+.key-limits {
+  border-radius: var(--control);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.key-limits summary {
+  font-size: 13px;
+  cursor: pointer;
+  padding: 10px 12px;
+}
+.key-limits > .stack {
+  padding: 4px 12px 12px;
+}
+.key-limits textarea {
+  resize: vertical;
+  font-family: var(--mono);
 }
 .keys-page .key-code {
   display: flex;

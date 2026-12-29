@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import {
   ArrowRight,
   Check,
@@ -18,14 +18,13 @@ import {
 import { ConnectChatGPT } from '../components/ConnectChatGPT'
 import { PlanManagement } from '../components/PlanManagement'
 import { QuotaSummary } from '../components/QuotaDetails'
-import { PoolChange } from '../components/PlanPool'
+import { PoolChange, PoolSummary } from '../components/PlanPool'
 import { PlanQuality, checkLabel } from '../components/PlanQuality'
 import { formatCheckTime } from '../lib/connection'
 import { AccountDetails, Expiry } from '../components/AccountDetails'
 import { AccountRoute } from '../components/AccountRoute'
 import { describeOutlet, policyNames } from '../lib/outlet'
 import { useWorkspace } from '../components/Workspace'
-import { ManageUsage } from '../components/PlanChat'
 import {
   Confirm,
   Empty,
@@ -40,14 +39,16 @@ import {
 import * as z from 'zod/mini'
 import { message, post, submit } from '../lib/api'
 import { usePlans } from '../components/usePlans'
+import { planOutlet, type PlanProfile } from '../lib/chatgpt'
+import { chatCompatibility, planMembership, protocolNames } from '../lib/key-permissions'
 import {
-  planOutlet,
-  planPoolOrderMeta,
-  planPoolPolicyMeta,
-  poolModels,
-  type PlanProfile,
-} from '../lib/chatgpt'
-import { plans, type Account, type Line, type PlanPoolOrder } from '../lib/workspace'
+  defaultChannelId,
+  channelAllowsOutlet,
+  plans,
+  type Account,
+  type Line,
+  type PlanPoolOrder,
+} from '../lib/workspace'
 import '../styles/resources.css'
 import '../styles/accounts.css'
 
@@ -73,20 +74,25 @@ const discovered = z.object({ ticket: z.string(), models: z.array(z.string()) })
 function AddAccount({
   mode,
   initialLineId,
+  initialChannelId,
   replace,
   close,
 }: {
   mode: Mode
   initialLineId?: string
+  initialChannelId?: string
   replace?: Account
   close: () => void
 }) {
-  const {
-    workspace: w,
-    session: { provider },
-    notify,
-    refresh,
-  } = useWorkspace()
+  const { workspace: w, notify, refresh } = useWorkspace()
+  const channels = w.channels.filter((c) => c.scope === 'api')
+  const [channelId, setChannelId] = useState(
+    replace?.channelId ?? initialChannelId ?? defaultChannelId('api'),
+  )
+  const channel = channels.find((c) => c.id === channelId)
+  const protocol = channel && protocolNames[channel.protocol]
+  const upstream = w.upstreams.find((u) => u.id === channel?.upstreamId)
+  const available = !!channel?.enabled && !!upstream
   const lines = w.lines.filter((l) => l.healthy)
   const [name, setName] = useState(replace?.name ?? `API 账号 ${w.accounts.length + 1}`)
   const [lineId, setLineId] = useState(
@@ -104,6 +110,7 @@ function AddAccount({
   const paid = !!ticket || auto
   const invalid =
     busy ||
+    !available ||
     !name.trim() ||
     duplicate ||
     !lines.some((l) => l.id === lineId) ||
@@ -116,7 +123,11 @@ function AddAccount({
       let selected = ticket
       if (!selected) {
         setBusy('正在读取模型目录…')
-        selected = await post('accounts/discover', { lineId, token: token.trim() }, discovered)
+        selected = await post(
+          'accounts/discover',
+          { channelId, replace: replace?.id, lineId, token: token.trim() },
+          discovered,
+        )
         setToken('')
         setTicket(selected)
         const valid = selected.models.includes(model.trim())
@@ -134,6 +145,7 @@ function AddAccount({
       setBusy('正在进行模型质检…')
       await submit('accounts/create', {
         ticket: selected.ticket,
+        channelId,
         name: name.trim(),
         model: model.trim(),
         plan,
@@ -155,7 +167,7 @@ function AddAccount({
   return (
     <Modal
       title={replace ? '重新授权' : auto ? '一键自动上号' : '添加账号'}
-      description={`使用你有权使用的上游 API Key，经绑定的 ISP 连接 ${provider}。不要输入网站密码或登录令牌。`}
+      description="使用你有权使用的上游 API Key，经绑定的 ISP 连接所选渠道。不要输入网站密码或登录令牌。"
       onClose={() => {
         if (!busy) close()
       }}
@@ -187,13 +199,60 @@ function AddAccount({
         {replace?.backupLineId && (
           <p className="warning">重新接入成功后会清空该账号的备用线路，仅使用本次选定的 ISP。</p>
         )}
+        <div className="field">
+          所属渠道
+          <Select
+            label="所属渠道"
+            value={channelId}
+            disabled={!!replace || !!ticket || !!busy}
+            onChange={(id) => {
+              if (id === channelId) return
+              setChannelId(id)
+              setToken('')
+              setModel('')
+              setConsent(false)
+              setError('')
+            }}
+            options={[
+              ...(!channel ? [{ value: channelId, label: '渠道不可用', disabled: true }] : []),
+              ...channels.map((c) => {
+                const target = w.upstreams.find((u) => u.id === c.upstreamId)
+                return {
+                  value: c.id,
+                  label:
+                    c.name +
+                    ' · ' +
+                    protocolNames[c.protocol] +
+                    (!c.enabled ? ' · 已停用' : !target ? ' · 未配置上游' : ''),
+                  disabled: !c.enabled || !target,
+                }
+              }),
+            ]}
+          />
+          {available ? (
+            <small>
+              上游为 {upstream.name}（{upstream.host}），使用 {protocol} 协议。
+              {replace ? '重新授权将保留原渠道。' : '切换渠道会清空已填的凭据。'}
+              {channel.outletPolicy === 'backup' &&
+                '此渠道仅允许备用线路，保存后请设置并切换到备用线路。'}
+            </small>
+          ) : (
+            <small className="warning" role="alert">
+              此渠道不可用。请先在 <Link to="/channels">渠道管理</Link> 核对渠道状态和上游配置。
+            </small>
+          )}
+        </div>
+        {channel?.protocol === 'chat_completions' && <p className="warning">{chatCompatibility}</p>}
         <div className="grid-2">
           <div className="field">
             绑定 ISP
             <Select
               label="绑定 ISP"
               value={lineId}
-              onChange={setLineId}
+              onChange={(id) => {
+                setLineId(id)
+                setConsent(false)
+              }}
               disabled={!!ticket || !!busy}
               options={lines.map((l) => ({
                 value: l.id,
@@ -222,8 +281,11 @@ function AddAccount({
               type="password"
               autoComplete="new-password"
               value={token}
-              disabled={!!busy}
-              onChange={(e) => setToken(e.target.value)}
+              disabled={!!busy || !available}
+              onChange={(e) => {
+                setToken(e.target.value)
+                setConsent(false)
+              }}
               required
               minLength={8}
               maxLength={4096}
@@ -276,12 +338,12 @@ function AddAccount({
                   }}
                   disabled={!!busy}
                   required
-                  placeholder="输入有权限调用的 Responses 模型 ID"
+                  placeholder={protocol ? '输入可用的 ' + protocol + ' 模型 ID' : '请先选择渠道'}
                 />
               )}
               <small>
                 {ticket
-                  ? '从已授权的目录选择支持 Responses 的模型，5 分钟内完成。'
+                  ? '从已授权的目录选择支持 ' + (protocol ?? '当前渠道') + ' 的模型，5 分钟内完成。'
                   : '依次检查凭据、读取模型目录并质检指定模型，通过后自动保存。'}
               </small>
             </div>
@@ -343,8 +405,9 @@ function PlanDetailDrawer({
   onReauthorize: (profile: PlanProfile) => void
 }) {
   const {
-    workspace: { lines },
+    workspace: { lines, channels },
   } = useWorkspace()
+  const { channel, poolText, mayPrioritize } = planMembership(channels, p, poolOrder)
   const outlet = planOutlet(p, lines, remote)
   const check = p.checks?.[0]
   const st = planFilter(p, lines)
@@ -372,6 +435,23 @@ function PlanDetailDrawer({
         </span>
       </div>
       <div className="list">
+        {channel && (
+          <div className="record pref">
+            <div>
+              <b>
+                {channel.name}
+                {!channel.enabled && ' · 已停用'}
+              </b>
+              <small>ChatGPT 套餐 · OpenAI 官方</small>
+              {!outlet.issue && !channelAllowsOutlet(channel, p, lines) && (
+                <small className="acct-warn-text">当前出口不符合本渠道要求</small>
+              )}
+            </div>
+            <Link className="text-link" to="/channels">
+              渠道管理
+            </Link>
+          </div>
+        )}
         <div className="record pref">
           <div>
             <b>当前出口</b>
@@ -405,7 +485,7 @@ function PlanDetailDrawer({
         <div className="record pref">
           <div>
             <b>模型目录</b>
-            <small>{p.pool ? `套餐 API · ${okCount} 个模型` : '可用模型与授权范围'}</small>
+            <small>{p.pool ? `${okCount} 个模型已通过质检` : '可用模型与授权范围'}</small>
           </div>
           <button
             type="button"
@@ -452,17 +532,7 @@ function PlanDetailDrawer({
         <div className="record pref">
           <div>
             <b>套餐号池</b>
-            <small>
-              {p.pool
-                ? p.pool.paused
-                  ? poolOrder === 'priority' && p.pool.rank === 1
-                    ? '调度暂停 · 优先主号'
-                    : '调度暂停 · 已加入套餐号池'
-                  : poolOrder === 'priority' && p.pool.rank === 1
-                    ? '优先主号 · 已加入套餐号池'
-                    : '已加入套餐号池'
-                : '未加入套餐号池'}
-            </small>
+            <small>{poolText}</small>
           </div>
           <div className="row wrap end">
             {p.status === 'ready' && (!p.pool || !!p.pool.paused) && (
@@ -475,7 +545,7 @@ function PlanDetailDrawer({
                 {p.pool ? '恢复调度' : '加入套餐号池'}
               </button>
             )}
-            {p.pool && poolOrder === 'priority' && (p.pool.rank ?? 1) > 1 && (
+            {mayPrioritize && (
               <button
                 type="button"
                 className="btn small"
@@ -511,8 +581,15 @@ function PlanDetailDrawer({
 }
 
 export function Accounts() {
-  const { workspace: w, perform, notify } = useWorkspace()
+  const { workspace: w, perform, notify, routePending } = useWorkspace()
   const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const initialChannelId = params.get('channel') ?? undefined
+  const planChannelId =
+    initialChannelId === undefined ? (params.get('planChannel') ?? undefined) : undefined
+  const planChannel = w.channels.find((c) => c.scope === 'chatgpt' && c.id === planChannelId)
+  const planSelection: Record<string, string> =
+    planChannelId !== undefined ? { planChannel: planChannelId } : {}
   const [connecting, setConnecting] = useState<{ profile?: PlanProfile }>()
   const { personal, profiles, issue, retry, loading } = usePlans({ syncQuota: true })
   const [switching, setSwitching] = useState(false)
@@ -525,10 +602,13 @@ export function Accounts() {
   const quality = profiles.find((p) => p.id === qualityId)
   const [replace, setReplace] = useState<Account>()
   const [testing, setTesting] = useState('')
-  const [detail, setDetail] = useState('')
+  const detail = initialChannelId === undefined ? params.get('account') : null
   const account = w.accounts.find((a) => a.id === detail)
-  const [planDetail, setPlanDetail] = useState('')
+  const planDetail = initialChannelId === undefined && !detail ? params.get('profile') : null
   const detailProfile = profiles.find((p) => p.id === planDetail)
+  const missingDetail =
+    !routePending && ((detail && !account) || (planDetail && !loading && !issue && !detailProfile))
+  const closeDetails = () => setParams(planSelection, { replace: true })
   const [routeId, setRouteId] = useState('')
   const routing =
     w.accounts.find((a) => a.id === routeId) ?? profiles.find((p) => p.id === routeId && p.lineId)
@@ -556,22 +636,6 @@ export function Accounts() {
   )
   const poolPolicy = personal?.poolPolicy ?? w.user.planPolicy
   const poolOrder = personal?.poolOrder ?? w.user.planOrder
-  const poolMembers = profiles.filter((p) => p.pool)
-  const pausedMembers = poolMembers.filter((p) => p.pool?.paused)
-  const poolStopped = poolPolicy === 'pool_pause' && pausedMembers.length > 0
-  const poolKeys = w.keys.filter((k) => k.scope === 'chatgpt' && k.active)
-  const poolModelList = poolModels(profiles, w.lines, poolPolicy)
-  const poolState = poolStopped
-    ? '分配已暂停'
-    : !poolModelList.length
-      ? pausedMembers.length
-        ? '可用账号均已暂停'
-        : '未就绪'
-      : poolKeys.length
-        ? '可调用'
-        : '待创建密钥'
-  const poolTone = poolStopped || !poolModelList.length ? ' warn' : poolKeys.length ? '' : ' off'
-
   async function chat(profile: PlanProfile) {
     setSwitching(true)
     try {
@@ -615,7 +679,7 @@ export function Accounts() {
       description: `「${a.name}」将从号池永久移除，其绑定的 ISP 会保留。`,
       confirm: '移除',
       action: () => {
-        setDetail('')
+        if (detail) closeDetails()
         void perform('accounts/delete', { id: a.id }, '已移除账号')
       },
     })
@@ -657,6 +721,14 @@ export function Accounts() {
           </button>
         </div>
       </PageTitle>
+      {missingDetail && (
+        <div className="warning account-warning" role="alert">
+          指定账号不可用，请重新选择。{' '}
+          <button type="button" className="text-link" onClick={closeDetails}>
+            返回号池
+          </button>
+        </div>
+      )}
       {issue && total > 0 && (
         <LoadError issue={'未能读取个人连接，当前仅显示 API Key 账号。' + issue} retry={retry} />
       )}
@@ -665,59 +737,24 @@ export function Accounts() {
           账号名额已满，可通过 <Link to="/invite">邀请注册</Link> 获取更多名额。
         </div>
       )}
-      {!healthy && (total > 0 || issue) && (
+      {!healthy && (total > 0 || issue || initialChannelId !== undefined) && (
         <div className="warning account-warning">
           <strong>尚无可用的专属网络出口</strong>请先前往 <Link to="/proxy">我的 ISP</Link>{' '}
           完成代理检测与保存，再绑定账号。
         </div>
       )}
-      {personal?.local && (
-        <section className="plan-pool-strip" aria-label="套餐号池状态">
-          <div className="between wrap">
-            <div className="row wrap">
-              <span className={'status' + poolTone}>
-                <i />
-                {poolState}
-              </span>
-              <small>
-                {poolMembers.length} 个入池账号 · {poolModelList.length} 个可用模型 ·{' '}
-                {poolKeys.length} 把套餐密钥 · 分配：{planPoolOrderMeta[poolOrder].label} · 异常：
-                {planPoolPolicyMeta[poolPolicy].label}（<Link to="/settings">调整</Link>）
-              </small>
-            </div>
-            <div className="row wrap">
-              {!poolKeys.length && (
-                <Link className="text-link" to="/keys?scope=chatgpt">
-                  创建套餐密钥
-                </Link>
-              )}
-              <Link className="text-link" to="/chatgpt">
-                管理 ChatGPT 套餐
-              </Link>
-            </div>
-          </div>
-          {pausedMembers[0] && (
-            <div className="warning" role="status">
-              {poolStopped ? (
-                <>
-                  {pausedMembers[0].label}{' '}
-                  {pausedMembers[0].pool?.paused === 429
-                    ? '达到套餐或应用限额'
-                    : '主授权或使用权限异常'}
-                  。号池已按「整池熔断」停止分配，请核对后手动处理。 <ManageUsage />
-                </>
-              ) : (
-                <>
-                  {pausedMembers.map((p) => p.label).join('、')} 已暂停调度（
-                  {pausedMembers[0].pool?.paused === 429 ? '限额/限流' : '授权异常'}
-                  ）。
-                  {poolModelList.length ? '其余正常入池账号仍可继续服务，' : '当前已无可用账号，'}
-                  被暂停账号需核对后手动恢复。 <ManageUsage />
-                </>
-              )}
-            </div>
-          )}
-        </section>
+      {personal?.local && <PoolSummary profiles={profiles} policy={poolPolicy} order={poolOrder} />}
+      {planChannelId !== undefined && (
+        <div className={planChannel?.enabled ? 'note' : 'warning'} role="status">
+          {planChannel?.enabled
+            ? '已预选套餐渠道「' +
+              planChannel.name +
+              '」。请完成授权和质检，点击账号的「加入套餐号池」确认。'
+            : '指定套餐渠道不可用，请重新选择。'}{' '}
+          <button className="text-link" onClick={() => setParams({}, { replace: true })}>
+            取消预选
+          </button>
+        </div>
       )}
       <section className="stack filters" data-tour="filters">
         <div className="row wrap acct-filter-bar">
@@ -812,7 +849,7 @@ export function Accounts() {
               }
             >
               {healthy
-                ? '连接本机 ChatGPT 账号，或添加上游 API Key 并完成模型质检。'
+                ? '连接本人的 ChatGPT 账号，或添加上游 API Key 并完成模型质检。'
                 : '请先在「我的 ISP」检测并保存一条可用线路，再连接账号。'}
             </Empty>
           </div>
@@ -841,6 +878,7 @@ export function Accounts() {
               const outName = outParts.length > 2 ? outParts[1] : outlet.label
               const check = p.checks?.[0]
               const st = planFilter(p, w.lines)
+              const { channel, poolText, mayPrioritize } = planMembership(w.channels, p, poolOrder)
               const authText =
                 p.status === 'ready'
                   ? '主授权已连接'
@@ -848,15 +886,6 @@ export function Accounts() {
                     ? '主授权已退出'
                     : '仅身份'
               const osText = p.management ? (p.management.nextAt ? '已连接' : '需重连') : '待授权'
-              const poolText = p.pool
-                ? p.pool.paused
-                  ? poolOrder === 'priority' && p.pool.rank === 1
-                    ? '调度暂停 · 优先主号'
-                    : '调度暂停 · 已加入套餐号池'
-                  : poolOrder === 'priority' && p.pool.rank === 1
-                    ? '优先主号 · 已加入套餐号池'
-                    : '已加入套餐号池'
-                : '未加入套餐号池'
               const checkText = check
                 ? `${check.model} · ${checkLabel(check)} · ${formatCheckTime(check.checkedAt)} · ${check.duration} ms` +
                   (p.checks && p.checks.length > 1 ? ` · 共 ${p.checks.length} 个模型` : '')
@@ -867,7 +896,7 @@ export function Accounts() {
                   key={p.id}
                   onClick={(e) => {
                     if (e.target instanceof Element && e.target.closest('button, a')) return
-                    setPlanDetail(p.id)
+                    setParams({ ...planSelection, profile: p.id }, { replace: true })
                   }}
                 >
                   <div className="identity">
@@ -876,6 +905,12 @@ export function Accounts() {
                       <b>{p.email || p.label}</b>
                       <small>{p.label + ' · ' + poolText}</small>
                       <small>{authText + ' · OS OAuth ' + osText}</small>
+                      {channel && (
+                        <small>
+                          {channel.name}
+                          {!channel.enabled && ' · 已停用'}
+                        </small>
+                      )}
                     </div>
                   </div>
                   <span className="out">
@@ -884,12 +919,15 @@ export function Accounts() {
                     {(outlet.issue || outlet.notice) && (
                       <small className="acct-warn-text">{outlet.issue || outlet.notice}</small>
                     )}
+                    {channel && !outlet.issue && !channelAllowsOutlet(channel, p, w.lines) && (
+                      <small className="acct-warn-text">当前出口不符合本渠道要求</small>
+                    )}
                   </span>
                   <span className="model">
                     {check
                       ? check.model
                       : p.pool
-                        ? `套餐 API · ${p.checks?.filter((c) => c.status === 200).length ?? 0} 个模型`
+                        ? `${p.checks?.filter((c) => c.status === 200).length ?? 0} 个模型已通过质检`
                         : '未质检'}
                     <small>{checkText}</small>
                   </span>
@@ -940,7 +978,7 @@ export function Accounts() {
                         {p.pool ? '恢复调度' : '加入套餐号池'}
                       </button>
                     )}
-                    {p.pool && poolOrder === 'priority' && (p.pool.rank ?? 1) > 1 && (
+                    {mayPrioritize && (
                       <button
                         type="button"
                         className="acct-action"
@@ -981,13 +1019,15 @@ export function Accounts() {
             })}
             {list.map((a) => {
               const outlet = describeOutlet(a, w.lines)
+              const channel = w.channels.find((c) => c.id === a.channelId)
+              const upstream = w.upstreams.find((u) => u.id === channel?.upstreamId)
               return (
                 <div
                   className="record acct resource-row"
                   key={a.id}
                   onClick={(e) => {
                     if (e.target instanceof Element && e.target.closest('button, a')) return
-                    setDetail(a.id)
+                    setParams({ account: a.id }, { replace: true })
                   }}
                 >
                   <div className="identity">
@@ -996,6 +1036,11 @@ export function Accounts() {
                       <b>{a.name}</b>
                       <small>
                         {a.plan} · {a.models.length} 个模型
+                        {channel && ' · ' + protocolNames[channel.protocol]}
+                      </small>
+                      <small>
+                        {channel?.name ?? '渠道不可用'} · {upstream?.name ?? '未配置上游'}
+                        {channel && !channel.enabled && ' · 已停用'}
                       </small>
                       <Expiry date={a.expires} />
                     </div>
@@ -1007,6 +1052,9 @@ export function Accounts() {
                     {a.backupLineId && <small>{outlet.summary}</small>}
                     {(outlet.issue || outlet.notice) && (
                       <small className="acct-warn-text">{outlet.issue || outlet.notice}</small>
+                    )}
+                    {channel && !outlet.issue && !channelAllowsOutlet(channel, a, w.lines) && (
+                      <small className="acct-warn-text">当前出口不符合本渠道要求</small>
                     )}
                   </span>
                   <span className="model">
@@ -1028,7 +1076,11 @@ export function Accounts() {
                   </span>
                   <ChevronRight size={16} aria-hidden="true" className="acct-chevron" />
                   <div className="acct-actions">
-                    <button type="button" className="acct-action" onClick={() => setDetail(a.id)}>
+                    <button
+                      type="button"
+                      className="acct-action"
+                      onClick={() => setParams({ account: a.id }, { replace: true })}
+                    >
                       详情与限额
                     </button>
                     <Link className="acct-action" to="/keys">
@@ -1146,8 +1198,16 @@ export function Accounts() {
         <PoolChange
           profile={poolProfile}
           join={changePool.join}
+          initialChannelId={planChannelId}
           remote={personal?.remote}
-          close={() => setChangePool(undefined)}
+          close={(saved) => {
+            setChangePool(undefined)
+            if (saved && changePool.join && !poolProfile.pool && planChannelId !== undefined) {
+              const next = new URLSearchParams(params)
+              next.delete('planChannel')
+              setParams(next, { replace: true })
+            }
+          }}
         />
       )}
       {quality && <PlanQuality key={quality.id} profile={quality} close={() => setQualityId('')} />}
@@ -1172,7 +1232,7 @@ export function Accounts() {
         <AccountDetails
           key={account.id}
           account={account}
-          close={() => setDetail('')}
+          close={closeDetails}
           testing={testing === account.id}
           healthy={healthy}
           onRoute={() => setRouteId(account.id)}
@@ -1201,7 +1261,7 @@ export function Accounts() {
           remote={!!personal?.remote}
           switching={switching}
           poolOrder={poolOrder}
-          close={() => setPlanDetail('')}
+          close={closeDetails}
           onChat={(p) => void chat(p)}
           onRoute={(id) => setRouteId(id)}
           onQuality={(id) => setQualityId(id)}
@@ -1211,14 +1271,17 @@ export function Accounts() {
           onReauthorize={(p) => setConnecting({ profile: p })}
         />
       )}
-      {adding && (
+      {(adding || (initialChannelId !== undefined && ready)) && (
         <AddAccount
-          mode={adding.mode}
-          initialLineId={adding.initialLineId}
+          key={initialChannelId}
+          mode={adding?.mode ?? 'manual'}
+          initialLineId={adding?.initialLineId}
+          initialChannelId={initialChannelId}
           replace={replace}
           close={() => {
             setAdding(undefined)
             setReplace(undefined)
+            if (initialChannelId !== undefined) setParams({}, { replace: true })
             reset()
           }}
         />

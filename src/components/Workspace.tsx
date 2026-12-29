@@ -114,7 +114,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setAppearance(parseAppearance(readLocal('appearance'), readLocal('theme')))
       }
     }
+    const channels = pathname.replace(/\/$/, '').toLowerCase() === '/channels'
     const sync = () => {
+      if (channels && document.querySelector('dialog[open]')) return
       if (!document.hidden && !pending.current) void refresh()
     }
     if ('BroadcastChannel' in window) {
@@ -124,7 +126,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     window.addEventListener('storage', changed)
     window.addEventListener('focus', sync)
     document.addEventListener('visibilitychange', sync)
-    const timer = setInterval(sync, pathname === '/iq-test' || pathname === '/' ? 15000 : 60000)
+    const interval = channels ? 10000 : pathname === '/iq-test' || pathname === '/' ? 15000 : 60000
+    const timer = setInterval(sync, interval)
     void refresh()
     return () => {
       pending.current?.abort()

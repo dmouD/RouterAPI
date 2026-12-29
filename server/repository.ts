@@ -17,6 +17,7 @@ import type { ProxyBackend, ProxyProtocol } from '../src/lib/line.ts'
 import type { ProxyCapabilities } from '../src/lib/workspace.ts'
 import { proxyInputSchema, type ResolvedProxySpec, type StoredProxyLine } from './proxy/types.ts'
 import type { Store } from './store.ts'
+import { keyPermissions } from './channels.ts'
 
 export type Identity = { id: string; name: string; owner: string }
 export type SavedAccount = Omit<Account, 'expires' | 'samples'> & { owner: string; sealed: string }
@@ -33,7 +34,36 @@ export type LineRow = {
   intervalMinutes: number
   sealed: string
 }
-export type APIKey = Identity & { active: number; sealed: string; scope: 'api' | 'chatgpt' }
+type KeyRow = Identity & {
+  active: number
+  sealed: string
+  scope: 'api' | 'chatgpt'
+  channelIds: string
+  models: string
+  maxConcurrency: number
+}
+export type APIKey = Omit<KeyRow, 'channelIds' | 'models'> & z.infer<typeof keyPermissions>
+function grants(row: Pick<KeyRow, 'channelIds' | 'models' | 'maxConcurrency'>) {
+  return keyPermissions.parse({
+    channelIds: JSON.parse(row.channelIds),
+    models: JSON.parse(row.models),
+    maxConcurrency: row.maxConcurrency,
+  })
+}
+export function keyByHash(db: Store, hash: string): APIKey | undefined {
+  const row = db.one<KeyRow>('SELECT * FROM keys WHERE hash=? AND active=1', hash)
+  if (row) return { ...row, ...grants(row) }
+}
+export function currentKey(db: Store, key: APIKey): APIKey {
+  const row = db.one<KeyRow>(
+    'SELECT * FROM keys WHERE owner=? AND id=? AND active=1 AND scope=?',
+    key.owner,
+    key.id,
+    key.scope,
+  )
+  requireThat(row, 401, '密钥已停用或删除')
+  return { ...row, ...grants(row) }
+}
 export type JobRow = { owner: string; config: string; next: number; error: string }
 type UsageRow = Omit<Usage, 'stream' | 'variant' | 'cacheReported'> & {
   stream: number
@@ -112,8 +142,7 @@ export function accounts(db: Store, owner: string) {
 export function upstreamKey(db: Store, account: SavedAccount) {
   return db.open('account:' + account.owner + ':' + account.id, account.sealed)
 }
-export function ready(db: Store, owner: string) {
-  const lines = lineStates(db, owner)
+export function ready(db: Store, owner: string, lines = lineStates(db, owner)) {
   return db
     .all<Row>(
       `SELECT * FROM accounts WHERE owner=? AND status='正常' AND cooldown<=? ORDER BY rowid`,
@@ -124,9 +153,9 @@ export function ready(db: Store, owner: string) {
     .map(unpack)
 }
 export function keyById(db: Store, owner: string, keyId: string) {
-  const key = db.one<APIKey>('SELECT * FROM keys WHERE owner=? AND id=?', owner, keyId)
+  const key = db.one<KeyRow>('SELECT * FROM keys WHERE owner=? AND id=?', owner, keyId)
   requireThat(key, 404, '未找到该 API 密钥')
-  return key
+  return { ...key, ...grants(key) }
 }
 export function limitFor(db: Store, owner: string) {
   return (
@@ -148,6 +177,7 @@ export function publicState(
   user: User,
   provider: string,
   view: { history: 'all' | 'recent' | 'none'; results: boolean },
+  routing: Pick<Workspace, 'channels' | 'upstreams'>,
   proxy?: ProxyCapabilities,
   smtp = false,
 ) {
@@ -210,11 +240,11 @@ export function publicState(
       metrics: { requests, successes, failures: requests - successes, averageMs },
     }))
   const keys = db
-    .all<Workspace['keys'][number]>(
-      'SELECT id,name,hint,createdAt,active,scope FROM keys WHERE owner=? ORDER BY rowid DESC',
+    .all<Omit<KeyRow, 'owner' | 'sealed'> & { hint: string; createdAt: number }>(
+      'SELECT id,name,hint,createdAt,active,scope,channelIds,models,maxConcurrency FROM keys WHERE owner=? ORDER BY rowid DESC',
       owner,
     )
-    .map((k) => ({ ...k, active: !!k.active }))
+    .map((k) => ({ ...k, ...grants(k), active: !!k.active }))
   const notes = new Map(
     db
       .all<{ accountId: string; expires: string }>(
@@ -235,6 +265,7 @@ export function publicState(
   const list = accounts(db, owner).map(
     ({
       id,
+      channelId,
       name,
       lineId,
       plan,
@@ -247,6 +278,7 @@ export function publicState(
       ...rest
     }) => ({
       id,
+      channelId,
       name,
       lineId,
       ...backupFields(rest),
@@ -279,6 +311,7 @@ export function publicState(
     ...(proxy ? { proxy } : {}),
     workspace: {
       ...stats(db, owner),
+      ...routing,
       user: {
         email: user.email,
         id: owner,

@@ -10,6 +10,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireThat, type Config } from './config.ts'
+import { upstreamOptions } from './upstreams.ts'
 
 export const id = () => randomBytes(16).toString('hex')
 export const random = () => randomBytes(32).toString('base64url')
@@ -49,6 +50,13 @@ CREATE TABLE IF NOT EXISTS views(
  owner TEXT PRIMARY KEY REFERENCES users(id),plays INTEGER NOT NULL,latest INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY,creator TEXT NOT NULL,created INTEGER NOT NULL,usedBy TEXT);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS channels (
+ owner TEXT NOT NULL REFERENCES users(id),id TEXT NOT NULL,name TEXT NOT NULL,
+ scope TEXT NOT NULL CHECK(scope IN ('api','chatgpt')),upstreamId TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,priority INTEGER NOT NULL DEFAULT 100,weight INTEGER NOT NULL DEFAULT 1,
+ maxConcurrency INTEGER NOT NULL DEFAULT 0,models TEXT NOT NULL DEFAULT '[]',
+ accountOrder TEXT NOT NULL DEFAULT 'inherit',errorPolicy TEXT NOT NULL DEFAULT 'inherit',
+ PRIMARY KEY(owner,id),UNIQUE(owner,name));
 CREATE TABLE IF NOT EXISTS chatgpt_profiles (
  id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),registration TEXT UNIQUE NOT NULL,
  sealed TEXT NOT NULL,active INTEGER NOT NULL,lockedUntil INTEGER NOT NULL DEFAULT 0);
@@ -98,7 +106,7 @@ CREATE TABLE IF NOT EXISTS usage (
  time INTEGER NOT NULL,duration INTEGER NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,cached INTEGER NOT NULL,
  status INTEGER NOT NULL,endpoint TEXT NOT NULL,ip TEXT NOT NULL,cost REAL);
 CREATE INDEX IF NOT EXISTS by_time ON usage(owner,time DESC);
-CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL, accountId TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(owner,response));
+CREATE TABLE IF NOT EXISTS bindings (owner TEXT NOT NULL, response TEXT NOT NULL, accountId TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY(owner,response,accountId));
 CREATE TABLE IF NOT EXISTS jobs (owner TEXT PRIMARY KEY,keyId TEXT NOT NULL,config TEXT NOT NULL,next INTEGER NOT NULL,error TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY,owner TEXT NOT NULL,task TEXT NOT NULL,variant INTEGER NOT NULL,
  model TEXT NOT NULL,strength TEXT NOT NULL,time INTEGER NOT NULL,content TEXT NOT NULL);
@@ -161,7 +169,45 @@ export class Store {
           backupExitIp: 'TEXT',
           policy: "TEXT NOT NULL DEFAULT 'primary' CHECK(policy IN ('primary','auto','backup'))",
         })
-      addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER', cacheReported: 'INTEGER' })
+      addColumns('usage', {
+        lineId: 'TEXT',
+        lineDuration: 'INTEGER',
+        cacheReported: 'INTEGER',
+        channelId: 'TEXT',
+        channelName: 'TEXT',
+      })
+      addColumns('accounts', { channelId: "TEXT NOT NULL DEFAULT 'default-api'" })
+      addColumns('channels', {
+        protocol:
+          "TEXT NOT NULL DEFAULT 'responses' CHECK(protocol IN ('responses','chat_completions','chatgpt'))",
+        outletPolicy:
+          "TEXT NOT NULL DEFAULT 'inherit' CHECK(outletPolicy IN ('inherit','bound','primary','backup'))",
+      })
+      // 独立服务可能签发相同响应编号，保留所有来源，不能让新响应覆盖另一服务的旧绑定。
+      if (this.one("SELECT 1 FROM pragma_table_info('bindings') WHERE name='accountId' AND pk=0")) {
+        this.conn.exec(`
+          CREATE TABLE bindings_next (owner TEXT NOT NULL,response TEXT NOT NULL,accountId TEXT NOT NULL,
+            time INTEGER NOT NULL,PRIMARY KEY(owner,response,accountId));
+          INSERT INTO bindings_next SELECT owner,response,accountId,time FROM bindings;
+          DROP TABLE bindings;
+          ALTER TABLE bindings_next RENAME TO bindings;
+        `)
+      }
+      addColumns('chatgpt_pool', { channelId: "TEXT NOT NULL DEFAULT 'default-chatgpt'" })
+      this.run(
+        "UPDATE channels SET protocol='chatgpt' WHERE scope='chatgpt' AND protocol<>'chatgpt'",
+      )
+      addColumns('keys', {
+        channelIds: 'TEXT',
+        models: "TEXT NOT NULL DEFAULT '[]'",
+        maxConcurrency: 'INTEGER NOT NULL DEFAULT 0',
+      })
+      // 升级只为现有凭据授权所属类型的默认渠道。以后新增渠道必须逐把密钥明确授权。
+      this.run(`UPDATE keys SET channelIds=CASE scope WHEN 'chatgpt' THEN '["default-chatgpt"]'
+        ELSE '["default-api"]' END WHERE channelIds IS NULL`)
+      this.run(
+        'CREATE INDEX IF NOT EXISTS usage_channels ON usage(owner,channelId) WHERE channelId IS NOT NULL',
+      )
       // 历史智商测试只支持普通密钥。保留生成时的来源，删除密钥后仍可对比结果。
       addColumns('results', {
         scope: "TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt'))",
@@ -223,11 +269,65 @@ export class Store {
     }
     // 防止配置错误使一批既有的上游凭据被发送至不同的服务。
     const saved = this.one<{ value: string }>('SELECT value FROM meta WHERE name=?', 'upstream')
-    if (saved && saved.value !== config.upstream && this.one('SELECT 1 FROM accounts LIMIT 1')) {
+    if (
+      saved &&
+      saved.value !== config.upstream &&
+      this.one(`SELECT 1 FROM accounts a
+        LEFT JOIN channels c ON c.owner=a.owner AND c.id=a.channelId
+        WHERE c.upstreamId='default' OR c.id IS NULL LIMIT 1`)
+    ) {
       this.close()
       throw Error('现有凭据与上游地址绑定，请使用原入口或单独的数据目录')
     }
-    this.run('INSERT OR REPLACE INTO meta VALUES (?,?)', 'upstream', config.upstream)
+    try {
+      this.atomic(() => {
+        const targets = upstreamOptions(config)
+        for (const { upstreamId } of this.all<{ upstreamId: string }>(
+          "SELECT DISTINCT upstreamId FROM channels WHERE scope='api' AND upstreamId<>'default'",
+        )) {
+          const target = targets.find((t) => t.id === upstreamId)
+          const saved = this.one<{ value: string }>(
+            'SELECT value FROM meta WHERE name=?',
+            'upstream:' + upstreamId,
+          )
+          requireThat(
+            target && saved?.value === target.url,
+            500,
+            '已配置渠道的上游地址已移除或更改，请恢复原配置，清理关联账号和渠道后再更换入口',
+          )
+        }
+        for (const { id, url } of targets) {
+          this.run(
+            'INSERT OR REPLACE INTO meta VALUES (?,?)',
+            id === 'default' ? 'upstream' : 'upstream:' + id,
+            url,
+          )
+        }
+        this.defaultChannels()
+      })
+    } catch (error) {
+      this.close()
+      throw error
+    }
+  }
+  defaultChannels(owner?: string) {
+    for (const [scope, name, upstream] of [
+      ['api', '默认 API Key', 'default'],
+      ['chatgpt', '默认 ChatGPT 套餐', 'chatgpt'],
+    ]) {
+      this.run(
+        `INSERT OR IGNORE INTO channels(owner,id,name,scope,upstreamId,protocol,accountOrder)
+        SELECT id,?,?,?,?,?,? FROM users WHERE ? IS NULL OR id=?`,
+        'default-' + scope,
+        name,
+        scope,
+        upstream,
+        scope === 'api' ? 'responses' : 'chatgpt',
+        owner && scope === 'api' ? 'round_robin' : 'inherit',
+        owner ?? null,
+        owner ?? null,
+      )
+    }
   }
   one<T>(sql: string, ...args: SQLInputValue[]): T | undefined {
     return this.conn.prepare(sql).get(...args) as T | undefined

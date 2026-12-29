@@ -72,13 +72,14 @@ export class Profiles {
           profileId: string
           paused: number
           priority: number
+          rank: number
         }>(
-          'SELECT profileId, paused, priority FROM chatgpt_pool WHERE owner=? ORDER BY priority DESC, rowid ASC',
+          'SELECT profileId, paused, priority, row_number() OVER (PARTITION BY channelId ORDER BY priority DESC,rowid) AS rank FROM chatgpt_pool WHERE owner=?',
           owner,
         )
-        .map((row, index) => [
+        .map((row) => [
           row.profileId,
-          { paused: row.paused, priority: row.priority, rank: index + 1 },
+          { paused: row.paused, priority: row.priority, rank: row.rank },
         ]),
     )
     const profiles = this.db

@@ -365,7 +365,8 @@ export function Settings() {
                     套餐号池分配方式
                   </h3>
                   <small className="settings-muted">
-                    选择多账号入池时的默认调度顺序，选择后立即保存。
+                    各套餐渠道默认按此顺序分配账号，选择后立即保存。可在
+                    <Link to="/channels">渠道管理</Link>单独设置。
                   </small>
                 </div>
                 <div className="policies" role="group" aria-label="套餐号池分配方式">
@@ -402,7 +403,7 @@ export function Settings() {
                     套餐号池异常策略（遇 401 / 403 / 429）
                   </h3>
                   <small className="settings-muted">
-                    选择套餐号池遇到上游异常时的处理方式，选择后立即保存。
+                    此设置仅影响选择「沿用个人设置」的套餐渠道，选择后立即保存。
                   </small>
                 </div>
                 <div

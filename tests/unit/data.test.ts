@@ -34,6 +34,29 @@ function workspace(): Workspace {
     invite: 'example',
     guests: [],
     history: [],
+    upstreams: [],
+    channels: [
+      {
+        id: 'default-api',
+        name: 'API',
+        scope: 'api',
+        upstreamId: 'default',
+        protocol: 'responses',
+        enabled: true,
+        priority: 100,
+        weight: 1,
+        maxConcurrency: 0,
+        models: [],
+        order: 'inherit',
+        policy: 'inherit',
+        outletPolicy: 'inherit',
+        accountIds: ['one'],
+        availableModels: ['model-1', 'shared'],
+        inFlight: 0,
+        requests: 0,
+        tokens: 0,
+      },
+    ],
     keys: [],
     results: [],
     schedule: null,
@@ -53,6 +76,7 @@ function workspace(): Workspace {
     accounts: [
       {
         id: 'one',
+        channelId: 'default-api',
         lineId: 'line',
         models: ['model-1', 'shared'],
         plan: 'API',
@@ -87,6 +111,23 @@ test('账号状态、出口可用性、模型去重与就绪状态一致', () =>
   const w = workspace()
   w.accounts.push({ ...w.accounts[0], id: 'two', status: '已暂停', models: ['shared', 'model-2'] })
   expect(readySteps(w)).toEqual([true, true, true, false])
+  w.keys.push({
+    id: 'key',
+    name: 'test',
+    scope: 'api',
+    active: true,
+    hint: 'hint',
+    createdAt: 1,
+    channelIds: ['default-api'],
+    models: ['other'],
+    maxConcurrency: 0,
+  })
+  expect(readySteps(w)[3]).toBe(false)
+  w.keys[0].models = ['shared']
+  expect(readySteps(w)[3]).toBe(true)
+  w.channels[0].enabled = false
+  expect(readySteps(w)).toEqual([true, true, false, false])
+  w.channels[0].enabled = true
   expect(catalog(w.accounts, 'two')).toEqual([])
   expect(catalog(availableAccounts(w), '')).toEqual(['model-1', 'shared'])
   w.accounts[1].status = '正常'

@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { parsePortRanges, validAddress } from '../src/lib/line.ts'
 import { limits, modelField, Problem, requireThat, type Config } from './config.ts'
 import { readBytes } from './http.ts'
+import { upstreamUrl } from './upstreams.ts'
 import {
   isEgressLease,
   isManagedLease,
@@ -280,8 +281,16 @@ export async function checkExit(config: Config, line: ProxyTarget, signal?: Abor
   }
 }
 
-export async function queryModels(config: Config, line: ProxyTarget, token: string) {
-  const res = await through(config, line, config.upstream + '/models', { token, timeout: 30000 })
+export async function queryModels(
+  config: Config,
+  line: ProxyTarget,
+  token: string,
+  upstreamId: string,
+) {
+  const res = await through(config, line, upstreamUrl(config, upstreamId) + '/models', {
+    token,
+    timeout: 30000,
+  })
   const { data } = await readUpstream(res)
   const parsed = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(data)
   requireThat(parsed.success, 502, '上游返回的模型目录格式错误')

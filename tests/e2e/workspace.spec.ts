@@ -6,6 +6,7 @@ const pages = [
   ['/guide', '接入指南'],
   ['/proxy', '我的 ISP'],
   ['/accounts', '我的号池'],
+  ['/channels', '渠道管理'],
   ['/chatgpt', 'ChatGPT 套餐'],
   ['/keys', 'API 密钥'],
   ['/usage', '使用记录'],
@@ -269,6 +270,45 @@ test('模型测试与统计、筛选、导出及工作台联动', async ({ page 
   for (const record of records) expect(record).toContain('"3","25%"')
   await page.getByRole('link', { name: '工作台' }).click()
   await expect(page.locator('.stats a').nth(1).locator('strong')).toHaveText('3')
+})
+
+test('从渠道进入使用记录，改名后仍按原编号汇总和导出，窄屏可清除筛选', async ({ page }) => {
+  const { account } = await provision(page.request)
+  const { id } = await post(page.request, 'channels/create', { name: '历史名称', scope: 'api' })
+  await post(page.request, 'channels/move', { id, accountId: account.id, confirm: true })
+  const { value } = await post(page.request, 'keys/create', { name: '开发', channelIds: [id] })
+  const response = await page.request.post('/v1/responses', {
+    headers: { Authorization: 'Bearer ' + value },
+    data: { model: 'test-model', input: 'sample' },
+  })
+  expect(response.status()).toBe(200)
+  const name = '新的渠道名称'.repeat(6)
+  await post(page.request, 'channels/edit', { id, name })
+  await page.goto('/channels')
+  await page.locator('a[href="/usage?channel=' + id + '"]').click()
+  const selector = page.getByLabel('统计渠道')
+  await expect(selector).toHaveAttribute('data-value', id)
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.locator('tbody')).toContainText('历史名称')
+  await expect(page.locator('.usage-stat').first().locator('strong')).toHaveText('1')
+  await expect(page.locator('.usage-stat').last().locator('strong')).toHaveText('25%')
+  await page.reload()
+  await expect(selector).toHaveAttribute('data-value', id)
+  const pending = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出 CSV' }).click()
+  const file = await pending
+  const csv = await readFile(await file.path(), 'utf8')
+  expect(csv).toContain('"渠道"')
+  expect(csv).toContain('"历史名称"')
+  expect(csv).not.toContain('默认 API Key')
+  await page.setViewportSize({ width: 320, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  )
+  await chooseOption(selector, { label: '全部渠道' })
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+  await page.goBack()
+  await expect(selector).toHaveAttribute('data-value', id)
 })
 
 test('网关通过服务端鉴权，停用立即生效', async ({ page, request }) => {

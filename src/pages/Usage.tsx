@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react'
+import { useSearchParams } from 'react-router'
 import { Download, Inbox, LayoutGrid, RotateCcw } from 'lucide-react'
 import { ManageUsage } from '../components/PlanChat'
 import { useWorkspace } from '../components/Workspace'
@@ -15,6 +16,7 @@ import {
   share,
   summary,
   tokens,
+  usageChannels,
   within,
   type Column,
 } from '../lib/usage'
@@ -384,10 +386,20 @@ function LogTable({ history }: { history: Record[] }) {
 }
 
 type Interval = (typeof intervals)[number]
-function UsageContent({ interval }: { interval: Interval }) {
+function UsageContent({
+  interval,
+  scope,
+  names,
+}: {
+  interval: Interval
+  scope: string
+  names: Map<string, string>
+}) {
   const { workspace } = useWorkspace()
   const [metric, setMetric] = useState<Metric>('按 Token')
-  const history = within(workspace.history, interval, Date.now())
+  const history = within(workspace.history, interval, Date.now()).filter(
+    (h) => !scope || (h.channelId ?? 'none') === scope,
+  )
   const info = summary(history)
   const stats = [
     ['总请求数', info.requests.toLocaleString(), interval],
@@ -430,9 +442,9 @@ function UsageContent({ interval }: { interval: Interval }) {
         <div className="usage-distribution distributions">
           <Distribution title="模型分布" history={history} group={(h) => h.model} metric={metric} />
           <Distribution
-            title="分组使用分布"
+            title="渠道分布"
             history={history}
-            group={columns.分组}
+            group={(h) => names.get(h.channelId ?? 'none') ?? '未记录渠道'}
             metric={metric}
           />
           <Distribution title="端点分布" history={history} group={columns.端点} metric={metric} />
@@ -470,11 +482,31 @@ function UsageLoading() {
 export function Usage() {
   const { workspace, routePending } = useWorkspace()
   const [interval, setIntervalName] = useState<Interval>('近 24 小时')
+  const [params, setParams] = useSearchParams()
+  const scope = params.get('channel') ?? ''
+  const names = usageChannels(workspace.channels, workspace.history)
+  const missing = !!scope && !names.has(scope)
   return (
     <>
       <PageTitle title="使用记录">
         {workspace.history.some((h) => isPlanTask(h.task)) && <ManageUsage />}
         <Refresh />
+        <Select
+          label="统计渠道"
+          className="usage-channel"
+          value={scope}
+          options={[
+            { value: '', label: '全部渠道' },
+            ...Array.from(names, ([value, label]) => ({ value, label })),
+            ...(missing ? [{ value: scope, label: '未找到该渠道', disabled: true }] : []),
+          ]}
+          onChange={(value) => {
+            const next = new URLSearchParams(params)
+            if (value) next.set('channel', value)
+            else next.delete('channel')
+            setParams(next)
+          }}
+        />
         <div className="row usage-range">
           <Select
             label="时间范围"
@@ -487,7 +519,11 @@ export function Usage() {
           />
         </div>
       </PageTitle>
-      {routePending ? <UsageLoading /> : <UsageContent interval={interval} />}
+      {routePending ? (
+        <UsageLoading />
+      ) : (
+        <UsageContent key={scope} interval={interval} scope={scope} names={names} />
+      )}
     </>
   )
 }

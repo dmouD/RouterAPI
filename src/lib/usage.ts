@@ -1,4 +1,4 @@
-import { isPlanTask, type Usage } from './workspace'
+import { isPlanTask, type Channel, type Usage } from './workspace'
 
 export const hour = 3600000
 export const intervals = ['近 24 小时', '近 7 天', '近 30 天', '全部时间'] as const
@@ -6,6 +6,20 @@ export const intervals = ['近 24 小时', '近 7 天', '近 30 天', '全部时
 export function within(history: Usage[], interval: (typeof intervals)[number], now: number) {
   const limit = [24, 168, 720, Infinity][intervals.indexOf(interval)]
   return history.filter((h) => h.time >= now - limit * hour && h.time <= now)
+}
+
+export function usageChannels(channels: Pick<Channel, 'id' | 'name'>[], history: Usage[]) {
+  const names = new Map(channels.map((c) => [c.id, c.name]))
+  // 明细保存请求发生时的名称。筛选按 ID，改名后仍能看到同一渠道的旧记录。
+  for (const h of history) {
+    if (!h.channelId) names.set('none', '未记录渠道')
+    else if (!names.has(h.channelId))
+      names.set(
+        h.channelId,
+        (h.channelName ?? '历史渠道') + '（历史 · ' + h.channelId.slice(0, 6) + '）',
+      )
+  }
+  return names
 }
 
 export function tokens(h: Usage) {
@@ -67,6 +81,7 @@ export function distribution(
 
 export const columns = {
   'API 密钥': (h: Usage) => h.keyName,
+  渠道: (h: Usage) => h.channelName ?? '—',
   模型: (h: Usage) => h.model,
   推理强度: (h: Usage) => h.strength,
   端点: (h: Usage) => h.endpoint,

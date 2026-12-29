@@ -18,6 +18,12 @@ class PlanSession {
     return this.binding?.membership
   }
 
+  forget(members: ReadonlySet<string>) {
+    // 显式指定账号可能只改变轮内状态，不能连带清理其他渠道的自动分配。
+    if (this.binding && members.has(this.binding.membership)) this.binding = undefined
+    if (this.route && members.has(this.route.membership)) this.route = undefined
+  }
+
   begin(membership: string, pinned: boolean, incoming?: string) {
     this.at = Date.now()
     // 首次选择后立即预留，确保并发到达的同会话请求共用账号。全部失败才释放预留。
@@ -79,5 +85,10 @@ export class PlanSessions {
     // 在途请求只更新旧对象，无法在手动调序后重新写回旧绑定。
     if (!owner) return this.entries.clear()
     for (const key of this.entries.keys()) if (key.startsWith(owner + ':')) this.entries.delete(key)
+  }
+
+  clearMembers(owner: string, members: ReadonlySet<string>) {
+    for (const [key, session] of this.entries)
+      if (key.startsWith(owner + ':')) session.forget(members)
   }
 }

@@ -3,7 +3,8 @@ import { Link, useSearchParams } from 'react-router'
 import { ArrowRight, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { message, post, secretValue } from '../lib/api'
 import { usePlans } from '../components/usePlans'
-import { poolModels } from '../lib/chatgpt'
+import { EditKey, PermissionFields } from '../components/KeyPermissions'
+import { limitsSummary, newKeyDraft, planCatalog, readPermissions } from '../lib/key-permissions'
 import { type ApiKey } from '../lib/workspace'
 import { clients, planClients } from '../lib/examples'
 import { useWorkspace } from '../components/Workspace'
@@ -27,29 +28,42 @@ function CreateKey({
   close,
   created,
   initialPlan,
+  initialChannelId,
 }: {
   close: () => void
   created: () => void
   initialPlan: boolean
+  initialChannelId?: string
 }) {
   const { workspace: w, refresh } = useWorkspace()
   const [plan, setPlan] = useState(initialPlan)
+  const scope = plan ? 'chatgpt' : 'api'
+  const [draft, setDraft] = useState(() => newKeyDraft(w.channels, scope, initialChannelId))
+  const { permissions, issue: permissionIssue } = readPermissions(draft, w.channels, scope)
   const [consent, setConsent] = useState(false)
   const { personal: state, issue, retry } = usePlans()
-  const models = poolModels(state?.profiles ?? [], w.lines, state?.poolPolicy ?? w.user.planPolicy)
+  const models =
+    plan && state?.local
+      ? planCatalog(w, state.profiles, state.poolPolicy ?? w.user.planPolicy, {
+          scope,
+          ...permissions,
+        }).models
+      : []
   const [name, setName] = useState('')
   const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const duplicate = w.keys.some((key) => key.name === name.trim())
+  const invalid =
+    busy || !name.trim() || duplicate || !!permissionIssue || (plan && (!consent || !state?.local))
   async function create() {
-    if (!name.trim() || duplicate || busy || (plan && (!consent || !state?.local))) return
+    if (invalid) return
     setBusy(true)
     setError('')
     try {
       const data = await post(
         'keys/create',
-        { name: name.trim(), scope: plan ? 'chatgpt' : 'api', confirm: plan ? true : undefined },
+        { name: name.trim(), scope, ...permissions, confirm: plan ? true : undefined },
         secretValue,
       )
       setResult(data.value)
@@ -71,7 +85,7 @@ function CreateKey({
             ? state?.remote
               ? '仅限本人调用当前部署的 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
               : '仅限本人在本机调用 ChatGPT 套餐号池。请勿分享密钥或放入公开代码。'
-            : '此密钥可调用你的 API Key 账号并消耗上游额度。请妥善保管。'
+            : '此密钥可通过授权渠道调用 API Key 账号并消耗上游额度。请妥善保管。'
         }
       >
         <div className="stack">
@@ -91,7 +105,9 @@ function CreateKey({
   return (
     <Modal
       title="创建 API 密钥"
-      onClose={close}
+      onClose={() => {
+        if (!busy) close()
+      }}
       description="建议为每台设备或每个工具单独创建密钥，方便查看用量和停用。"
     >
       <form
@@ -107,6 +123,7 @@ function CreateKey({
             maxLength={64}
             required
             data-focus
+            disabled={busy}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="例如：工作电脑 Codex"
@@ -120,7 +137,13 @@ function CreateKey({
         <div className="row wrap muted">
           快捷命名
           {['主力开发机 Codex', '办公室终端', '笔记本 CLI'].map((s) => (
-            <button key={s} className="chip" type="button" onClick={() => setName(s)}>
+            <button
+              key={s}
+              className="chip"
+              type="button"
+              disabled={busy}
+              onClick={() => setName(s)}
+            >
               {s}
             </button>
           ))}
@@ -134,10 +157,13 @@ function CreateKey({
           号池类型
           <Select
             label="号池类型"
-            value={plan ? 'chatgpt' : 'api'}
+            value={scope}
             onChange={(v) => {
+              if (v === scope) return
               setPlan(v === 'chatgpt')
+              setDraft(newKeyDraft(w.channels, v === 'chatgpt' ? 'chatgpt' : 'api'))
               setConsent(false)
+              setError('')
             }}
             disabled={busy}
             options={[
@@ -150,6 +176,19 @@ function CreateKey({
             ]}
           />
         </label>
+        {(!plan || state?.local) && (
+          <PermissionFields
+            draft={draft}
+            scope={scope}
+            issue={permissionIssue}
+            disabled={busy}
+            change={(next) => {
+              setDraft(next)
+              setConsent(false)
+              setError('')
+            }}
+          />
+        )}
         {plan ? (
           issue ? (
             <LoadError issue={issue} retry={retry} />
@@ -164,7 +203,7 @@ function CreateKey({
                 {state
                   ? models.length
                     ? '当前有 ' + models.length + ' 个通过质检的模型。'
-                    : '暂无可用模型，请在「我的号池」核对线路、质检和入池状态。'
+                    : '暂无可用模型，请核对渠道、模型白名单和账号入池状态。'
                   : '正在读取套餐号池…'}
                 此密钥只支持{state?.remote ? '当前部署的' : '本机'} Models 和 Responses 接口。
               </div>
@@ -180,16 +219,13 @@ function CreateKey({
             </>
           )
         ) : (
-          <p>只调用已授权的 API Key 账号，不会使用 ChatGPT 套餐。</p>
+          <p>仅调用所选渠道内的 API Key 账号，不会使用 ChatGPT 套餐。</p>
         )}
         <div className="dialog-actions">
-          <button type="button" className="btn" onClick={close}>
+          <button type="button" className="btn" onClick={close} disabled={busy}>
             取消
           </button>
-          <button
-            disabled={busy || !name.trim() || duplicate || (plan && (!consent || !state?.local))}
-            className="btn primary"
-          >
+          <button disabled={invalid} className="btn primary">
             <Plus />
             创建密钥
           </button>
@@ -215,7 +251,12 @@ export function Keys() {
   }
   const [params, setParams] = useSearchParams()
   const initialPlan = params.get('scope') === 'chatgpt'
+  const initialChannelId = params.get('channel') ?? undefined
+  const openFromLink = initialPlan || initialChannelId !== undefined
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState('')
+  const editKey = w.keys.find((k) => k.id === editing)
+  const channelNames = new Map(w.channels.map((c) => [c.id, c.name]))
   const [pending, setPending] = useState<Confirmation | null>(null)
   const [page, setPage] = useState(1)
   const last = Math.max(1, Math.ceil(w.keys.length / perPage))
@@ -276,6 +317,13 @@ export function Keys() {
                         {new Date(k.createdAt).toLocaleString('zh-CN')}
                       </time>
                     </small>
+                    <small>
+                      {k.channelIds.length === 1
+                        ? (channelNames.get(k.channelIds[0]) ?? '渠道不可用')
+                        : k.channelIds.length + ' 个渠道'}
+                      {' · '}
+                      {limitsSummary(k)}
+                    </small>
                   </div>
                 </div>
                 <span className="key-code">
@@ -287,11 +335,23 @@ export function Keys() {
                   {k.active ? '已启用' : '已停用'}
                 </span>
                 <div className="row wrap key-actions">
-                  {k.scope === 'chatgpt' && (
-                    <Link className="text-link" to="/guide?scope=chatgpt">
+                  {k.active && (
+                    <Link
+                      className="text-link"
+                      aria-label={k.name + ' 接入指南'}
+                      to={'/guide?scope=' + k.scope + '&keyId=' + encodeURIComponent(k.id)}
+                    >
                       接入指南
                     </Link>
                   )}
+                  <button
+                    className="btn small"
+                    aria-label={'编辑密钥权限 ' + k.name}
+                    disabled={!w.channels.some((c) => c.scope === k.scope)}
+                    onClick={() => setEditing(k.id)}
+                  >
+                    权限
+                  </button>
                   <button className="btn small" disabled={!k.active} onClick={() => void reveal(k)}>
                     <Copy /> 查看并复制
                   </button>
@@ -304,7 +364,7 @@ export function Keys() {
                           description:
                             k.scope === 'chatgpt'
                               ? '停用将中断此密钥正在进行的套餐 API 调用，并拒绝后续请求。'
-                              : `「${k.name}」停用后，新的 API 请求将被拒绝，相关定时测试也将取消。`,
+                              : `停用「${k.name}」将中断此密钥正在进行的网关请求，拒绝后续请求并取消相关定时测试。`,
                           confirm: '停用',
                           action: () => toggle(k),
                         })
@@ -326,7 +386,7 @@ export function Keys() {
                         description:
                           k.scope === 'chatgpt'
                             ? '删除后会中断当前套餐 API 调用，已有使用记录将保留。'
-                            : `永久删除「${k.name}」？已有使用记录将保留，相关定时测试将取消。`,
+                            : `永久删除「${k.name}」？将中断此密钥正在进行的网关请求并取消相关定时测试。已有使用记录将保留。`,
                         confirm: '删除',
                         action: () => void perform('keys/delete', { id: k.id }, '已删除密钥'),
                       })
@@ -420,12 +480,15 @@ export function Keys() {
           </div>
         </Modal>
       )}
-      {(creating || initialPlan) && (
+      {editKey && <EditKey apiKey={editKey} close={() => setEditing('')} />}
+      {(creating || openFromLink) && (
         <CreateKey
+          key={params.toString()}
           initialPlan={initialPlan}
+          initialChannelId={initialChannelId}
           close={() => {
             setCreating(false)
-            if (initialPlan) setParams({}, { replace: true })
+            if (openFromLink) setParams({}, { replace: true })
           }}
           created={() => setPage(1)}
         />
