@@ -1,5 +1,5 @@
 import * as z from 'zod/mini'
-import { session } from './workspace.ts'
+import { session, type Job } from './workspace.ts'
 
 const errorResponse = z.object({ error: z.object({ message: z.string() }) })
 export const secretValue = z.object({ value: z.string() })
@@ -72,4 +72,7 @@ export function post<T>(
 }
 export function submit(path: string, body: object = {}) {
   return post(path, body, z.object({}))
+}
+export function runBenchmark(job: Job) {
+  return post('tests/run', { ...job, confirm: true }, z.object({ id: z.string() }))
 }

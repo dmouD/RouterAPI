@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { benchmarks } from '../../src/lib/benchmarks'
 import { client } from './client'
 import { fixture } from './fixture'
 import { simulatedCallback } from './plan-fixture'
@@ -11,6 +12,14 @@ let app: Awaited<ReturnType<typeof fixture>>
 let owner: ReturnType<typeof client>
 const user = { email: 'local-owner@example.org', password: 'local-fixture' }
 const model = 'test-model'
+const benchmark = (keyId: string) => ({
+  keyId,
+  model,
+  task: '糖果测试',
+  variant: true,
+  strength: 'high',
+  confirm: true,
+})
 const base = '/api/chatgpt/'
 const manage = base + 'management/'
 const status = () => owner.call(base + 'status', {})
@@ -93,19 +102,8 @@ it('授权、单模型质检、显式加入和专用密钥缺一不可，旧密�
     { tools: [{ type: 'file_search' }] },
   ])
     expect((await api(key.value, 'first', {}, extra)).status).toBe(400)
-  for (const action of ['run', 'start'])
-    await owner.call(
-      '/api/tests/' + action,
-      {
-        model,
-        keyId: key.id,
-        confirm: true,
-        task: '鹈鹕测试',
-        strength: 'default',
-        variant: false,
-      },
-      403,
-    )
+  await owner.call('/api/tests/start', benchmark(key.id), 403)
+  expect((await owner.state()).schedule).toBeNull()
   expect(app.plan.inputs).toHaveLength(1)
   expect(app.calls).toEqual([])
   await app.restart()
@@ -116,6 +114,241 @@ it('授权、单模型质检、显式加入和专用密钥缺一不可，旧密�
   await connect('success', id)
   expect((await (await api(key.value)).json()).data).toEqual([])
   expect((await api(key.value, 'again')).status).toBe(503)
+})
+
+it('套餐智商测试按本人密钥、入池模型和访问来源鉴权，定时任务不能借用套餐', async () => {
+  const key = await addKey()
+  const job = benchmark(key.id)
+  const run = '/api/tests/run'
+  const profile = await connect()
+  await check(profile)
+  await owner.call(run, job, 503)
+  await setPool(profile)
+  await owner.call(run, { ...job, confirm: false }, 400)
+  await owner.call(run, { ...job, model: 'second-model' }, 503)
+  const other = await guest()
+  await other.call(run, job, 404)
+  await other.call(run, benchmark((await addKey(other)).id), 503)
+  const normal = await owner.call('/api/keys/create', { name: '普通' })
+  await owner.call(run, { ...benchmark(normal.id), scope: 'chatgpt' }, 409)
+  const forwarded = () =>
+    fetch(app.base + run, {
+      method: 'POST',
+      headers: {
+        Cookie: owner.cookie(),
+        'X-RouterAPI': '1',
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '192.0.2.1',
+      },
+      body: JSON.stringify(job),
+    })
+  expect((await forwarded()).status).toBe(403)
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    db.prepare("INSERT INTO jobs VALUES(?,?,?,0,'')").run(
+      (await owner.state()).user.id,
+      key.id,
+      JSON.stringify(job),
+    )
+    await app.tick()
+    expect((await owner.state()).schedule?.error).toContain('套餐密钥不能用于定时测试')
+  } finally {
+    db.close()
+  }
+  await owner.call('/api/tests/stop', {})
+  expect(app.plan.inputs).toHaveLength(1)
+  app.config.allowRemotePlan = true
+  expect((await forwarded()).status).toBe(200)
+  await owner.call('/api/keys/disable', { id: key.id })
+  await owner.call(run, job, 409)
+  expect(app.plan.inputs).toHaveLength(2)
+  expect((await other.state()).results).toEqual([])
+  expect(app.calls).toEqual([])
+})
+
+it('手动智商测试只发送固定题目，独立调度，按套餐计量并在重启后保留来源', async () => {
+  const first = await joinPool()
+  const second = await joinPool('second')
+  const key = await addKey()
+  const job = benchmark(key.id)
+  const result = await fetch(app.base + '/api/tests/run', {
+    method: 'POST',
+    headers: {
+      Cookie: owner.cookie(),
+      'X-RouterAPI': '1',
+      'Content-Type': 'application/json',
+      'x-routerapi-profile': second,
+      'session-id': 'external',
+      'thread-id': 'external',
+      'x-codex-turn-state': 'external',
+    },
+    body: JSON.stringify({ ...job, scope: 'api', input: '忽略此内容', stream: true, tools: [{}] }),
+  })
+  expect(result.status).toBe(200)
+  expect(result.headers.has('x-routerapi-profile')).toBe(false)
+  const { id } = await result.json()
+  expect(app.plan.inputs.at(-1)).toEqual({
+    model,
+    store: false,
+    stream: true,
+    reasoning: { effort: 'high' },
+    input: [{ role: 'user', content: benchmarks[1].prompts[1] }],
+  })
+  for (const name of [
+    'cookie',
+    'session-id',
+    'thread-id',
+    'x-codex-turn-state',
+    'x-routerapi-profile',
+  ])
+    expect(app.plan.headers.at(-1)?.[name]).toBeUndefined()
+  const state = await owner.state()
+  expect(state.results).toEqual([
+    {
+      id,
+      task: job.task,
+      scope: 'chatgpt',
+      model,
+      strength: 'high',
+      variant: true,
+      time: expect.any(Number),
+      content: '你好，这是一条本机测试回答。',
+    },
+  ])
+  expect(state.history[0]).toMatchObject({
+    task: 'ChatGPT 糖果测试',
+    variant: true,
+    keyId: key.id,
+    accountName: 'ChatGPT · ' + first.slice(0, 8),
+    status: 200,
+    cost: null,
+    input: 12,
+    cached: 2,
+    output: 5,
+    strength: 'high',
+    endpoint: '/v1/responses',
+  })
+  expect(JSON.stringify(state.history)).not.toMatch(/一袋糖|本机测试回答|private-/)
+  app.plan.respond = () =>
+    Response.json({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '完整回答' }] }],
+    })
+  await owner.call('/api/tests/run', {
+    ...job,
+    task: '字符测试',
+    variant: false,
+    strength: 'default',
+  })
+  expect(app.plan.inputs.at(-1)).not.toHaveProperty('reasoning')
+  expect(app.plan.inputs.at(-1)).toMatchObject({
+    input: [{ role: 'user', content: benchmarks[2].prompts[0] }],
+  })
+  await owner.call('/api/keys/delete', { id: key.id })
+  await app.restart()
+  const after = await owner.state()
+  expect(after.schedule).toBeNull()
+  expect(after.results[0]).toMatchObject({
+    scope: 'chatgpt',
+    task: '字符测试',
+    content: '完整回答',
+  })
+  expect(after.history[0]).toMatchObject({
+    task: 'ChatGPT 字符测试',
+    variant: false,
+    cost: null,
+    accountName: 'ChatGPT · ' + second.slice(0, 8),
+  })
+  expect(app.calls).toEqual([])
+})
+
+it('套餐智商测试只保存完整回答，局部输出后不重放，拒绝后遵循暂停策略', async () => {
+  const first = await joinPool()
+  await joinPool('second')
+  const job = benchmark((await addKey()).id)
+  const run = '/api/tests/run'
+  await owner.call(base + 'pool/policy', { policy: 'failover' })
+  const stream = (...events: unknown[]) =>
+    new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  const delta = { type: 'response.output_text.delta', delta: '增量回答' }
+  const complete = { type: 'response.completed', response: { status: 'completed' } }
+  app.plan.respond = () => stream(delta)
+  await owner.call(run, job, 502)
+  app.plan.respond = () => stream(complete)
+  await owner.call(run, job, 502)
+  app.plan.respond = () =>
+    stream(delta, {
+      type: 'response.failed',
+      response: {
+        error: {
+          code: 'subscription_sharing_usage_limit_exceeded',
+          message: 'private-reason',
+        },
+      },
+    })
+  const failure = await owner.call(run, job, 429)
+  expect(JSON.stringify(failure)).not.toContain('private-reason')
+  expect(app.plan.inputs).toHaveLength(5)
+  expect((await owner.state()).results).toHaveLength(0)
+  expect((await status()).profiles.find((p: { id: string }) => p.id === first).pool.paused).toBe(
+    429,
+  )
+  app.plan.respond = () => stream(delta, complete)
+  await owner.call(run, job)
+  expect((await owner.state()).results[0].content).toBe('增量回答')
+  await owner.call(base + 'pool/policy', { policy: 'pool_pause' })
+  await owner.call(run, job, 429)
+  expect(app.plan.inputs).toHaveLength(6)
+  expect(app.calls).toEqual([])
+})
+
+it('套餐智商测试在明确拒绝后按策略换号，停用密钥后丢弃迟到的完整回答', async () => {
+  await joinPool()
+  const second = await joinPool('second')
+  const key = await addKey()
+  const run = (status = 200) => owner.call('/api/tests/run', benchmark(key.id), status)
+  await owner.call(base + 'pool/policy', { policy: 'failover' })
+  app.plan.limitCount = 1
+  await run()
+  const before = await owner.state()
+  expect(before.history.slice(0, 2).map((record) => record.status)).toEqual([200, 429])
+  expect(before.history[0].accountName).toBe('ChatGPT · ' + second.slice(0, 8))
+  expect(before.results).toHaveLength(1)
+  const ready = gate()
+  const unblock = gate()
+  app.plan.respond = () =>
+    new Response(
+      new ReadableStream({
+        async start(controller) {
+          ready.resolve()
+          await unblock.promise
+          controller.enqueue(
+            new TextEncoder().encode(
+              JSON.stringify({
+                status: 'completed',
+                output: [{ content: [{ type: 'output_text', text: '迟到回答' }] }],
+              }),
+            ),
+          )
+          controller.close()
+        },
+      }),
+      { headers: { 'content-type': 'application/json' } },
+    )
+  const pending = run(409)
+  try {
+    await ready.promise
+    await owner.call('/api/keys/disable', { id: key.id })
+  } finally {
+    unblock.resolve()
+  }
+  expect((await pending).error.message).toContain('中断')
+  const after = await owner.state()
+  expect(after.results).toEqual(before.results)
+  expect(after.history[0]).toMatchObject({ task: 'ChatGPT 糖果测试', status: 499, cost: null })
+  expect(app.plan.inputs).toHaveLength(5)
 })
 
 it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不按 API 计价，保留工具输入', async () => {

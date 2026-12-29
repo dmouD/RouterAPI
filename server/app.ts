@@ -181,8 +181,14 @@ export function router(
       if (path.startsWith('/api/keys/'))
         return json(res, resources.keys(owner, path, input, planAccess(config, req)))
       if (path.startsWith('/api/tests/')) {
+        requireThat(auth.current(req)?.id === owner, 401, '工作空间登录已过期')
         if (path !== '/api/tests/stop') auth.limiter.allow('tests:' + owner, 12)
-        return json(res, await testAction(gateway, owner, path, input))
+        return json(
+          res,
+          await testAction(gateway, owner, path, input, (key, task) =>
+            chatgpt.pool.benchmark(key, req, res, task),
+          ),
+        )
       }
       return json(res, await auth.manage(path, input, user, req, res, secure))
     } catch (e) {

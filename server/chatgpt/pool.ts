@@ -1,13 +1,15 @@
 import { once } from 'node:events'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
+import { benchmarkRequest, benchmarkTextLimit } from '../benchmark.ts'
 import { idField, modelField, Problem, requireThat, type Config } from '../config.ts'
 import { clientIp, json, planAccess, readJson } from '../http.ts'
-import { measure, type LineAttempt } from '../meter.ts'
+import { measure, textContent, type LineAttempt } from '../meter.ts'
 import { lineStates, routedLine, type APIKey } from '../repository.ts'
 import { decayTokens, orderPlanSeats, type PlanSeatInput } from '../../src/lib/plan-scheduler.ts'
 import {
   selectOutlet,
+  type Job,
   type OutletBinding,
   type PlanPoolOrder,
   type PlanPoolPolicy,
@@ -518,12 +520,10 @@ export class PlanPool {
     // 上游可能已经消耗额度。明确通知支持该响应头的 SDK 不要自动重放。
     res.setHeader('x-should-retry', 'false')
     requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
-    const { owner } = key
-    const policy = this.policy(owner)
     const pin = idField.optional().parse(req.headers['x-routerapi-profile'])
     if (path === '/v1/models' && req.method === 'GET') {
       const ids = new Set(
-        this.members(owner, policy)
+        this.members(key.owner)
           .filter((m) => !pin || m.profileId === pin)
           .map((m) => m.model),
       )
@@ -538,17 +538,33 @@ export class PlanPool {
       '套餐号池提供 Models 和 Responses 接口',
     )
     const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
+    await this.invoke(key, req, res, payload, { pin })
+  }
+  async benchmark(key: APIKey, req: IncomingMessage, res: ServerResponse, job: Job) {
+    requireThat(planAccess(this.config, req), 403, 'ChatGPT 套餐密钥仅供本人在本机使用')
+    return this.invoke(key, req, res, parseRequest(benchmarkRequest(job)), { job })
+  }
+  private async invoke(
+    key: APIKey,
+    req: IncomingMessage,
+    res: ServerResponse,
+    payload: ReturnType<typeof parseRequest>,
+    { pin, job }: { pin?: string; job?: never } | { job: Job; pin?: never },
+  ) {
     this.checkKey(key)
+    const { owner } = key
+    const policy = this.policy(owner)
     const { model, stream } = payload
+    // 每次智商测试都是独立请求，不使用浏览器提供的账号、会话或续轮标记。
+    const headers: IncomingHttpHeaders = job ? {} : req.headers
     // 账号分配优先采用客户端的会话或线程标识，避免变化的缓存键覆盖稳定的线程。
     const clientSession =
-      safeSessionId(req.headers['session-id']) ??
-      safeSessionId(req.headers['session_id']) ??
-      safeSessionId(req.headers['x-session-id'])
-    const threadId =
-      safeSessionId(req.headers['thread-id']) ?? safeSessionId(req.headers['thread_id'])
+      safeSessionId(headers['session-id']) ??
+      safeSessionId(headers['session_id']) ??
+      safeSessionId(headers['x-session-id'])
+    const threadId = safeSessionId(headers['thread-id']) ?? safeSessionId(headers['thread_id'])
     const sessionId = clientSession ?? threadId ?? safeSessionId(payload.prompt_cache_key)
-    const turnState = safeTurnState(req.headers['x-codex-turn-state'])
+    const turnState = safeTurnState(headers['x-codex-turn-state'])
     const session = this.sessions.get(
       owner,
       model,
@@ -597,6 +613,7 @@ export class PlanPool {
         let line: LineAttempt | undefined
         let responseTurnState: string | undefined
         let outputStarted = false
+        let benchmarkText = ''
         const attempt = session?.begin(membership, !!pin, i === 0 ? turnState : undefined)
         try {
           const access = await this.profiles.access(owner, profileId, {
@@ -644,6 +661,12 @@ export class PlanPool {
                 )
               )
                 outputStarted = true
+              if (
+                job &&
+                frame.type === 'response.output_text.delta' &&
+                typeof frame.delta === 'string'
+              )
+                benchmarkText += frame.delta.slice(0, benchmarkTextLimit - benchmarkText.length)
               if (!stream) return
               // 完整 JSON 及只有 completed 的 SSE 没有逐项事件。Codex 依靠
               // output_item.done 执行工具并接收子代理回答，只在首帧即完成时补发。
@@ -670,8 +693,16 @@ export class PlanPool {
             },
           )
           result = completed
-          status = 200
           this.recordLoad(owner, profileId, completed, Date.now())
+          if (job) {
+            signal.throwIfAborted()
+            // 部分上游只在增量事件中发送正文，仍须收到完整的完成事件才能保存。
+            const content = textContent(completed) || benchmarkText.trim()
+            requireThat(content, 502, '上游未返回可展示的文本')
+            status = 200
+            return content
+          }
+          status = 200
           if (stream) res.end()
           else {
             res.setHeader('x-routerapi-profile', profileId)
@@ -714,6 +745,7 @@ export class PlanPool {
               : error instanceof Problem
                 ? error.message
                 : '未能完成套餐调用'
+          if (job) throw new Problem(status === 499 ? 409 : status, baseMessage)
           const detail = {
             message: capabilityHint.length
               ? `${baseMessage}（检测到输入项：${capabilityHint.join(', ')}）`
@@ -748,10 +780,10 @@ export class PlanPool {
               accountName: profileLabel(profileId),
               model,
               stream,
-              endpoint: path,
+              endpoint: '/v1/responses',
               strength: payload.reasoning?.effort ?? '默认',
-              task: 'ChatGPT API',
-              variant: false,
+              task: job ? `ChatGPT ${job.task}` : 'ChatGPT API',
+              variant: job?.variant ?? false,
               ip,
               start,
             },

@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { Inbox, Play } from 'lucide-react'
 import { useWorkspace } from '../components/Workspace'
+import { usePlans } from '../components/usePlans'
 import {
   Choices,
   Confirm,
   CopyButton,
   Empty,
+  LoadError,
   LoadingBlock,
   Modal,
   PageTitle,
@@ -14,18 +16,14 @@ import {
   Select,
   type Confirmation,
 } from '../components/ui'
-import {
-  availableAccounts,
-  benchmarkNames,
-  catalog,
-  strengths,
-  type Job,
-  type Workspace,
-} from '../lib/workspace'
+import { availableAccounts, benchmarkNames, catalog, strengths, type Job } from '../lib/workspace'
+import { message, runBenchmark } from '../lib/api'
 import { benchmarks as tests } from '../lib/benchmarks'
+import { poolModels } from '../lib/chatgpt'
 import '../styles/benchmark.css'
 
 const strengthLabels = ['模型默认', '低', '标准', '高', '超高'] as const
+const scopeLabels = { api: 'API Key', chatgpt: '套餐 API' }
 
 function strengthLabel(value: string) {
   const index = strengths.findIndex((s) => s === value)
@@ -57,7 +55,7 @@ function SvgPreview({ content }: { content: string }) {
 }
 
 export function Benchmark() {
-  const { workspace: w, perform, notify, routePending } = useWorkspace()
+  const { workspace: w, perform, notify, refresh, routePending } = useWorkspace()
   const [task, setTask] = useState<Job['task']>(w.schedule?.task ?? '鹈鹕测试')
   const [keyId, setKey] = useState(w.schedule?.keyId ?? '')
   const [model, setModel] = useState(w.schedule?.model ?? '')
@@ -67,40 +65,49 @@ export function Benchmark() {
   const scheduled = w.schedule
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<Confirmation | null>(null)
-  const [selected, setSelected] = useState<Workspace['results'][number] | null>(null)
-  const [watchRun, setWatchRun] = useState<string[] | null>(null)
+  const [selectedId, setSelectedId] = useState('')
+  const selected = w.results.find((entry) => entry.id === selectedId)
   const info = tests[benchmarkNames.indexOf(task)]
-  const keys = w.keys.filter((k) => k.active && k.scope === 'api')
-  const models = catalog(availableAccounts(w), '')
+  const keys = w.keys.filter((k) => k.active)
   const key = keys.find((k) => k.id === keyId)
+  const plan = key?.scope === 'chatgpt'
+  const { profiles, personal, issue, retry, loading } = usePlans({ enabled: plan })
+  const policy = personal?.poolPolicy ?? w.user.planPolicy
+  const paused = policy === 'pool_pause' && profiles.some((p) => p.pool?.paused)
+  const models =
+    key?.scope === 'api'
+      ? catalog(availableAccounts(w), '')
+      : plan && personal?.local
+        ? poolModels(profiles, w.lines, policy)
+        : []
   const history = w.results.filter((h) => h.task === task)
   const valid = !!key && models.includes(model)
-
-  useEffect(() => {
-    if (!watchRun) return
-    const fresh = w.results.find((entry) => !watchRun.includes(entry.id))
-    if (fresh) {
-      setSelected(fresh)
-      setWatchRun(null)
-    }
-  }, [w.results, watchRun])
+  const canStart = key?.scope === 'api' && valid && agree
 
   async function run(action: 'run' | 'start' | 'stop') {
-    if (busy) return
+    if (busy || (action === 'start' && !canStart)) return
     setBusy(true)
     setAgree(false)
-    const known = action === 'run' ? w.results.map((entry) => entry.id) : null
-    const ok = await perform(
-      'tests/' + action,
-      action === 'stop' ? {} : { task, model, keyId, variant, strength, confirm: true },
-      action === 'run'
-        ? '模型已返回结果'
-        : action === 'start'
-          ? '已开启每小时测试'
-          : '已停止每小时测试',
-    )
-    if (ok && known) setWatchRun(known)
-    setBusy(false)
+    const job = { task, model, keyId, variant, strength }
+    try {
+      if (action === 'run') {
+        const result = await runBenchmark(job)
+        setSelectedId(result.id)
+        notify('模型已返回结果')
+        await refresh(true)
+      } else {
+        await perform(
+          'tests/' + action,
+          action === 'stop' ? {} : { ...job, confirm: true },
+          action === 'start' ? '已开启每小时测试' : '已停止每小时测试',
+        )
+      }
+    } catch (e) {
+      notify(message(e), true)
+      await refresh()
+    } finally {
+      setBusy(false)
+    }
   }
   function generate() {
     if (!valid) {
@@ -109,12 +116,7 @@ export function Benchmark() {
     }
     setPending({
       title: '立即生成',
-      description:
-        '本次将通过「' +
-        key?.name +
-        '」调用一次 ' +
-        model +
-        ' 并消耗上游额度。回答最多保留 24 小时。',
+      description: `将通过${plan ? '套餐密钥' : '普通密钥'}「${key.name}」调用 ${model} 完成「${info.labels[Number(variant)]}」（${strengthLabel(strength)}），消耗${plan ? ' ChatGPT 套餐' : '上游'}额度。回答最多保留 24 小时。`,
       confirm: '确认调用',
       action: () => void run('run'),
     })
@@ -133,7 +135,7 @@ export function Benchmark() {
           setTask(v)
           setVariant(false)
           setAgree(false)
-          setSelected(null)
+          setSelectedId('')
         }}
       />
       <div className="testgrid">
@@ -145,20 +147,25 @@ export function Benchmark() {
             <span>工作空间密钥</span>
             <Select
               label="使用我的 API 密钥"
-              value={keyId}
+              value={key?.id ?? ''}
               disabled={busy || !keys.length}
               onChange={(value) => {
+                if (keys.find((k) => k.id === value)?.scope !== key?.scope) setModel('')
                 setKey(value)
                 setAgree(false)
               }}
               options={[
                 { value: '', label: '请选择密钥', disabled: true },
-                ...keys.map((k) => ({ value: k.id, label: k.name, text: k.name })),
+                ...keys.map((k) => ({
+                  value: k.id,
+                  label: scopeLabels[k.scope] + ' · ' + k.name,
+                })),
               ]}
             />
             {!keys.length && (
               <small>
-                暂无可用密钥，请先前往 <Link to="/keys">API 密钥</Link> 创建或启用。
+                请先创建或启用 <Link to="/keys">普通密钥</Link> 或{' '}
+                <Link to="/keys?scope=chatgpt">套餐密钥</Link>。
               </small>
             )}
           </div>
@@ -166,22 +173,38 @@ export function Benchmark() {
             <span>模型</span>
             <Select
               label="测试模型"
-              value={model}
+              value={valid ? model : ''}
               disabled={busy || !models.length}
               onChange={(value) => {
                 setModel(value)
                 setAgree(false)
               }}
               options={[
-                { value: '', label: '请选择模型', disabled: true },
+                { value: '', label: key ? '请选择模型' : '请先选择密钥', disabled: true },
                 ...models.map((m) => ({ value: m, label: m })),
               ]}
             />
-            {!models.length && (
-              <small>
-                暂无可用模型，请刷新模型目录，或在 <Link to="/accounts">我的号池</Link>{' '}
-                检查账号状态。
+            {plan && issue ? (
+              <LoadError issue={issue} retry={retry} />
+            ) : plan && loading ? (
+              <LoadingBlock label="正在读取套餐号池…" />
+            ) : plan && !personal?.local ? (
+              <small role="alert">当前部署未开启远程套餐，请在本机地址使用。</small>
+            ) : plan && !models.length ? (
+              <small role="status">
+                {paused
+                  ? '套餐号池已暂停，请核对授权和用量后手动恢复。'
+                  : '暂无可用套餐模型，请检查线路、完成模型质检并加入套餐号池。'}{' '}
+                <Link to="/accounts">我的号池</Link>
               </small>
+            ) : (
+              key &&
+              !models.length && (
+                <small>
+                  暂无可用模型，请刷新模型目录，或在 <Link to="/accounts">我的号池</Link>{' '}
+                  检查账号状态。
+                </small>
+              )
             )}
           </div>
           <div className="field">
@@ -219,7 +242,7 @@ export function Benchmark() {
           </div>
           {scheduled && (
             <p className="schedule-summary">
-              {scheduled.task} · {scheduled.model} · 下次运行{' '}
+              普通密钥 · {scheduled.task} · {scheduled.model} · 下次运行{' '}
               {new Date(scheduled.next).toLocaleString('zh-CN')}
             </p>
           )}
@@ -228,7 +251,13 @@ export function Benchmark() {
               {scheduled.error}
             </p>
           )}
-          {!scheduled && (
+          {key?.scope !== 'api' && (
+            <small className="config-footnote">
+              {plan && '套餐密钥仅支持手动生成。'}
+              {scheduled ? '已开启的每小时测试仍使用原普通密钥。' : '每小时测试请使用普通密钥。'}
+            </small>
+          )}
+          {!scheduled && key?.scope === 'api' && (
             <label className="checkline">
               <input
                 type="checkbox"
@@ -243,7 +272,7 @@ export function Benchmark() {
           )}
           <button
             type="button"
-            disabled={busy || (!scheduled && (!agree || !valid))}
+            disabled={busy || (!scheduled && !canStart)}
             className="btn"
             onClick={() =>
               scheduled
@@ -258,9 +287,11 @@ export function Benchmark() {
           >
             {scheduled ? '关闭每小时测试' : '开启每小时测试'}
           </button>
-          <small className="config-footnote">
-            首次执行在开启的 1 小时后，每个工作空间可同时开启一项定时测试。
-          </small>
+          {key?.scope === 'api' && (
+            <small className="config-footnote">
+              首次执行在开启的 1 小时后，每个工作空间可同时开启一项定时测试。
+            </small>
+          )}
         </section>
         <div className="stack benchmark-side">
           <section className="benchmark-question">
@@ -295,7 +326,8 @@ export function Benchmark() {
             ) : !history.length ? (
               <div className="list benchmark-empty">
                 <Empty icon={Inbox} title={`近 24 小时还没有${task.slice(0, 2)}作品`}>
-                  可点击「立即生成」调用一次，或开启每小时自动测试。
+                  可点击「立即生成」调用一次。
+                  {key?.scope === 'api' && '普通密钥还可开启每小时自动测试。'}
                 </Empty>
               </div>
             ) : (
@@ -307,14 +339,15 @@ export function Benchmark() {
                       <div>
                         <b>{entryInfo.labels[Number(entry.variant)] ?? entry.task}</b>
                         <small>
-                          {entry.model} · {strengthLabel(entry.strength)} ·{' '}
+                          {scopeLabels[entry.scope]} · {entry.model} ·{' '}
+                          {strengthLabel(entry.strength)} ·{' '}
                           {new Date(entry.time).toLocaleString('zh-CN')}
                         </small>
                       </div>
                       <button
                         type="button"
                         className="btn small"
-                        onClick={() => setSelected(entry)}
+                        onClick={() => setSelectedId(entry.id)}
                       >
                         查看结果
                       </button>
@@ -330,7 +363,7 @@ export function Benchmark() {
         <Modal
           title={selected.task + ' · ' + selected.model}
           description="回答来自所选上游模型，仅供对比，内容以纯文本安全展示。"
-          onClose={() => setSelected(null)}
+          onClose={() => setSelectedId('')}
           size="wide"
         >
           <figure className="result-detail">
@@ -338,7 +371,7 @@ export function Benchmark() {
             <pre className="model-output">{selected.content}</pre>
             <figcaption className="between wrap">
               <small>
-                {new Date(selected.time).toLocaleString('zh-CN')} ·{' '}
+                {scopeLabels[selected.scope]} · {new Date(selected.time).toLocaleString('zh-CN')} ·{' '}
                 {strengthLabel(selected.strength)}
               </small>
               <CopyButton value={selected.content}>复制回答</CopyButton>
