@@ -36,8 +36,17 @@ it('定时测试需要明确同意，重启后只领取一次，停用密钥撤�
     expect(app.calls).toHaveLength(calls + 1)
     const w = await state()
     expect(w.results).toHaveLength(1)
+    expect(w.results[0].scope).toBe('api')
     expect(w.results[0].content).toContain('strawberry')
     expect(w.history[0]).toMatchObject({ task: '字符测试', status: 200, keyId: key.id })
+    const legacy = new DatabaseSync(join(app.dir, 'workspace.db'))
+    try {
+      legacy.exec('ALTER TABLE results DROP COLUMN scope')
+    } finally {
+      legacy.close()
+    }
+    await app.restart()
+    expect((await state()).results).toEqual(w.results)
     await call('/api/accounts/pause', { id: accountId })
     change()
     await app.tick()

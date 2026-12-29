@@ -162,6 +162,10 @@ export class Store {
           policy: "TEXT NOT NULL DEFAULT 'primary' CHECK(policy IN ('primary','auto','backup'))",
         })
       addColumns('usage', { lineId: 'TEXT', lineDuration: 'INTEGER', cacheReported: 'INTEGER' })
+      // 历史智商测试只支持普通密钥。保留生成时的来源，删除密钥后仍可对比结果。
+      addColumns('results', {
+        scope: "TEXT NOT NULL DEFAULT 'api' CHECK(scope IN ('api','chatgpt'))",
+      })
       addColumns('users', {
         planPolicy:
           "TEXT NOT NULL DEFAULT 'pool_pause' CHECK(planPolicy IN ('pool_pause','account_pause','failover'))",

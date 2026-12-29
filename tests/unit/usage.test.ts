@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest'
-import type { Usage } from '../../src/lib/workspace'
+import { benchmarkNames, type Usage } from '../../src/lib/workspace'
 import {
   cacheTotals,
   columns,
@@ -34,6 +34,16 @@ const entry: Usage = {
   variant: false,
 }
 const history = [entry, { ...entry, time: hour * 25, duration: 1000 }]
+
+test('三组智商测试区分套餐用量、普通密钥费用和缺少单价的记录', () => {
+  for (const task of benchmarkNames) {
+    const plan: Usage = { ...entry, task: `ChatGPT ${task}`, cost: null }
+    expect(columns.计费模式(plan)).toBe('ChatGPT 套餐')
+    expect(columns.费用(plan)).toBe('—')
+    expect(columns.计费模式({ ...entry, task })).toBe('按量估算')
+    expect(columns.计费模式({ ...entry, task, cost: null })).toBe('未估算')
+  }
+})
 
 test('范围边界、汇总和模型分布使用相同记录', () => {
   expect(within(history, '近 24 小时', hour * 25)).toHaveLength(2)

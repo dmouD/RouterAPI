@@ -3,6 +3,7 @@ import { proxyBackends, proxyProtocols } from './line.ts'
 
 export const plans = ['API', 'PLUS', 'PRO 100X', 'PRO 200X', 'PRO 500X', 'TEAM', '未知'] as const
 export const benchmarkNames = ['鹈鹕测试', '糖果测试', '字符测试'] as const
+const planBenchmarks = benchmarkNames.map((name) => `ChatGPT ${name}` as const)
 export const strengths = ['default', 'low', 'medium', 'high', 'xhigh'] as const
 export const checkIntervals = [0, 1, 5, 15, 30, 60] as const
 export const routePolicies = ['primary', 'auto', 'backup'] as const
@@ -76,13 +77,14 @@ const account = z.object({
   expires: str,
   samples: z.array(rateSample),
 })
+const keyScope = z.enum(['api', 'chatgpt'])
 const key = z.object({
   id: str,
   name: str,
   active: bool,
   createdAt: num,
   hint: str,
-  scope: z.enum(['api', 'chatgpt']),
+  scope: keyScope,
 })
 const usage = z.object({
   id: str,
@@ -94,6 +96,7 @@ const usage = z.object({
   stream: bool,
   task: z.enum([
     ...benchmarkNames,
+    ...planBenchmarks,
     'API 调用',
     '模型质检',
     'ChatGPT 对话',
@@ -141,6 +144,7 @@ const data = z.object({
   results: z.array(
     z.object({
       id: str,
+      scope: keyScope,
       task: str,
       model: str,
       strength: str,
@@ -177,7 +181,7 @@ export type Usage = z.infer<typeof usage>
 export type Job = z.infer<typeof job>
 
 export function isPlanTask(task: Usage['task']) {
-  return task === 'ChatGPT 对话' || task === 'ChatGPT 质检' || task === 'ChatGPT API'
+  return task.startsWith('ChatGPT ')
 }
 
 export type OutletBinding = {

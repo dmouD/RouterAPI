@@ -87,7 +87,7 @@ async function joinBoundPool(mode = 'success') {
   await owner.call('/api/chatgpt/models', { id })
   await owner.call('/api/chatgpt/check', { id, model, confirm: true })
   await owner.call('/api/chatgpt/pool', { id, join: true, confirm: true })
-  const { value } = await owner.call('/api/keys/create', {
+  const { value, id: keyId } = await owner.call('/api/keys/create', {
     name: 'tool',
     scope: 'chatgpt',
     confirm: true,
@@ -104,7 +104,20 @@ async function joinBoundPool(mode = 'success') {
       headers: { authorization: 'Bearer ' + value, 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify({ model, input: 'hello', ...extra }),
     })
-  return { id, chat, invoke }
+  const benchmark = (status = 200) =>
+    owner.call(
+      '/api/tests/run',
+      {
+        keyId,
+        model,
+        task: '鹈鹕测试',
+        strength: 'default',
+        variant: false,
+        confirm: true,
+      },
+      status,
+    )
+  return { id, chat, invoke, benchmark }
 }
 
 it('绑定 ISP 后，主授权、续期、目录、质检、网页与终端对话、套餐密钥和撤销均经过 SOCKS5H', async () => {
@@ -216,7 +229,7 @@ it('绑定线路不可用或出口 IP 改变后阻止套餐调用，号池排除
 }, 15000)
 
 it('套餐自动切换在新请求前选路，主线恢复后回切，统计只计实际推理和质检', async () => {
-  const { id, chat, invoke } = await joinBoundPool()
+  const { id, chat, invoke, benchmark } = await joinBoundPool()
   const original = app.exit.ip
   app.exit.ip = '203.0.113.57'
   const backupLineId = await addLine('ISP-2', 'test-second')
@@ -251,18 +264,25 @@ it('套餐自动切换在新请求前选路，主线恢复后回切，统计只�
   await owner.call('/api/chatgpt/models', { id })
   expect(await (await chat()).text()).toContain('"done":true')
   expect((await invoke()).status).toBe(200)
-  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2])
+  await benchmark()
+  expect((await owner.state()).history[0]).toMatchObject({
+    task: 'ChatGPT 鹈鹕测试',
+    lineId: backupLineId,
+    cost: null,
+  })
+  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2, 2])
   expect((await stats(backupLineId)).metrics).toMatchObject({
-    requests: 2,
-    successes: 2,
+    requests: 3,
+    successes: 3,
     failures: 0,
     averageMs: expect.any(Number),
   })
   await owner.call('/api/lines/recheck', { id: backupLineId })
   expect((await invoke()).status).toBe(503)
   expect((await chat()).status).toBe(409)
-  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2])
-  expect((await stats(backupLineId)).metrics?.requests).toBe(2)
+  await benchmark(503)
+  expect(app.planRoutes.slice(before)).toEqual([2, 2, 2, 2])
+  expect((await stats(backupLineId)).metrics?.requests).toBe(3)
   app.exit.ip = original
   await owner.call('/api/lines/recheck', { id: lineId })
   expect((await invoke()).status).toBe(200)

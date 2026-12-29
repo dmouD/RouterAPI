@@ -1,56 +1,70 @@
 import { job, benchmarkNames, type Job } from '../src/lib/workspace.ts'
 import { benchmarks } from '../src/lib/benchmarks.ts'
 import { hour, Problem, requireThat } from './config.ts'
-import { keyById, ready, schedule, type JobRow } from './repository.ts'
+import { keyById, ready, schedule, type APIKey, type JobRow } from './repository.ts'
 import { textContent } from './meter.ts'
 import type { Gateway } from './gateway.ts'
 import { id } from './store.ts'
 
-export function configure(gateway: Gateway, owner: string, input: Job) {
-  const key = keyById(gateway.db, owner, input.keyId)
-  requireThat(key.scope === 'api', 403, '套餐密钥不能用于手动或定时测试')
+type RunPlan = (key: APIKey, task: Job) => Promise<string | undefined>
+export const benchmarkTextLimit = 100000
+
+function checkApi(gateway: Gateway, key: APIKey, input: Job) {
+  requireThat(key.scope === 'api', 403, '套餐密钥不能用于定时测试')
   requireThat(
-    key.active && ready(gateway.db, owner).some((a) => a.models.includes(input.model)),
+    key.active && ready(gateway.db, key.owner).some((a) => a.models.includes(input.model)),
     409,
     '请检查密钥与上游模型是否可用',
   )
-  return key
 }
 
-export async function generate(gateway: Gateway, owner: string, task: Job) {
-  const key = configure(gateway, owner, task)
-  const prompt = benchmarks[benchmarkNames.indexOf(task.task)].prompts[+task.variant]
-  const result = await gateway.invoke(
-    key,
-    {
-      model: task.model,
-      input: prompt,
-      store: false,
-      ...(task.strength === 'default' ? {} : { reasoning: { effort: task.strength } }),
-      max_output_tokens: 8192,
-    },
-    { endpoint: '/v1/responses', ip: '服务端', job: task },
-  )
-  const content = textContent(result)
+export function benchmarkRequest(task: Job) {
+  return {
+    model: task.model,
+    input: benchmarks[benchmarkNames.indexOf(task.task)].prompts[+task.variant],
+    store: false,
+    ...(task.strength === 'default' ? {} : { reasoning: { effort: task.strength } }),
+  }
+}
+
+async function generate(gateway: Gateway, owner: string, task: Job, runPlan?: RunPlan) {
+  const key = keyById(gateway.db, owner, task.keyId)
+  let content: string | undefined
+  // 只有已确认的手动请求持有套餐调用入口，定时执行时再次检查密钥类型。
+  if (key.scope === 'chatgpt' && runPlan) {
+    requireThat(key.active, 409, '套餐密钥已停用')
+    content = await runPlan(key, task)
+  } else {
+    checkApi(gateway, key, task)
+    const result = await gateway.invoke(
+      key,
+      { ...benchmarkRequest(task), max_output_tokens: 8192 },
+      { endpoint: '/v1/responses', ip: '服务端', job: task },
+    )
+    content = textContent(result)
+  }
   requireThat(content, 502, '上游未返回可展示的文本')
+  const resultId = id()
   gateway.db.run(
-    'INSERT INTO results VALUES(?,?,?,?,?,?,?,?)',
-    id(),
+    'INSERT INTO results(id,owner,scope,task,variant,model,strength,time,content) VALUES(?,?,?,?,?,?,?,?,?)',
+    resultId,
     owner,
+    key.scope,
     task.task,
     +task.variant,
     task.model,
     task.strength,
     Date.now(),
-    content.slice(0, 100000),
+    content.slice(0, benchmarkTextLimit),
   )
   gateway.db.run(
-    'DELETE FROM results WHERE owner=? AND task=? AND id NOT IN (SELECT id FROM results WHERE owner=? AND task=? ORDER BY time DESC LIMIT 24)',
+    'DELETE FROM results WHERE owner=? AND task=? AND id NOT IN (SELECT id FROM results WHERE owner=? AND task=? ORDER BY time DESC,rowid DESC LIMIT 24)',
     owner,
     task.task,
     owner,
     task.task,
   )
+  return resultId
 }
 
 // 任务由工作空间用户显式开启。先领取本次执行权，多进程和重启都不重复补跑。
@@ -82,7 +96,13 @@ export async function due(gateway: Gateway, now = Date.now()) {
   }
 }
 
-export async function testAction(gateway: Gateway, owner: string, path: string, body: unknown) {
+export async function testAction(
+  gateway: Gateway,
+  owner: string,
+  path: string,
+  body: unknown,
+  runPlan: RunPlan,
+) {
   if (path === '/api/tests/stop') {
     gateway.db.run('DELETE FROM jobs WHERE owner=?', owner)
     return {}
@@ -98,7 +118,7 @@ export async function testAction(gateway: Gateway, owner: string, path: string, 
     '请选择有效的测试参数并确认调用',
   )
   if (path === '/api/tests/start') {
-    configure(gateway, owner, parsed.data)
+    checkApi(gateway, keyById(gateway.db, owner, parsed.data.keyId), parsed.data)
     gateway.db.run(
       "INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,'')",
       owner,
@@ -108,7 +128,7 @@ export async function testAction(gateway: Gateway, owner: string, path: string, 
     )
   } else {
     requireThat(path === '/api/tests/run', 404, '未知的测试操作')
-    await generate(gateway, owner, parsed.data)
+    return { id: await generate(gateway, owner, parsed.data, runPlan) }
   }
   return {}
 }

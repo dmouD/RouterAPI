@@ -43,10 +43,10 @@ export function useQuotaSync(
   }, [state, setState])
 }
 
-export function usePlans({ syncQuota = false } = {}) {
+export function usePlans({ syncQuota = false, enabled = true } = {}) {
   const { workspace } = useWorkspace()
   const [personal, setPersonal] = useState<PlanState>()
-  useQuotaSync(syncQuota ? personal : undefined, setPersonal)
+  useQuotaSync(enabled && syncQuota ? personal : undefined, setPersonal)
   const [issue, setIssue] = useState('')
   const [attempt, setAttempt] = useState(0)
   function retry() {
@@ -54,6 +54,11 @@ export function usePlans({ syncQuota = false } = {}) {
     setAttempt((n) => n + 1)
   }
   useEffect(() => {
+    if (!enabled) {
+      setPersonal(undefined)
+      setIssue('')
+      return
+    }
     let active = true
     void planStatus()
       .then((state) => {
@@ -69,12 +74,12 @@ export function usePlans({ syncQuota = false } = {}) {
     return () => {
       active = false
     }
-  }, [workspace, attempt])
+  }, [workspace, attempt, enabled])
   return {
     personal,
     issue,
     retry,
-    loading: !personal && !issue,
+    loading: enabled && !personal && !issue,
     profiles: personal?.profiles ?? [],
   }
 }
