@@ -28,6 +28,8 @@ export async function readBytes(message: IncomingMessage, limit: number) {
             ? createZstdDecompress()
             : null
   requireThat(decode || encoding === 'identity', 415, '不支持该压缩方式')
+  let aborted = message.aborted || (message.destroyed && !message.complete)
+  if (aborted) throw new Problem(499, '客户端已断开')
   let rawSize = 0
   const count = (chunk: Buffer) => {
     rawSize += chunk.length
@@ -40,8 +42,13 @@ export async function readBytes(message: IncomingMessage, limit: number) {
   const source = decode ? message.pipe(decode) : message
   const chunks: Buffer[] = []
   let size = 0
-  const abort = () => decode?.destroy(Error('中断'))
-  message.once('aborted', abort)
+  const onAbort = () => {
+    if (message.complete) return
+    aborted = true
+    decode?.destroy(new Problem(499, '客户端已断开'))
+  }
+  message.once('aborted', onAbort)
+  message.once('close', onAbort)
   try {
     for await (const item of source.iterator({ destroyOnReturn: false })) {
       const chunk = item as Buffer
@@ -49,9 +56,16 @@ export async function readBytes(message: IncomingMessage, limit: number) {
       requireThat(size <= limit, 413, '请求或响应超过大小限制')
       chunks.push(chunk)
     }
+    if (aborted || message.aborted || !message.complete) throw new Problem(499, '客户端已断开')
     return Buffer.concat(chunks)
+  } catch (e) {
+    if (e instanceof Problem) throw e
+    if (aborted || message.aborted || (message.destroyed && !message.complete))
+      throw new Problem(499, '客户端已断开')
+    throw e
   } finally {
-    message.off('aborted', abort)
+    message.off('aborted', onAbort)
+    message.off('close', onAbort)
     message.off('data', count)
     if (decode) {
       message.unpipe(decode)
