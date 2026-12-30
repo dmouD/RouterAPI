@@ -28,6 +28,7 @@ import {
   Settings,
   ShieldCheck,
   ScrollText,
+  ScanSearch,
   SquareTerminal,
   Sun,
   UserPlus,
@@ -76,6 +77,8 @@ const adminDestinations: Destination[] = [
   ['/admin/quotas', '资源配额', Gauge, '额度 上限 账号 名额'],
   ['/admin/upstreams', '上游管理', Server, '供应商 服务 接口 地址 预设 upstream'],
   ['/admin/models', '模型管理', Boxes, '模型映射 别名 目录 model'],
+  ['/admin/monitor', '运行监控', Activity, '实时 并发 延迟 上游健康 monitor'],
+  ['/admin/diagnostics', '请求诊断', ScanSearch, '故障 调度 请求编号 错误 diagnostics'],
   ['/admin/usage', '全站用量', ChartColumn, '消耗 统计 费用'],
   ['/admin/requests', '请求日志', ScrollText, '模型 状态码 失败 记录'],
   ['/admin/invitations', '邀请与 CDK', UserPlus, '注册 来源 激活码'],
@@ -87,7 +90,10 @@ const adminGroups = [
     paths: ['/admin', '/admin/users', '/admin/administrators', '/admin/quotas'],
   },
   { label: '上游与模型', paths: ['/admin/upstreams', '/admin/models'] },
-  { label: '用量与监控', paths: ['/admin/usage', '/admin/requests'] },
+  {
+    label: '用量与监控',
+    paths: ['/admin/monitor', '/admin/diagnostics', '/admin/usage', '/admin/requests'],
+  },
   { label: '注册与审计', paths: ['/admin/invitations', '/admin/audit'] },
 ]
 

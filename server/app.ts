@@ -9,6 +9,7 @@ import { createMailer, type MailSender } from './mail.ts'
 import { due, testAction } from './benchmark.ts'
 import { type Config, Problem, requireThat, hour } from './config.ts'
 import { Gateway } from './gateway.ts'
+import { pruneDiagnostics } from './gateway-diagnostics.ts'
 import { json, readJson, validateHost, planAccess, secureCookie } from './http.ts'
 import { allStoredLines, publicState } from './repository.ts'
 import { createEgressRuntime } from './proxy/runtime.ts'
@@ -47,6 +48,7 @@ export function router(
     db.run('DELETE FROM sessions WHERE expires<=?', now)
     db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
     db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
+    pruneDiagnostics(db, now)
     db.run(
       'DELETE FROM email_codes WHERE expires<=? OR (used=1 AND createdAt<=?)',
       now,
@@ -176,7 +178,7 @@ export function router(
         auth.limiter.allow('admin:' + owner, 120)
         return json(
           res,
-          await adminQuery(db, user, path, input, traffic.inFlight, resources, (password, code) =>
+          await adminQuery(db, user, path, input, traffic, resources, (password, code) =>
             auth.verifyAdmin(user, req, password, code),
           ),
         )
@@ -258,7 +260,12 @@ export function router(
     close: async () => {
       clearInterval(timer)
       traffic.close()
-      await Promise.all([resources.health.close(), chatgpt.close(), jobs])
+      await Promise.all([
+        resources.health.close(),
+        resources.monitor.close(),
+        chatgpt.close(),
+        jobs,
+      ])
       await egress.close()
       db.close()
     },

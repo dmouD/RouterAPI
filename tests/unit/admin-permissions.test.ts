@@ -39,6 +39,8 @@ test('后台入口覆盖用户详情、大小写和末尾斜线，默认拒绝�
     '/admin/usage',
     '/admin/audit',
     '/admin/requests',
+    '/admin/diagnostics',
+    '/admin/monitor',
     '/admin/invitations',
     '/admin/administrators',
   ]) {

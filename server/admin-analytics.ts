@@ -17,6 +17,7 @@ import {
   maskEmail,
 } from './admin-common.ts'
 import { hour, requireThat } from './config.ts'
+import { diagnosticRetentionMs } from '../src/lib/diagnostic-events.ts'
 import type { Store } from './store.ts'
 
 const overviewQuery = z.strictObject({})
@@ -196,7 +197,7 @@ export function adminUsage(db: Store, input: unknown): AdminUsageData {
   return adminUsageSchema.parse({ ...target, totals, models, channels, keys, statuses })
 }
 
-export function adminRequests(db: Store, input: unknown): AdminRequestsData {
+export function adminRequests(db: Store, input: unknown, diagnostics = false): AdminRequestsData {
   const query = requestsQuery.parse(input)
   const { target, where, args } = selection(db, query)
   const { total } = db.one<{ total: number }>(
@@ -205,6 +206,12 @@ export function adminRequests(db: Store, input: unknown): AdminRequestsData {
   )!
   const pageSize = adminPageSize
   const page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)))
+  // 只为另有诊断权限的调用者关联仍在保留期内的请求，旧记录不反推当时的上游。
+  const link = diagnostics
+    ? `,(SELECT a.requestId FROM gateway_attempts a
+    JOIN gateway_requests r ON r.id=a.requestId
+    WHERE a.usageId=usage.id AND r.owner=usage.owner AND r.time>=?) AS diagnosticId`
+    : ''
   type Item = AdminRequestsData['items'][number]
   const items = db
     .all<Omit<Item, 'stream'> & { stream: number }>(
@@ -212,8 +219,9 @@ export function adminRequests(db: Store, input: unknown): AdminRequestsData {
       channelId, model, CASE WHEN ${plan} THEN 'chatgpt' ELSE 'api' END AS scope,
       time, duration, status, input, output, stream,
       CASE WHEN ${adminCacheReported} THEN cached END AS cached,
-      CASE WHEN NOT ${plan} THEN cost END AS cost
+      CASE WHEN NOT ${plan} THEN cost END AS cost${link}
       FROM usage WHERE ${where} ORDER BY time DESC, rowid DESC LIMIT ? OFFSET ?`,
+      ...(diagnostics ? [Date.now() - diagnosticRetentionMs] : []),
       ...args,
       pageSize,
       (page - 1) * pageSize,

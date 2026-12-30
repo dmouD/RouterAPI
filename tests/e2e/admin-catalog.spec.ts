@@ -13,11 +13,11 @@ const row = (page: Page, name: string) =>
 test('配置管理员可从预设创建上游、用本人线路检测、为渠道固定协议并停用与恢复', async ({
   page,
   member,
+  instance,
 }) => {
   test.setTimeout(60_000)
   const userId = (await state(page.request)).workspace!.user.id
-  await post(page.request, 'login', admin)
-  await post(page.request, 'admin/save-administrator', {
+  await post(instance.admin, 'admin/save-administrator', {
     userId,
     version: 0,
     expires: null,
@@ -99,8 +99,7 @@ test('配置管理员可从预设创建上游、用本人线路检测、为渠�
   await button(dialog, '确认删除').click()
   await expect(row(page, '默认上游')).toBeVisible()
   await expect(source).toHaveCount(0)
-  await post(page.request, 'login', admin)
-  await post(page.request, 'admin/revoke-administrator', {
+  await post(instance.admin, 'admin/revoke-administrator', {
     userId,
     version: 1,
     password: admin.password,

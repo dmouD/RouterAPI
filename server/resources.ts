@@ -22,6 +22,7 @@ import { checkIntervals, defaultChannelId, plans } from '../src/lib/workspace.ts
 import { limitsFrom, saveLimits, retryDelay } from './rates.ts'
 import { Limiter } from './http.ts'
 import { LineHealth } from './health.ts'
+import { AdminMonitor } from './admin-monitor.ts'
 import { apiChannel, channelIdField, keyPermissions, validateGrants } from './channels.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
 import { upstreamUrl, pausedUpstreams } from './upstreams.ts'
@@ -88,12 +89,14 @@ export class Resources {
     model?: string
     controller: AbortController
   }>()
+  readonly monitor: AdminMonitor
   readonly health: LineHealth
   constructor(db: Store, config: Config, egress: EgressRuntime, traffic: ChannelTraffic) {
     this.db = db
     this.config = config
     this.egress = egress
     this.traffic = traffic
+    this.monitor = new AdminMonitor(db, config)
     this.health = new LineHealth(db, config, egress)
   }
   clean() {

@@ -55,6 +55,9 @@ it('渠道筛选当前 ISP 出口，不能强制绕过账号自己的线路选�
   await invoke()
   expect(app.apiRoutes.at(-1)).toBe(2)
   await bind('primary')
+  const { items } = await member.call('/api/admin/diagnostics', { status: 'success' })
+  const detail = await member.call('/api/admin/diagnostic', { requestId: items[0].id })
+  expect(detail.attempts[0].outlet).toBe('backup')
   await invoke({}, 503)
   await bind('bound')
   app.exit.ip = '203.0.113.100'

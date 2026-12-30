@@ -5,17 +5,29 @@ import { keyById, schedule, type APIKey, type JobRow } from './repository.ts'
 import { textContent } from './meter.ts'
 import type { Gateway } from './gateway.ts'
 import { id } from './store.ts'
+import { observeGateway, type GatewayDiagnostic } from './gateway-diagnostics.ts'
+import { permittedChannels } from './channels.ts'
 
 type RunPlan = (key: APIKey, task: Job) => Promise<string | undefined>
 export const benchmarkTextLimit = 100000
 
-function checkApi(gateway: Gateway, key: APIKey, input: Job) {
+function checkApi(gateway: Gateway, key: APIKey, input: Job, diagnostic?: GatewayDiagnostic) {
+  const message = '请检查密钥与上游模型是否可用'
   requireThat(key.scope === 'api', 403, '套餐密钥不能用于定时测试')
-  requireThat(
-    key.active && gateway.apiModels(key).includes(input.model),
-    409,
-    '请检查密钥与上游模型是否可用',
-  )
+  requireThat(key.active, 409, message, 'invalid_key')
+  diagnostic?.authenticated(key)
+  if (gateway.apiModels(key).includes(input.model)) return
+  // 保留测试入口原有的 409，仅在确实执行测试时细分渠道或模型拒绝原因。
+  if (diagnostic) {
+    try {
+      permittedChannels(gateway.db, key, input.model)
+    } catch (error) {
+      if (error instanceof Problem && error.diagnosticReason)
+        throw new Problem(409, message, error.diagnosticReason)
+      throw error
+    }
+  }
+  throw new Problem(409, message, 'model_missing')
 }
 
 export function benchmarkRequest(task: Job) {
@@ -35,11 +47,19 @@ async function generate(gateway: Gateway, owner: string, task: Job, runPlan?: Ru
     requireThat(key.active, 409, '套餐密钥已停用')
     content = await runPlan(key, task)
   } else {
-    checkApi(gateway, key, task)
-    const result = await gateway.invoke(
-      key,
-      { ...benchmarkRequest(task), max_output_tokens: 8192 },
-      { endpoint: '/v1/responses', ip: '服务端', job: task },
+    const result = await observeGateway(
+      gateway.db,
+      '/v1/responses',
+      undefined,
+      async (diagnostic) => {
+        checkApi(gateway, key, task, diagnostic)
+        return gateway.invoke(
+          key,
+          { ...benchmarkRequest(task), max_output_tokens: 8192 },
+          diagnostic,
+          { endpoint: '/v1/responses', ip: '服务端', job: task },
+        )
+      },
     )
     content = textContent(result)
   }

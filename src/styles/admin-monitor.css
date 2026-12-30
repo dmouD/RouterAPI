@@ -1,0 +1,106 @@
+.monitor-page {
+  overflow-wrap: anywhere;
+}
+.monitor-page .admin-filters {
+  max-width: 100%;
+}
+.monitor-page .admin-readings dd small {
+  display: inline-block;
+}
+.monitor-page .admin-table td {
+  white-space: normal;
+}
+.monitor-name {
+  max-width: min(100%, 16rem);
+}
+.monitor-name svg {
+  flex-shrink: 0;
+}
+.monitor-health,
+.monitor-failure-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mut);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.monitor-health::before,
+.monitor-failure-key::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.monitor-health[data-health='healthy'] {
+  color: var(--ok);
+}
+.monitor-health[data-health='degraded'] {
+  color: var(--warn);
+}
+.monitor-health[data-health='unhealthy'],
+.monitor-failure-key {
+  color: var(--red);
+}
+.monitor-trend .admin-plot-bars {
+  gap: clamp(1px, 0.2vw, 3px);
+}
+.monitor-trend .admin-plot-bars i {
+  margin-inline: 0;
+  overflow: hidden;
+}
+.monitor-trend .admin-plot-bars i span {
+  display: block;
+  background: var(--red);
+  min-height: 1px;
+}
+.monitor-errors ol {
+  padding: 0;
+  display: grid;
+  gap: 14px;
+  max-height: 205px;
+  overflow: auto;
+  margin: 0;
+}
+.monitor-errors li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 13px;
+  padding: 2px 5px;
+}
+.monitor-errors li div {
+  grid-column: 1 / -1;
+  height: 4px;
+  background: var(--soft);
+  border-radius: var(--control);
+}
+.monitor-errors li i {
+  display: block;
+  border-radius: inherit;
+  height: 100%;
+  background: color-mix(in srgb, var(--red) 72%, var(--card));
+}
+.monitor-help {
+  color: var(--mut);
+  font-size: 13px;
+}
+.monitor-help summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.monitor-help p {
+  margin-top: 8px;
+}
+@container (min-width: 761px) and (max-width: 950px) {
+  .monitor-page .admin-table :is(th, td) {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 460px) {
+  .monitor-trend .railTabs button {
+    padding-inline: 7px;
+  }
+}

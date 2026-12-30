@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { modelField, Problem, requireThat } from './config.ts'
 import { id } from './store.ts'
+import { reportedFailure } from './upstream-outcome.ts'
 
 // 保留客户端的 Responses 接口，只在显式选择 Chat Completions 的渠道转换。
 // 无法等价处理的内容必须在请求上游前拒绝，不能悄悄丢弃附件或工具。
@@ -230,7 +231,8 @@ export function chatResult(
   messageId = 'msg_' + id(),
 ) {
   const parsed = result.safeParse(data)
-  if (!parsed.success) throw new Problem(502, '上游未返回可识别的 Chat Completions 结果')
+  if (!parsed.success)
+    throw new Problem(502, '上游未返回可识别的 Chat Completions 结果', reportedFailure(data))
   const { message, finish_reason: reason } = parsed.data.choices[0]
   const incomplete = reason === 'length' || reason === 'content_filter'
   const status = incomplete ? 'incomplete' : 'completed'

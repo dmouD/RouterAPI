@@ -4,6 +4,11 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { benchmarks } from '../../src/lib/benchmarks'
+import {
+  adminDiagnosticSchema,
+  adminDiagnosticsSchema,
+  adminMonitorSchema,
+} from '../../src/lib/workspace'
 import { client } from './client'
 import { fixture } from './fixture'
 import { simulatedCallback } from './plan-fixture'
@@ -92,6 +97,97 @@ const planKey = (channelIds: string[], extra: object = {}) =>
     channelIds,
     ...extra,
   })
+
+it('HTTP 200 中携带的套餐能力或授权拒绝不误报为上游服务故障', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  for (const [code, status, reason] of [
+    ['subscription_sharing_unsupported_capability', 400, 'upstream_rejected'],
+    ['chatpass_v2_scope_not_authorized', 403, 'upstream_auth'],
+  ] as const) {
+    app.plan.respond = () => Response.json({ status: 'failed', error: { code } })
+    const result = await api(value, 'fixture-reject')
+    expect(result.status).toBe(status)
+    await result.text()
+    const requestId = result.headers.get('x-routerapi-request-id')
+    const row = adminDiagnosticSchema.parse(
+      await owner.call('/api/admin/diagnostic', { requestId }),
+    )
+    expect(row).toMatchObject({ status, reason, attempts: [{ health: false, status, reason }] })
+  }
+  const summary = adminMonitorSchema.parse(
+    await owner.call('/api/admin/monitor', { upstreamId: 'chatgpt' }),
+  )
+  expect(summary.totals.requests).toBe(0)
+})
+
+it('套餐诊断区分未质检、首字、断流、明确额度拒绝与本地整池暂停，不回显请求和续轮信息', async () => {
+  const account = await joinPool()
+  const { value } = await addKey()
+  const trace = async (response: Response) => {
+    const requestId = response.headers.get('x-routerapi-request-id')
+    await response.text()
+    return adminDiagnosticSchema.parse(await owner.call('/api/admin/diagnostic', { requestId }))
+  }
+  const noCheck = await trace(await api(value, 'unchecked', {}, { model: 'second-model' }))
+  expect(noCheck).toMatchObject({ status: 503, reason: 'unchecked', attempts: [] })
+  expect(noCheck.steps).toContainEqual(
+    expect.objectContaining({
+      stage: 'skipped',
+      accountPrefix: account.slice(0, 8),
+      reason: 'unchecked',
+    }),
+  )
+  const headers = {
+    'session-id': 'isolated-session-marker',
+    'x-codex-turn-state': 'isolated-turn-marker',
+  }
+  const success = await trace(
+    await api(value, 'isolated-request-marker', headers, { stream: true }),
+  )
+  expect(success).toMatchObject({
+    scope: 'chatgpt',
+    upstreamId: 'chatgpt',
+    reason: 'ok',
+    targetModel: model,
+    input: 12,
+    output: 5,
+    cached: 2,
+    attempts: [{ health: true, status: 200, reason: 'ok', outlet: 'direct' }],
+  })
+  expect(success.ttft).toBeGreaterThanOrEqual(0)
+  const cut = await trace(await api(value, 'cut', headers, { stream: true }))
+  expect(cut).toMatchObject({
+    status: 502,
+    reason: 'stream_interrupted',
+    attempts: [{ health: true }],
+  })
+  expect(cut.steps.map((step) => step.stage)).toContain('bound')
+  const limited = await trace(await api(value, 'limited'))
+  expect(limited).toMatchObject({
+    status: 429,
+    reason: 'plan_limit',
+    attempts: [{ health: false }],
+  })
+  const paused = await trace(await api(value, 'again'))
+  expect(paused).toMatchObject({ status: 429, reason: 'pool_paused', attempts: [] })
+  const monitor = adminMonitorSchema.parse(
+    await owner.call('/api/admin/monitor', { upstreamId: 'chatgpt' }),
+  )
+  expect(monitor.totals).toMatchObject({ requests: 2, successes: 1, interrupted: 1 })
+  const serialized = JSON.stringify([success, cut, limited, paused, monitor])
+  for (const hidden of [
+    account,
+    value,
+    'isolated-session-marker',
+    'isolated-turn-marker',
+    'isolated-request-marker',
+    'private-upstream-error',
+    'req-test',
+    '本机测试回答',
+  ])
+    expect(serialized.includes(hidden)).toBe(false)
+}, 20000)
 
 it('套餐直接入指定渠道，密钥、模型、显式指定账号和测试均遵守授权范围', async () => {
   const channelId = await addPlanChannel()
@@ -515,6 +611,19 @@ it('套餐智商测试在明确拒绝后按策略换号，停用密钥后丢弃�
   await run()
   const before = await owner.state()
   expect(before.history.slice(0, 2).map((record) => record.status)).toEqual([200, 429])
+  const traces = adminDiagnosticsSchema.parse(
+    await owner.call('/api/admin/diagnostics', { source: 'benchmark' }),
+  )
+  expect(traces.items).toMatchObject([
+    { attemptCount: 2, status: 200, reason: 'ok', scope: 'chatgpt' },
+  ])
+  const diagnostic = adminDiagnosticSchema.parse(
+    await owner.call('/api/admin/diagnostic', { requestId: traces.items[0].id }),
+  )
+  expect(diagnostic.attempts).toMatchObject([
+    { reason: 'plan_limit', health: false },
+    { reason: 'ok', health: true },
+  ])
   expect(before.history[0].accountName).toBe('ChatGPT · ' + second.slice(0, 8))
   expect(before.results).toHaveLength(1)
   const ready = gate()

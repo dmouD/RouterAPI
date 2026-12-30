@@ -2,6 +2,7 @@ import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { z } from 'zod'
 import { limits, modelField, Problem, requireThat } from '../config.ts'
 import { textContent } from '../meter.ts'
+import { reportedFailure } from '../upstream-outcome.ts'
 import { resource, type PlanFetch } from './oauth.ts'
 
 const catalog = z.object({
@@ -101,6 +102,7 @@ export type PlanRoutingMeta = {
   threadId?: string
   turnState?: string
   onResponseHeaders?: (headers: { turnState?: string }) => void
+  onStatus?: (status: number) => void
 }
 
 function firstHeader(value: string | string[] | null | undefined): string {
@@ -154,6 +156,7 @@ async function send(
       signal.aborted ? '请求已中止或超时' : '无法连接 OpenAI，请检查本机网络',
     )
   })
+  meta?.onStatus?.(response.status)
   if (!response.ok) throw upstreamError(response, await response.json().catch(() => null))
   return response
 }
@@ -276,7 +279,12 @@ async function handleJson(
   if (parsed.success) {
     if (parsed.data.error || parsed.data.status === 'failed')
       throw upstreamError(response, parsed.data)
-    if (parsed.data.status === 'incomplete') throw new Problem(502, '回答未完成，已停止接收。')
+    if (parsed.data.status === 'incomplete')
+      throw new Problem(
+        502,
+        '回答未完成，已停止接收。',
+        reportedFailure(parsed.data) ?? 'incomplete',
+      )
     if (parsed.data.status === 'completed') {
       await write({ type: 'response.completed', response: parsed.data })
       return parsed.data
@@ -360,16 +368,22 @@ export async function responses(
       }
       if (type === 'response.failed' || type === 'error' || result?.error)
         throw upstreamError(response, result?.error ? result : data)
-      if (type === 'response.incomplete') throw new Problem(502, '回答未完成，已停止接收。')
+      if (type === 'response.incomplete')
+        throw new Problem(502, '回答未完成，已停止接收。', reportedFailure(frame) ?? 'incomplete')
       if (type.startsWith('response.')) await write(frame)
     }
     if (!events && media === '') throw nonStreamError(response, media, '非 SSE 正文')
-    throw new Problem(502, '连接中断，未收到完成事件。')
+    throw new Problem(502, '连接中断，未收到完成事件。', 'stream_interrupted')
   } catch (e) {
     if (e instanceof Problem) throw e
     throw new Problem(
       signal.aborted ? 504 : 502,
       signal.aborted ? '请求已中止或超时' : '回答传输中断，请重新发送。',
+      signal.aborted
+        ? 'timeout'
+        : e instanceof SyntaxError || e instanceof z.ZodError
+          ? 'invalid_response'
+          : 'stream_interrupted',
     )
   } finally {
     await stream.cancel().catch(() => {})

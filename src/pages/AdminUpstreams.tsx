@@ -415,15 +415,28 @@ export function AdminUpstreams() {
                   [
                     '状态',
                     (r) => (
-                      <span
-                        className={'badge' + (r.enabled && r.origin === 'managed' ? ' green' : '')}
-                      >
-                        {!r.enabled
-                          ? '已停用'
-                          : r.origin === 'managed'
-                            ? '已启用'
-                            : origins[r.origin]}
-                      </span>
+                      <div className="row wrap">
+                        <span
+                          className={
+                            'badge' + (r.enabled && r.origin === 'managed' ? ' green' : '')
+                          }
+                        >
+                          {!r.enabled
+                            ? '已停用'
+                            : r.origin === 'managed'
+                              ? '已启用'
+                              : origins[r.origin]}
+                        </span>
+                        {canAdmin(user, 'monitor') && (
+                          <Link
+                            className="text-link"
+                            to={'/admin/monitor?upstreamId=' + encodeURIComponent(r.id)}
+                            aria-label={'查看 ' + r.name + ' 的健康统计'}
+                          >
+                            健康统计
+                          </Link>
+                        )}
+                      </div>
                     ),
                   ],
                   [
