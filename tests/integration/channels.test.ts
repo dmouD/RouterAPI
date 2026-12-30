@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { client, provision } from './client'
+import { defaultAlertRule } from '../../src/lib/admin-alerts'
 import { fixture } from './fixture'
 
 let app: Awaited<ReturnType<typeof fixture>>
@@ -285,6 +286,15 @@ it('并发限制覆盖整个流，粘性会话超限不换路，新会话可选�
   expect(request.status).toBe(200)
   expect(request.headers.get('x-routerapi-channel')).toBe(id)
   expect((await record(id))?.inFlight).toBe(1)
+  await member.call('/api/admin/alert-rule', {
+    confirm: true,
+    rule: { ...defaultAlertRule('concurrency'), holdMinutes: 0 },
+  })
+  await app.tick()
+  const pressure = await member.call('/api/admin/alerts', { kind: 'concurrency' })
+  expect(pressure.items).toMatchObject([{ state: 'pending', value: 100, samples: 1, baseline: 1 }])
+  expect(JSON.stringify(pressure)).not.toContain('有限')
+  expect(JSON.stringify(pressure)).not.toContain((await member.state()).user.id)
   const before = app.calls.length
   expect((await invoke(limited.value, 'new')).status).toBe(429)
   await member.call('/api/tests/run', benchmark(limited.id), 429)
@@ -299,6 +309,10 @@ it('并发限制覆盖整个流，粘性会话超限不换路，新会话可选�
   expect((await member.state()).history.some((h) => h.channelId === id && h.status === 499)).toBe(
     true,
   )
+  await app.tick()
+  expect(
+    (await member.call('/api/admin/alerts', { kind: 'concurrency', state: 'resolved' })).total,
+  ).toBe(1)
   expect((await invoke(limited.value, 'retry')).status).toBe(200)
   expect(app.calls.at(-1)?.identity).toBe('fixture-main')
 })
@@ -487,6 +501,10 @@ it('首次注册的内置普通渠道也按会话轮询，同一缓存键的并�
   )
   expect(first.map((r) => r.status)).toEqual([200, 200, 200])
   expect(app.calls.slice(before).map((c) => c.identity)).toEqual(Array(3).fill('fixture-main'))
+  expect(await member.call('/api/admin/cache', {})).toMatchObject({
+    active: 1,
+    totals: { tracked: 3, created: 1, reused: 2, opportunities: 2 },
+  })
   expect((await invoke(member.key.value, 'next')).status).toBe(200)
   expect(app.calls.at(-1)?.identity).toBe('fixture-extra')
 })
@@ -536,3 +554,157 @@ it('旧数据库升级保留两类密钥、绑定和历史，重复重启不会�
   ).toBe(200)
   expect(app.calls.at(-1)?.identity).toBe('fixture-main')
 })
+
+it('缓存分析区分暂停、按请求轮询与跨渠道授权变化，统计不改变会话选择', async () => {
+  const { key, call, accountId } = member
+  const next = await add('second', defaultApi)
+  const other = await channel('临时渠道', { priority: 200, order: 'inherit' })
+  await add('a', other)
+  await add('b', other)
+  const stable = 'private-scheduling-id'
+  expect((await invoke(key.value, stable)).status).toBe(200)
+  await call('/api/accounts/pause', { id: accountId })
+  expect((await invoke(key.value, stable)).status).toBe(200)
+  expect(app.calls.at(-1)?.identity).toBe('fixture-second')
+  await call(grant, {
+    id: key.id,
+    channelIds: [other],
+    models: [],
+    maxConcurrency: 0,
+    confirm: true,
+  })
+  expect((await invoke(key.value, stable)).status).toBe(200)
+  expect((await invoke(key.value, stable)).status).toBe(200)
+  expect(app.calls.slice(-2).map((r) => r.identity)).toEqual(['fixture-a', 'fixture-b'])
+  const data = await call('/api/admin/cache', { scope: 'api' })
+  expect(data).toMatchObject({
+    active: 1,
+    totals: {
+      requests: 4,
+      created: 1,
+      reused: 0,
+      opportunities: 2,
+      accountChanges: 3,
+      channelChanges: 1,
+    },
+  })
+  expect(data.reasons).toEqual([
+    { reason: 'paused', count: 1 },
+    { reason: 'permission', count: 1 },
+    { reason: 'rotation', count: 1 },
+  ])
+  for (const field of [stable, other, accountId, next, key.id, key.value])
+    expect(JSON.stringify(data)).not.toContain(field)
+}, 15000)
+
+it('旧实例升级保留既有缓存用量，旧记录不补造调度和切换事件', async () => {
+  const { key, call } = member
+  expect((await invoke(key.value)).status).toBe(200)
+  const sqlite = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    sqlite.exec(`
+      ALTER TABLE gateway_requests DROP COLUMN sessionEvent;
+      ALTER TABLE gateway_requests DROP COLUMN accountChanges;
+      ALTER TABLE gateway_requests DROP COLUMN channelChanges;
+      ALTER TABLE gateway_attempts DROP COLUMN switchReason;
+      DROP TABLE alert_deliveries;
+      DROP TABLE alert_subscriptions;
+      DROP TABLE admin_alerts;
+      DROP TABLE alert_rules;`)
+  } finally {
+    sqlite.close()
+  }
+  for (let i = 0; i < 2; i++) {
+    await app.restart()
+    expect(await call('/api/admin/cache', {})).toMatchObject({
+      totals: {
+        requests: 1,
+        tracked: 0,
+        reported: 1,
+        cacheInput: 12,
+        cached: 3,
+        created: 0,
+        expired: 0,
+        accountChanges: 0,
+      },
+      reasons: [],
+    })
+    expect((await call('/api/admin/alerts', {})).rules).toHaveLength(7)
+  }
+  expect((await invoke(key.value, 'after-upgrade')).status).toBe(200)
+  expect((await call('/api/admin/cache', {})).totals).toMatchObject({
+    requests: 2,
+    tracked: 1,
+    created: 1,
+    reported: 2,
+  })
+}, 20000)
+
+it('显式续接其他账号的前序响应只更新统计起点，下次自动复用不记为换号', async () => {
+  await add('spare', defaultApi)
+  const { value } = member.key
+  await (await invoke(value, 'first')).json()
+  const other = await (await invoke(value, 'second')).json()
+  await (await invoke(value, 'first', { previous_response_id: other.id })).json()
+  await (await invoke(value, 'first')).json()
+  expect(app.calls.slice(-4).map((c) => c.identity)).toEqual([
+    'fixture-main',
+    'fixture-spare',
+    'fixture-spare',
+    'fixture-spare',
+  ])
+  expect(await member.call('/api/admin/cache', {})).toMatchObject({
+    active: 2,
+    totals: { requests: 4, tracked: 3, created: 2, reused: 1, opportunities: 1, accountChanges: 0 },
+    reasons: [],
+  })
+}, 15000)
+
+it('换号时记录当时的线路及模型原因，后续恢复不改变历史，诊断可按原因查看', async () => {
+  const { call, key, line, accountId } = member
+  const probe = await call('/api/lines/check', line)
+  const { id: lineId } = await call('/api/lines/create', {
+    ticket: probe.ticket,
+    name: 'backup',
+    note: '',
+  })
+  const { ticket } = await call('/api/accounts/discover', { token: 'fixture-alt', lineId })
+  const { id: second } = await call('/api/accounts/create', {
+    ticket,
+    name: 'alt',
+    model,
+    confirm: true,
+  })
+  const send = async () => expect((await invoke(key.value, 'local-session')).status).toBe(200)
+  const db = new DatabaseSync(join(app.dir, 'workspace.db'))
+  try {
+    await send()
+    db.prepare('UPDATE lines SET healthy=0 WHERE id=?').run(member.lineId)
+    await send()
+    db.prepare('UPDATE lines SET healthy=1 WHERE id=?').run(member.lineId)
+    db.prepare('UPDATE accounts SET models=? WHERE id=?').run('[]', second)
+    await send()
+    db.prepare('UPDATE accounts SET models=? WHERE id=?').run(JSON.stringify([model]), second)
+    expect((await call('/api/admin/cache', {})).reasons).toEqual([
+      { reason: 'model', count: 1 },
+      { reason: 'outlet', count: 1 },
+    ])
+    for (const [reason, account] of [
+      ['model', accountId],
+      ['outlet', second],
+    ]) {
+      const rows = await call('/api/admin/diagnostics', {
+        view: 'inference',
+        source: 'gateway',
+        switchReason: reason,
+      })
+      expect(rows.total).toBe(1)
+      const detail = await call('/api/admin/diagnostic', { requestId: rows.items[0].id })
+      expect(detail.attempts).toMatchObject([
+        { accountPrefix: account.slice(0, 8), switchReason: reason },
+      ])
+    }
+  } finally {
+    db.close()
+  }
+}, 15000)

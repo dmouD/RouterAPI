@@ -1,21 +1,37 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ZodMiniType } from 'zod/mini'
 import { ApiError, message, post } from '../lib/api'
-import { adminMonitorSchema, type AdminMonitorData, type MonitorRange } from '../lib/workspace'
+import { adminMonitorSchema, type MonitorRange } from '../lib/workspace'
 import { useWorkspace } from './Workspace'
 
-type Snapshot = { key: string; data?: AdminMonitorData; error?: string }
-
+type Snapshot<T> = { key: string; data?: T; error?: string }
 export function useAdminMonitor(range: MonitorRange, upstreamId: string | null) {
+  const body = upstreamId === null ? { range } : { range, upstreamId }
+  return useAdminPolling(
+    'monitor',
+    body,
+    adminMonitorSchema,
+    5000,
+    (data) => range === data.range && upstreamId === data.upstreamId,
+  )
+}
+
+export function useAdminPolling<T>(
+  path: 'monitor' | 'cache' | 'alerts' | 'alert-summary',
+  body: object,
+  schema: ZodMiniType<T>,
+  interval: number,
+  valid?: (data: T) => boolean,
+) {
   const { refresh } = useWorkspace()
-  const [result, setResult] = useState<Snapshot>()
+  const [result, setResult] = useState<Snapshot<T>>()
   const read = useRef<() => void>(undefined)
-  const key = JSON.stringify([range, upstreamId])
+  const key = JSON.stringify([path, body])
 
   useEffect(() => {
     let timer: number | undefined
     let pending: AbortController | undefined
     let disposed = false
-    const body = upstreamId === null ? { range } : { range, upstreamId }
 
     async function load() {
       if (disposed || document.hidden || pending) return
@@ -25,13 +41,12 @@ export function useAdminMonitor(range: MonitorRange, upstreamId: string | null) 
       let repeat = true
       try {
         const data = await post(
-          'admin/monitor',
+          'admin/' + path,
           body,
-          adminMonitorSchema,
+          schema,
           AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
         )
-        if (range !== data.range || upstreamId !== data.upstreamId)
-          throw new ApiError(502, '监控数据与所选范围不符，请重试。')
+        if (valid && !valid(data)) throw new ApiError(502, '监控数据与所选范围不符，请重试。')
         if (!request.signal.aborted) setResult({ key, data })
       } catch (error) {
         if (request.signal.aborted) return
@@ -50,7 +65,7 @@ export function useAdminMonitor(range: MonitorRange, upstreamId: string | null) 
       } finally {
         if (!request.signal.aborted) {
           pending = undefined
-          if (repeat) timer = window.setTimeout(load, 5000)
+          if (repeat) timer = window.setTimeout(load, interval)
         }
       }
     }
@@ -63,16 +78,22 @@ export function useAdminMonitor(range: MonitorRange, upstreamId: string | null) 
       if (document.hidden) stop()
       else void load()
     }
-    read.current = load
+    function reload() {
+      stop()
+      void load()
+    }
+    read.current = reload
+    if (path === 'alert-summary') window.addEventListener('routerapi-alert-update', reload)
     queueMicrotask(load)
     document.addEventListener('visibilitychange', visibility)
     return () => {
       disposed = true
       read.current = undefined
       stop()
+      window.removeEventListener('routerapi-alert-update', reload)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [key, range, upstreamId, refresh])
+  }, [key, path, schema, interval, refresh])
 
   const current = result?.key === key ? result : undefined
   return {

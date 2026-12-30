@@ -1,0 +1,128 @@
+.alerts-page,
+.alert-dialog {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.alert-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.alert-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--mut);
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--control);
+}
+.alert-filters button:hover {
+  background: var(--hover);
+}
+.alert-filters [aria-pressed='true'] {
+  background: var(--blue-bg);
+  color: var(--action);
+  border-color: var(--blue-edge);
+}
+.alert-filters strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.alert-email,
+.alert-record,
+.alert-rule {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.alert-list > :not(:first-child) {
+  border-top: 1px solid var(--border);
+}
+:is(.alert-email, .alert-record, .alert-rule) > .stack-sm {
+  flex: 1 1 340px;
+  min-width: 0;
+  gap: 6px;
+}
+.alerts-page .alert-list :is(h3, p) {
+  font-size: 14px;
+  line-height: 1.55;
+}
+.alert-actions {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+.alert-actions:empty {
+  display: none;
+}
+.alert-status {
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mut);
+}
+.alert-status::before {
+  content: '';
+  background: currentColor;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.alert-status[data-state='pending'] {
+  color: var(--red);
+}
+.alert-status:is([data-state='enabled'], [data-state='resolved']) {
+  color: var(--ok);
+}
+.alert-status[data-state='acknowledged'] {
+  color: var(--action);
+}
+.alert-status[data-state='muted'],
+.alert-waiting {
+  color: var(--warn);
+}
+.alert-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.alert-fields .field {
+  min-width: 0;
+}
+.alert-fields input {
+  width: 100%;
+  min-width: 0;
+}
+.alert-fields small {
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .alert-email,
+  .alert-record,
+  .alert-rule {
+    padding: 14px;
+  }
+  .alert-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+  }
+  .alert-filters button {
+    padding: 6px 9px;
+    gap: 6px;
+  }
+}
+@media (max-width: 460px) {
+  .alert-fields {
+    grid-template-columns: 1fr;
+  }
+}

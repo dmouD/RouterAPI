@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test'
-import { chooseOption, expect, post, state, test } from './fixture'
+import { adminTest as test, chooseOption, expect, post, state } from './fixture'
 
 const owner = { email: 'admin@example.org', password: 'fixture-password' }
 

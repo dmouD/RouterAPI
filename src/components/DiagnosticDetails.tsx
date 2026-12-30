@@ -11,6 +11,7 @@ import {
   canAdmin,
   diagnosticReasonLabels,
   diagnosticStageLabels,
+  switchLabels,
   type AdminDiagnosticData,
   type DiagnosticReason,
 } from '../lib/workspace'
@@ -185,6 +186,12 @@ function Attempts({ data }: { data: AdminDiagnosticData }) {
               <dt>上游健康统计</dt>
               <dd>{attempt.health ? '计入样本' : '未计入样本'}</dd>
             </div>
+            {attempt.switchReason && (
+              <div>
+                <dt>切换到此账号的原因</dt>
+                <dd>{switchLabels[attempt.switchReason]}</dd>
+              </div>
+            )}
             <Usage item={attempt} />
           </dl>
         </article>

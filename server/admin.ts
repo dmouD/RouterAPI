@@ -16,6 +16,13 @@ import {
   recordAdminAction,
 } from './admin-common.ts'
 import { adminOverview, adminRequests, adminUsage } from './admin-analytics.ts'
+import {
+  adminAlerts,
+  alertSummary,
+  changeAlert,
+  changeAlertEmail,
+  saveAlertRule,
+} from './admin-alerts.ts'
 import { adminDiagnostics, adminDiagnostic } from './admin-diagnostics.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
 import { adminUserDetail, listAdminUsers } from './admin-users.ts'
@@ -269,6 +276,29 @@ export function adminQuery(
           )
           return data
         })
+    case '/api/admin/cache':
+      check('cache')
+      return resources.monitor
+        .readCache(input, (scope) => traffic.activeSessions(scope))
+        .then((data) => {
+          requireThat(canAdmin(adminAccess(db, user.id), 'cache'), 403, '当前账号没有此项管理权限')
+          return data
+        })
+    case '/api/admin/alerts':
+      check('alerts')
+      return adminAlerts(resources, user.id, input)
+    case '/api/admin/alert-summary':
+      check('alerts')
+      return alertSummary(db, input)
+    case '/api/admin/alert-rule':
+      check('alerts')
+      return saveAlertRule(db, user.id, input)
+    case '/api/admin/alert-action':
+      check('alerts')
+      return changeAlert(db, user.id, input)
+    case '/api/admin/alert-email':
+      check('alerts')
+      return changeAlertEmail(resources, user.id, input)
     case '/api/admin/diagnostics': {
       check('diagnostics')
       const data = adminDiagnostics(db, input)

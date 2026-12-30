@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test'
-import { chooseOption, expect, post, provision, state, test } from './fixture'
+import { adminTest as test, chooseOption, expect, post, provision, state } from './fixture'
 
 const admin = { email: 'admin@example.org', password: 'fixture-password' }
 
-async function sample(page: Page) {
-  const { key } = await provision(page.request, '仅限个人工作空间')
+async function sample(page: Page, proxyPort: number) {
+  const { key } = await provision(page.request, '仅限个人工作空间', proxyPort)
   const response = await page.request.post('/v1/responses', {
     headers: { Authorization: 'Bearer ' + key.value },
     data: { model: 'test-model', input: 'sample' },
@@ -30,6 +30,8 @@ test('普通用户看不到后台入口和搜索结果，直接打开管理页�
     '/admin/quotas',
     '/admin/users',
     '/admin/monitor',
+    '/admin/cache',
+    '/admin/alerts',
     '/admin/diagnostics',
     '/admin/upstreams',
     '/admin/models',
@@ -45,9 +47,10 @@ test('普通用户看不到后台入口和搜索结果，直接打开管理页�
 test('管理员从工作空间查看用户、备注、请求及密钥统计，签发 CDK 后查看审计', async ({
   page,
   member,
+  app,
 }) => {
   test.setTimeout(60_000)
-  const { id, keyPrefix } = await sample(page)
+  const { id, keyPrefix } = await sample(page, app.proxyPort)
   await post(page.request, 'login', admin)
   await page.goto('/guide')
   await page.getByRole('link', { name: '管理后台' }).click()
@@ -119,9 +122,12 @@ test('管理员从工作空间查看用户、备注、请求及密钥统计，�
   await expect(page).toHaveTitle('操作审计 · RouterAPI')
 })
 
-test('后台支持深链接登录、请求失败重试、明暗主题、窄屏导航和全部页面断点', async ({ page }) => {
+test('后台支持深链接登录、请求失败重试、明暗主题、窄屏导航和全部页面断点', async ({
+  page,
+  app,
+}) => {
   test.setTimeout(90_000)
-  const { id } = await sample(page)
+  const { id } = await sample(page, app.proxyPort)
   await post(page.request, 'logout')
   const deepLink = '/admin/usage?userId=' + id + '&range=7d&scope=api'
   await page.goto(deepLink)

@@ -238,6 +238,8 @@ export * from './admin-users.ts'
 export * from './admin-analytics.ts'
 export * from './diagnostic-events.ts'
 export * from './admin-monitor.ts'
+export * from './admin-cache.ts'
+export * from './admin-alerts.ts'
 export * from './admin-diagnostics.ts'
 export * from './admin-permissions.ts'
 export * from './admin-catalog.ts'
@@ -265,6 +267,9 @@ export const adminActions = [
   'requests',
   'diagnostics',
   'diagnostic',
+  'alert-rule',
+  'alert-action',
+  'alert-email',
   'invitations',
   'note',
   'remove-note',

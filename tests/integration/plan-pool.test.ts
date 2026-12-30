@@ -624,6 +624,10 @@ it('套餐智商测试在明确拒绝后按策略换号，停用密钥后丢弃�
     { reason: 'plan_limit', health: false },
     { reason: 'ok', health: true },
   ])
+  expect(await owner.call('/api/admin/cache', {})).toMatchObject({
+    active: 0,
+    totals: { requests: 0 },
+  })
   expect(before.history[0].accountName).toBe('ChatGPT · ' + second.slice(0, 8))
   expect(before.results).toHaveLength(1)
   const ready = gate()
@@ -1057,6 +1061,14 @@ it('透传白名单 session-id、thread-id 与 x-codex-turn-state 提升缓存�
   })
   expect(continuation.headers.get('x-routerapi-profile')).toBe(b)
   expect(app.plan.headers.at(-1)?.['x-codex-turn-state']).toBeUndefined()
+  const analysis = await owner.call('/api/admin/cache', { scope: 'chatgpt' })
+  expect(analysis).toMatchObject({
+    active: 2,
+    totals: { requests: 5, created: 2, tracked: 5, opportunities: 3, reused: 3, accountChanges: 1 },
+    reasons: [{ reason: 'planLimit', count: 1 }],
+  })
+  for (const secret of ['sess-explicit-99', 'thread-from-body-1', 'ts-upstream-resp-2', a, b])
+    expect(JSON.stringify(analysis)).not.toContain(secret)
 })
 
 it('默认按会话轮询，重复请求不推进游标，线程优先于变化的缓存键，空闲一小时后重新分配', async () => {
@@ -1084,6 +1096,18 @@ it('默认按会话轮询，重复请求不推进游标，线程优先于变化�
   clock.mockReturnValue(start + 61 * 60000)
   expect(await profile({}, 'three')).toBe(a)
   expect(await profile({ 'session-id': 'one' })).toBe(b)
+  expect(await owner.call('/api/admin/cache', { scope: 'chatgpt' })).toMatchObject({
+    active: 2,
+    totals: {
+      requests: 11,
+      tracked: 10,
+      created: 3,
+      expired: 1,
+      reused: 6,
+      opportunities: 6,
+      accountChanges: 0,
+    },
+  })
 })
 
 it('同一会话并发首轮共用账号，手动置顶后迟到的旧响应不能恢复绑定或轮内状态', async () => {

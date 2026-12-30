@@ -7,6 +7,9 @@ import {
   type DiagnosticStage,
   type DiagnosticStep,
 } from '../src/lib/diagnostic-events.ts'
+import type { SessionDecision, SwitchReason } from '../src/lib/admin-cache.ts'
+import type { Assignment, SessionTarget } from './chatgpt/plan-sessions.ts'
+import { explainSwitch } from './session-switch.ts'
 import { Problem } from './config.ts'
 import { upstreamReason } from './upstream-outcome.ts'
 import type { measure } from './meter.ts'
@@ -24,6 +27,7 @@ type Attempt = Outcome &
     duration: number
     ttft: number | null
     health: boolean
+    switchReason?: SwitchReason
   }
 
 const endpoints = new Set(['/v1/responses', '/v1/responses/compact', '/v1/models'])
@@ -188,6 +192,33 @@ export class GatewayDiagnostic {
   stream = false
   private steps: DiagnosticStep[] = [{ stage: 'accepted', ms: 0 }]
   private attempts: Attempt[] = []
+  private sessionEvent?: SessionDecision
+  private accountChanges = 0
+  private channelChanges = 0
+  private selectedSession?: SessionTarget
+  private switchReason?: SwitchReason
+
+  assignment(db: Store, key: APIKey, change: Assignment) {
+    this.sessionEvent ??= change.decision
+    const { previous, target } = change
+    this.selectedSession = target
+    if (!previous) return
+    if (previous.channelId !== target.channelId) this.channelChanges++
+    if (previous.accountId === target.accountId) return
+    this.accountChanges++
+    try {
+      this.switchReason = explainSwitch(
+        db,
+        key,
+        this.model ?? '',
+        change,
+        this.attempts.at(-1)?.reason,
+      )
+    } catch {
+      // 账号可能已删除。诊断不能改变调度或阻止已获授权的转发。
+      this.switchReason = 'unavailable'
+    }
+  }
 
   mark(stage: DiagnosticStage, now = Date.now()) {
     if (this.steps.length < 63 || stage === 'failed' || stage === 'completed')
@@ -258,7 +289,10 @@ export class GatewayDiagnostic {
   }
 
   record(attempt: Attempt) {
-    this.attempts.push(attempt)
+    if (this.selectedSession) this.selectedSession.outcome = attempt.reason
+    this.attempts.push({ ...attempt, switchReason: this.switchReason })
+    this.selectedSession = undefined
+    this.switchReason = undefined
     this.mark('metered')
   }
 
@@ -279,8 +313,8 @@ export class GatewayDiagnostic {
       db.run(
         `INSERT INTO gateway_requests(
           id,owner,keyPrefix,scope,endpoint,source,channelId,upstreamId,model,targetModel,inFlight,upstreamInFlight,
-          time,duration,ttft,status,reason,stream,metered,input,output,cached,cacheInput,steps)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          time,duration,ttft,status,reason,stream,metered,input,output,cached,cacheInput,steps,sessionEvent,accountChanges,channelChanges)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         this.id,
         this.owner ?? null,
         this.keyPrefix ?? null,
@@ -305,14 +339,17 @@ export class GatewayDiagnostic {
         totals.cached,
         totals.cacheInput,
         JSON.stringify(this.steps),
+        this.sessionEvent ?? null,
+        this.accountChanges,
+        this.channelChanges,
       )
       if (!this.upstreamId || !this.targetModel) return
       for (const [i, a] of this.attempts.entries()) {
         db.run(
           `INSERT INTO gateway_attempts(
             requestId,seq,usageId,accountPrefix,upstreamId,model,time,duration,ttft,status,
-            reason,stream,metered,input,output,cached,cacheInput,health,outlet)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            reason,stream,metered,input,output,cached,cacheInput,health,outlet,switchReason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           this.id,
           i + 1,
           a.usageId,
@@ -332,6 +369,7 @@ export class GatewayDiagnostic {
           a.cacheInput,
           +a.health,
           a.outlet ?? null,
+          a.switchReason ?? null,
         )
       }
     })
@@ -370,6 +408,7 @@ export async function observeGateway<T>(
       diagnostic.save(db, path, res ? 'gateway' : 'benchmark', failure)
     } catch {
       // 诊断写入失败不能覆盖原有响应、计量、会话绑定或触发重试。
+      db.lastWriteFailure = Date.now()
       console.error('未能写入网关诊断，请检查数据库状态')
     }
   }

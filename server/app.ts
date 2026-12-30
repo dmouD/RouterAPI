@@ -38,22 +38,28 @@ export function router(
   }
   const auth = new Auth(db, config, mailer)
   const traffic = new ChannelTraffic()
-  const resources = new Resources(db, config, egress, traffic)
+  const resources = new Resources(db, config, egress, traffic, mailer)
   const chatgpt = new ChatGPT(db, config, auth, resources, egress, traffic, planNetwork, codex)
   const gateway = new Gateway(db, config, chatgpt.pool, egress, traffic)
   const provider = new URL(config.upstream).host
   let jobs: Promise<void> | undefined
   const tick = () => {
     const now = Date.now()
-    db.run('DELETE FROM sessions WHERE expires<=?', now)
-    db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
-    db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
-    pruneDiagnostics(db, now)
-    db.run(
-      'DELETE FROM email_codes WHERE expires<=? OR (used=1 AND createdAt<=?)',
-      now,
-      now - 60000,
-    )
+    try {
+      db.run('DELETE FROM sessions WHERE expires<=?', now)
+      db.run('DELETE FROM results WHERE time<?', now - 24 * hour)
+      db.run('DELETE FROM bindings WHERE time<?', now - 30 * 24 * hour)
+      pruneDiagnostics(db, now)
+      db.run(
+        'DELETE FROM email_codes WHERE expires<=? OR (used=1 AND createdAt<=?)',
+        now,
+        now - 60000,
+      )
+    } catch {
+      // 磁盘或数据库异常时仍需继续观测、清理内存中的授权状态。
+      db.lastWriteFailure = now
+      console.error('定时清理未完成，请检查磁盘和数据库状态')
+    }
     resources.clean()
     egress.clean()
     chatgpt.authorization.clean()
@@ -74,6 +80,7 @@ export function router(
     return Promise.all([
       jobs,
       health,
+      resources.alerts.tick(now),
       config.origin && !config.allowRemotePlan
         ? undefined
         : chatgpt.management
@@ -260,6 +267,7 @@ export function router(
     close: async () => {
       clearInterval(timer)
       traffic.close()
+      await resources.alerts.close()
       await Promise.all([
         resources.health.close(),
         resources.monitor.close(),

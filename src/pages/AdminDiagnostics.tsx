@@ -22,6 +22,8 @@ import {
   canAdmin,
   diagnosticReasonLabels,
   diagnosticReasons,
+  switchReasons,
+  switchLabels,
   monitorRanges,
   type AdminDiagnosticsData,
   type MonitorRange,
@@ -39,6 +41,10 @@ const rangeOptions = monitorRanges.map((value) => ({ value, label: rangeLabels[v
 const reasons = [
   { value: '', label: '全部原因' },
   ...diagnosticReasons.map((value) => ({ value, label: diagnosticReasonLabels[value] })),
+]
+const switches = [
+  { value: '', label: '全部换号原因' },
+  ...switchReasons.map((value) => ({ value, label: switchLabels[value] })),
 ]
 const scopes = [
   { value: '', label: '全部账号' },
@@ -74,6 +80,7 @@ function readFilters(params: URLSearchParams) {
     range: read(params, 'range') ?? '24h',
     view: read(params, 'view'),
     reason: read(params, 'reason'),
+    switchReason: read(params, 'switchReason'),
     scope: read(params, 'scope'),
     source: read(params, 'source'),
     userId: read(params, 'userId'),
@@ -108,6 +115,7 @@ function Filters({
           'scope',
           'source',
           'reason',
+          'switchReason',
           'upstreamId',
           'userId',
           'status',
@@ -153,6 +161,12 @@ function Filters({
         />
       </div>
       <div className="admin-filters">
+        <Select
+          label="换号原因"
+          name="switchReason"
+          options={switches}
+          defaultValue={filters.switchReason}
+        />
         <input
           type="search"
           name="model"

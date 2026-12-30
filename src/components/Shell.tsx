@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Bell,
+  BellRing,
+  Database,
   ChartColumn,
   ChevronRight,
   CirclePlay,
@@ -39,7 +41,14 @@ import {
 } from 'lucide-react'
 import { useWorkspace } from './Workspace'
 import { readLocal, saveLocal } from '../lib/browser'
-import { adminRoleLabels, canOpenAdminPage, type AdminAccess } from '../lib/workspace'
+import { useAdminPolling } from './useAdminMonitor'
+import {
+  alertSummarySchema,
+  alertInterval,
+  adminRoleLabels,
+  canOpenAdminPage,
+  type AdminAccess,
+} from '../lib/workspace'
 import { AppearancePanel } from './Appearance'
 import { Modal, Wordmark } from './ui'
 import { animateNavIcon, animateSettingsGear } from '../lib/nav-icon-motion'
@@ -78,6 +87,8 @@ const adminDestinations: Destination[] = [
   ['/admin/upstreams', '上游管理', Server, '供应商 服务 接口 地址 预设 upstream'],
   ['/admin/models', '模型管理', Boxes, '模型映射 别名 目录 model'],
   ['/admin/monitor', '运行监控', Activity, '实时 并发 延迟 上游健康 monitor'],
+  ['/admin/cache', '缓存分析', Database, '缓存 会话 复用 账号 调度 cache'],
+  ['/admin/alerts', '异常告警', BellRing, '规则 告警 通知 邮件 alerts'],
   ['/admin/diagnostics', '请求诊断', ScanSearch, '故障 调度 请求编号 错误 diagnostics'],
   ['/admin/usage', '全站用量', ChartColumn, '消耗 统计 费用'],
   ['/admin/requests', '请求日志', ScrollText, '模型 状态码 失败 记录'],
@@ -92,10 +103,29 @@ const adminGroups = [
   { label: '上游与模型', paths: ['/admin/upstreams', '/admin/models'] },
   {
     label: '用量与监控',
-    paths: ['/admin/monitor', '/admin/diagnostics', '/admin/usage', '/admin/requests'],
+    paths: [
+      '/admin/monitor',
+      '/admin/diagnostics',
+      '/admin/cache',
+      '/admin/alerts',
+      '/admin/usage',
+      '/admin/requests',
+    ],
   },
   { label: '注册与审计', paths: ['/admin/invitations', '/admin/audit'] },
 ]
+
+function AlertBell() {
+  const { data, error } = useAdminPolling('alert-summary', {}, alertSummarySchema, alertInterval)
+  const n = data?.pending ?? 0
+  const label = error ? '告警数量读取失败，查看异常告警' : '查看异常告警，' + n + ' 条待处理'
+  return (
+    <Link to="/admin/alerts" className="icon-button alert-bell" title={label} aria-label={label}>
+      <Bell aria-hidden="true" />
+      {n > 0 && <span aria-hidden="true">{n > 99 ? '99+' : n}</span>}
+    </Link>
+  )
+}
 
 function adminHome(user: AdminAccess) {
   return adminDestinations.find(([path]) => canOpenAdminPage(user, path))?.[0] ?? '/'
@@ -473,6 +503,7 @@ export function Shell() {
             <b key={current}>{current}</b>
           </div>
           <div className="top-actions tools">
+            {canOpenAdminPage(user, '/admin/alerts') && <AlertBell />}
             <button
               type="button"
               className="icon-button"

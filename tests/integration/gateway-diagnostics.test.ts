@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   adminDiagnosticSchema,
+  adminCacheSchema,
   adminMonitorSchema,
   adminRequestsSchema,
   diagnosticRetentionMs,
@@ -183,10 +184,33 @@ it('别名、会话绑定与用量按调用时记录，重启可查，过期联�
     cached: 6,
   })
   expect(summary.peak).toBe(1)
+  const cache = adminCacheSchema.parse(
+    await call('/api/admin/cache', { scope: 'api', range: '5m' }),
+  )
+  expect(cache).toMatchObject({
+    active: 1,
+    totals: {
+      requests: 2,
+      tracked: 2,
+      created: 1,
+      reused: 1,
+      opportunities: 1,
+      accountChanges: 0,
+      reported: 2,
+      cacheInput: 24,
+      cached: 6,
+    },
+    models: [{ model: 'writer', inputs: 2 }],
+    reasons: [],
+  })
+  expect(cache.trend.reduce((sum, row) => sum + row.requests, 0)).toBe(2)
+  expect(JSON.stringify(cache)).not.toContain('demo-session-private')
+  expect((await call('/api/admin/cache', { scope: 'chatgpt' })).totals.requests).toBe(0)
   expect((await monitor('default')).models[0]).toMatchObject({ model, requests: 2 })
   const logs = async () => adminRequestsSchema.parse(await call('/api/admin/requests', {})).items
   expect((await logs()).map((x) => x.diagnosticId)).toEqual([row.id, traceId(first), null])
   await app.restart()
+  expect(await call('/api/admin/cache', {})).toMatchObject({ active: 0, totals: cache.totals })
   expect(await detail(second)).toEqual(row)
   const db = new DatabaseSync(join(app.dir, 'workspace.db'))
   try {
@@ -242,6 +266,12 @@ it('缺少诊断表不改变网关响应、计量或发起重放，旧库重启�
       ['未能写入网关诊断，请检查数据库状态'],
       ['未能清理过期网关诊断，请检查数据库状态'],
     ])
+    expect(await owner.call('/api/admin/alerts', { kind: 'system' })).toMatchObject({
+      degraded: true,
+      items: expect.arrayContaining([
+        expect.objectContaining({ subject: '数据库写入', state: 'pending' }),
+      ]),
+    })
     await owner.call(monitorPath, {}, 503)
   } finally {
     report.mockRestore()
@@ -307,7 +337,7 @@ it('拒绝后改选账号只算一条网关请求，每次真实尝试独立关�
   const { ticket } = await call('/api/accounts/discover', { token: 'fixture-spare', lineId })
   await call('/api/accounts/create', { ticket, name: 'spare', model, confirm: true })
   app.failures.set('fixture-main', 503)
-  const response = await send()
+  const response = await send({ prompt_cache_key: 'private-key-alias' })
   expect(response.status).toBe(200)
   const row = await detail(response)
   expect(row).toMatchObject({
@@ -322,6 +352,26 @@ it('拒绝后改选账号只算一条网关请求，每次真实尝试独立关�
     ],
   })
   expect(row.steps.map((s) => s.stage)).toContain('failover')
+  expect(row.attempts.map((a) => a.switchReason)).toEqual([null, 'rejected'])
+  const path = '/api/admin/diagnostics'
+  expect(
+    await call(path, { switchReason: 'rejected', source: 'gateway', view: 'inference' }),
+  ).toMatchObject({ total: 1, items: [{ id: row.id }] })
+  expect((await call(path, { switchReason: 'permission' })).total).toBe(0)
+  await call(path, { switchReason: 'wrong' }, 400)
+  expect(await call('/api/admin/cache', {})).toMatchObject({
+    active: 1,
+    totals: {
+      requests: 1,
+      tracked: 1,
+      created: 1,
+      reused: 0,
+      opportunities: 0,
+      accountChanges: 1,
+      channelChanges: 0,
+    },
+    reasons: [{ reason: 'rejected', count: 1 }],
+  })
   expect(row.attempts[0].accountPrefix).not.toBe(row.attempts[1].accountPrefix)
   const logs = adminRequestsSchema.parse(await call('/api/admin/requests', {}))
   expect(logs.items.filter((i) => i.diagnosticId === row.id)).toHaveLength(2)
@@ -490,7 +540,20 @@ it('仅授权运行监控时可看聚合，无法读取请求、用量及上游�
   const summary = adminMonitorSchema.parse(await guest.call(monitorPath, {}))
   expect(summary.totals.requests).toBe(1)
   expect(JSON.stringify(summary)).not.toContain(traceId(response))
-  for (const path of ['requests', 'usage', 'upstreams', 'overview', 'diagnostic', 'diagnostics'])
+  for (const path of [
+    'requests',
+    'usage',
+    'upstreams',
+    'overview',
+    'diagnostic',
+    'diagnostics',
+    'cache',
+    'alerts',
+    'alert-summary',
+    'alert-rule',
+    'alert-action',
+    'alert-email',
+  ])
     await guest.call('/api/admin/' + path, {}, 403)
   // 在汇总已经完成、结果尚未返回时撤销受托权限。
   const read = AdminMonitor.prototype.read

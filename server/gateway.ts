@@ -26,7 +26,6 @@ import { apiGroups } from './channel-catalog.ts'
 import type { ChannelTraffic } from './channel-routing.ts'
 import { upstreamUrl } from './upstreams.ts'
 import { directories } from './model-directory.ts'
-import { PlanSessions } from './chatgpt/plan-sessions.ts'
 import { safeSessionId } from './chatgpt/inference.ts'
 import { chatRequest, chatResult } from './chat-completions.ts'
 import { streamChat } from './chat-stream.ts'
@@ -183,7 +182,6 @@ export class Gateway {
   private plans: PlanPool
   private egress: EgressRuntime
   private traffic: ChannelTraffic
-  private sessions = new PlanSessions()
   constructor(
     db: Store,
     config: Config,
@@ -425,7 +423,11 @@ export class Gateway {
     )
     const session = job
       ? undefined
-      : this.sessions.get(key.owner, model, options.sessionId ?? payload.prompt_cache_key)
+      : this.traffic.sessions.api.get(
+          key.owner,
+          model,
+          options.sessionId ?? payload.prompt_cache_key,
+        )
     const sticky = session?.membership
       ? eligible.find((a) => this.membership(a) === session.membership)
       : undefined
@@ -481,6 +483,15 @@ export class Gateway {
         if (!account) continue
         const route = routedLine(this.db, key.owner, account)
         slot.accountId = account.id
+        if (session) {
+          const target = { channelId: channel.id, accountId: account.id }
+          if (previous) session.rememberTarget(target)
+          else {
+            const policy =
+              pinned === account ? 'bound' : channel.order === 'inherit' ? 'rotated' : 'selected'
+            diagnostic.assignment(this.db, key, session.track(target, policy))
+          }
+        }
         const attempt = session?.begin(this.membership(account), false)
         const trace: Trace = {
           key,

@@ -8,7 +8,13 @@ import {
 import type { Store } from './store.ts'
 
 type Reader = Pick<Store, 'one' | 'all'>
-const buckets: Record<MonitorRange, number> = { '5m': 30, '15m': 30, '1h': 60, '24h': 48, '7d': 56 }
+export const buckets: Record<MonitorRange, number> = {
+  '5m': 30,
+  '15m': 30,
+  '1h': 60,
+  '24h': 48,
+  '7d': 56,
+}
 
 // 全站按逻辑请求计数，包括调度前拒绝。上游单独按真实尝试计数，
 // 只使用发起时已分类的有效样本，不把本地拒绝、线路故障等归因于供应商。

@@ -4,8 +4,10 @@ import {
   request,
   type APIRequestContext,
   type Locator,
+  type Page,
 } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import type { fixture } from '../integration/fixture'
 import type { Session } from '../../src/lib/workspace'
 
 export async function post(client: APIRequestContext, path: string, data: object = {}) {
@@ -17,36 +19,60 @@ export async function state(client: APIRequestContext) {
   const session: Session = await (await client.get('/api/session')).json()
   return session
 }
+
+type Member = { email: string; password: string }
+type Instance = { admin: APIRequestContext; invitation: string }
+
+async function withAdmin(baseURL: string | undefined, use: (value: Instance) => Promise<void>) {
+  const admin = await request.newContext({ baseURL })
+  try {
+    const first = (await state(admin)).first
+    await post(admin, first ? 'register' : 'login', {
+      email: 'admin@example.org',
+      password: 'fixture-password',
+    })
+    await use({ admin, invitation: (await state(admin)).workspace!.invite })
+  } finally {
+    await admin.dispose()
+  }
+}
+
+async function registerMember(
+  { page, instance }: { page: Page; instance: Instance },
+  use: (value: Member) => Promise<void>,
+) {
+  const member = { email: randomUUID() + '@example.org', password: 'member-password' }
+  await post(page.request, 'register', { ...member, invite: instance.invitation })
+  await use(member)
+}
+
 // 管理员只负责在本机测试实例准备成员与委派。每个工作进程独立登录，避免每条用例反复切换浏览器身份。
-export const test = base.extend<
-  { member: { email: string; password: string } },
-  { instance: { admin: APIRequestContext; invitation: string } }
->({
+export const test = base.extend<{ member: Member }, { instance: Instance }>({
   instance: [
-    async ({}, use, workerInfo) => {
-      const admin = await request.newContext({ baseURL: workerInfo.project.use.baseURL })
-      try {
-        const first = (await state(admin)).first
-        await post(admin, first ? 'register' : 'login', {
-          email: 'admin@example.org',
-          password: 'fixture-password',
-        })
-        await use({ admin, invitation: (await state(admin)).workspace!.invite })
-      } finally {
-        await admin.dispose()
-      }
-    },
+    async ({}, use, workerInfo) => withAdmin(workerInfo.project.use.baseURL, use),
     { scope: 'worker' },
   ],
-  member: [
-    async ({ page, instance }, use) => {
-      const { invitation } = instance
-      const member = { email: randomUUID() + '@example.org', password: 'member-password' }
-      await post(page.request, 'register', { ...member, invite: invitation })
-      await use(member)
-    },
-    { auto: true },
-  ],
+  member: [registerMember, { auto: true }],
+})
+
+// 后台密集导航与授权用例各用独立实例，避免页面请求和顶栏轮询耗尽其他用例的管理限额。
+export const adminTest = base.extend<{
+  app: Awaited<ReturnType<typeof fixture>>
+  instance: Instance
+  member: Member
+}>({
+  app: async ({}, use) => {
+    const { fixture } = await import('../integration/fixture')
+    const app = await fixture(0, { serveUI: true })
+    try {
+      await use(app)
+    } finally {
+      await app.close()
+    }
+  },
+  baseURL: async ({ app }, use) => use(app.base),
+  instance: async ({ app }, use) => withAdmin(app.base, use),
+  member: [registerMember, { auto: true }],
 })
 export { expect }
 
@@ -89,10 +115,10 @@ export async function optionTexts(control: Locator) {
 }
 
 export const proxyAddress = 'socks5h://test-user:test-proxy@127.0.0.1:4179'
-export async function provision(client: APIRequestContext, name = '本机测试') {
+export async function provision(client: APIRequestContext, name = '本机测试', proxyPort = 4179) {
   const probe = await post(client, 'lines/check', {
     host: '127.0.0.1',
-    port: 4179,
+    port: proxyPort,
     username: 'test-user',
     password: 'test-proxy',
   })

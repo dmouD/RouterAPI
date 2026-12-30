@@ -12,6 +12,7 @@ import { codexFixture } from './codex-fixture.ts'
 import { planFixture, planHosts } from './plan-fixture.ts'
 import { router } from '../../server/app.ts'
 import { settings } from '../../server/config.ts'
+import type { MailSender } from '../../server/mail.ts'
 import { staticFiles } from '../../server/static.ts'
 
 const connections = new WeakMap<Server, Set<Socket>>()
@@ -151,7 +152,17 @@ function serveChat(res: ServerResponse, raw: unknown, wrong: boolean) {
 
 export async function fixture(
   port = 0,
-  { secondUpstream = false, secondaryBasePath = '/gateway/v1' } = {},
+  {
+    secondUpstream = false,
+    secondaryBasePath = '/gateway/v1',
+    mailer,
+    serveUI = false,
+  }: {
+    secondUpstream?: boolean
+    secondaryBasePath?: string
+    mailer?: MailSender
+    serveUI?: boolean
+  } = {},
 ) {
   const hosts = ['upstream.test', 'exit.test', ...planHosts]
   if (secondUpstream) hosts.push('new-api.test')
@@ -461,8 +472,8 @@ export async function fixture(
     rates: { 'test-model': { input: 2, cached: 1, output: 8 } },
   }
   const codex = codexFixture()
-  let app = router(config, plan.direct, codex.provider)
-  const files = port ? staticFiles() : undefined
+  let app = router(config, plan.direct, codex.provider, mailer)
+  const files = port || serveUI ? staticFiles() : undefined
   const server = createServer((req, res) => {
     // 浏览器测试会在本机拦截跳转，不与真实身份服务通信。
     if (port && req.url?.startsWith('/api/chatgpt/management/open?'))
@@ -491,7 +502,7 @@ export async function fixture(
     tick: () => app.tick(),
     restart: async () => {
       await app.close()
-      app = router(config, plan.direct, codex.provider)
+      app = router(config, plan.direct, codex.provider, mailer)
     },
     close: async () => {
       await stop(server)
