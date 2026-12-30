@@ -918,6 +918,165 @@ it('Codex 能从套餐流式调用派发明文任务，在子代理与父会话�
   expect(JSON.stringify((await owner.state()).history)).not.toContain(task)
 })
 
+it('Codex V2 带 encrypted 标记的 collaboration 命名空间经双向改写后可明文派发并还原，不泄露别名', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const encryptedTools = [
+    {
+      type: 'namespace',
+      name: 'collaboration',
+      description: 'Tools for spawning and managing sub-agents.',
+      tools: [
+        {
+          type: 'function',
+          name: 'spawn_agent',
+          parameters: {
+            type: 'object',
+            properties: {
+              task_name: { type: 'string' },
+              message: { type: 'string', encrypted: true },
+            },
+            required: ['task_name', 'message'],
+          },
+        },
+        {
+          type: 'function',
+          name: 'send_message',
+          parameters: {
+            type: 'object',
+            properties: {
+              target: { type: 'string' },
+              message: { type: 'string', encrypted: true },
+            },
+            required: ['target', 'message'],
+          },
+        },
+      ],
+    },
+  ]
+  const declaration = { type: 'additional_tools', role: 'developer', tools: encryptedTools }
+  const task = '请检查子代理明文适配是否生效。'
+  // 模拟真实 OpenAI Responses 规则：
+  // 1) 保留 collaboration 命名空间但去掉 encrypted 会报 400；
+  // 2) 带 encrypted: true 时直接返回密文；
+  // 3) 仅非保留别名且无 encrypted 时返回明文参数。
+  app.plan.respond = (body) => {
+    const inputItems = Array.isArray(body.input) ? (body.input as Record<string, unknown>[]) : []
+    const declared = inputItems.flatMap((item) =>
+      item.type === 'additional_tools' && Array.isArray(item.tools) ? item.tools : [],
+    ) as Record<string, unknown>[]
+    const ns = declared.find((tool) => tool.type === 'namespace')
+    const nsName = typeof ns?.name === 'string' ? ns.name : ''
+    const spawn = Array.isArray(ns?.tools)
+      ? (ns.tools as Record<string, unknown>[]).find((t) => t.name === 'spawn_agent')
+      : undefined
+    const msgSchema = (
+      (spawn?.parameters as Record<string, unknown> | undefined)?.properties as
+        Record<string, unknown> | undefined
+    )?.message as Record<string, unknown> | undefined
+    const hasEncrypted = msgSchema?.encrypted === true
+    if (nsName === 'collaboration' && !hasEncrypted) {
+      return Response.json(
+        { error: { code: 'invalid_request_error', message: 'reserved collaboration schema' } },
+        { status: 400 },
+      )
+    }
+    const call = {
+      type: 'function_call',
+      namespace: nsName,
+      name: 'spawn_agent',
+      call_id: 'call_v2_spawn',
+      id: 'fc_v2_spawn',
+      status: 'completed',
+      arguments: JSON.stringify({
+        task_name: 'mencius',
+        message: hasEncrypted ? 'gAAAAABopaqueCiphertextPayloadWithoutSpaces' : task,
+      }),
+    }
+    const completed = {
+      id: 'resp_v2_spawn',
+      status: 'completed',
+      tools: declared,
+      output: [call],
+    }
+    return new Response(
+      [
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { ...call, arguments: '', status: 'in_progress' },
+        },
+        { type: 'response.output_item.done', output_index: 0, item: call },
+        { type: 'response.completed', response: completed },
+      ]
+        .map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n')
+        .join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+  }
+
+  const history = [declaration, { role: 'user', content: '启动子代理 Mencius' }]
+  const reply = await api(value, history, {}, { stream: true })
+  expect(reply.status).toBe(200)
+  const rawStream = await reply.text()
+  // 客户端侧不得看到内部别名
+  expect(rawStream).not.toContain('agent_collaboration')
+  const frames = rawStream
+    .split('\n')
+    .filter((line) => line.startsWith('data: '))
+    .map((line) => JSON.parse(line.slice(6)))
+  const added = frames.find((frame) => frame.type === 'response.output_item.added')
+  const done = frames.find((frame) => frame.type === 'response.output_item.done')
+  const completed = frames.find((frame) => frame.type === 'response.completed')
+  expect(added.item.namespace).toBe('collaboration')
+  expect(done.item).toMatchObject({
+    namespace: 'collaboration',
+    name: 'spawn_agent',
+    encrypted_function_args: [],
+    arguments: JSON.stringify({ task_name: 'mencius', message: task }),
+  })
+  expect(completed.response.tools[0].name).toBe('collaboration')
+  expect(completed.response.output).toEqual([done.item])
+
+  // 发往上游的请求使用了非保留别名且已剥离 encrypted
+  const sentToUpstream = app.plan.inputs.at(-1) as Record<string, unknown>
+  expect(JSON.stringify(sentToUpstream)).toContain('agent_collaboration')
+  expect(JSON.stringify(sentToUpstream)).not.toContain('"encrypted":true')
+
+  // 下一轮子代理继承父历史（含 collaboration.spawn_agent 调用）并发出明文 agent_message，
+  // 网关同步改写历史命名空间并将明文 agent_message 降级为普通用户消息
+  app.plan.respond = undefined
+  const childReply = await api(value, [
+    ...history,
+    {
+      type: 'function_call',
+      namespace: 'collaboration',
+      name: 'spawn_agent',
+      call_id: 'call_v2_spawn',
+      arguments: done.item.arguments,
+    },
+    { type: 'function_call_output', call_id: 'call_v2_spawn', output: 'aborted' },
+    {
+      type: 'agent_message',
+      author: '/root',
+      recipient: '/root/mencius',
+      content: [{ type: 'input_text', text: 'Message Type: NEW_TASK\nPayload:\n' + task }],
+    },
+  ])
+  expect(childReply.status).toBe(200)
+  const childUpstream = app.plan.inputs.at(-1) as { input: Record<string, unknown>[] }
+  expect(childUpstream.input[2]).toMatchObject({
+    type: 'function_call',
+    namespace: 'agent_collaboration',
+    name: 'spawn_agent',
+  })
+  expect(childUpstream.input[4]).toMatchObject({
+    type: 'message',
+    role: 'user',
+    content: [{ type: 'input_text', text: expect.stringContaining(task) }],
+  })
+})
+
 it('套餐上游只返回完整结果时，流式客户端也能收到协作调用，普通 JSON 保持相同标记', async () => {
   await joinPool()
   const { value } = await addKey()

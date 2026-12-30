@@ -246,7 +246,7 @@ stream_max_retries = 0
 
 子代理由 Codex 在客户端启动。请确认父会话和子代理所选的模型都在套餐密钥的 `GET /v1/models` 列表中。设置了 `X-RouterAPI-Profile` 时，指定账号须对两个模型都通过质检。
 
-- 网关保留 `collaboration` 命名空间和工具调用编号。对于 `spawn_agent`、`send_message` 和 `followup_task` 返回的可识别明文任务，若上游省略标记，网关会补充 [Codex 使用的明文标记](https://github.com/openai/codex/pull/35845)。子代理的明文消息会转换成带收发方的普通用户消息。
+- 网关保留 `collaboration` 命名空间和工具调用编号。当客户端按 Codex Multi-Agent V2 在 `collaboration` 下为 `spawn_agent`、`send_message` 或 `followup_task` 声明 `encrypted: true` 参数时，网关会在出站请求中将该命名空间透明改写为无冲突的非保留别名（默认 `agent_collaboration`）并移除 `encrypted` 声明，避免 OpenAI 服务端返回无法降级的密文；入站响应再透明还原为 `collaboration`，并为完整可读的明文任务补充 [Codex 使用的明文标记](https://github.com/openai/codex/pull/35845)。子代理的明文消息会转换成带收发方的普通用户消息。
 - 依据[套餐接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，网关省略 `prompt_cache_retention`，并从混合工具声明中移除可选的 Responses `tool_search`。只有检索工具或显式指定它时，请改为直接声明需要的工具。
 - 旧会话若仍报 `subscription_sharing_unsupported_capability`，且提示含 `agent_message:encrypted_content`，请新建会话重新派发任务。网关不解密、不丢弃已有密文，也不会将不透明的单串参数推定为明文。若新会话仍失败，排查时只需提供错误码、参数名、结构标签和请求编号。
 
