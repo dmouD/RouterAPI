@@ -28,7 +28,14 @@ import { id, type Store } from '../store.ts'
 import { PlanError, responses, safeSessionId, safeTurnState, type PlanEvent } from './inference.ts'
 import type { Management } from './management.ts'
 import { enabled, ExpiredGrant } from './oauth.ts'
-import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
+import {
+  isRecord,
+  normalizeAgentCall,
+  normalizePlanTools,
+  restoreCollaborationItem,
+  restoreCollaborationToolChoice,
+  restoreCollaborationTools,
+} from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
 
 const record = z.record(z.string(), z.unknown())
@@ -222,16 +229,25 @@ function parseRequest(body: unknown) {
   const normalized = normalizePlanInput(
     typeof value.input === 'string' ? [{ role: 'user', content: value.input }] : value.input,
   )
-  const { tools, input: turns } = normalizePlanTools(value, normalized.input)
+  const {
+    tools,
+    tool_choice,
+    input: turns,
+    collaborationAlias,
+  } = normalizePlanTools(value, normalized.input)
   requireThat(turns.length > 0, 400, '套餐请求缺少有效的对话输入')
   const reasoning = normalized.reasoningEffort
     ? { ...(value.reasoning ?? {}), effort: normalized.reasoningEffort }
     : value.reasoning
   return {
-    ...value,
-    ...(reasoning !== undefined ? { reasoning } : {}),
-    tools,
-    input: turns,
+    payload: {
+      ...value,
+      ...(reasoning !== undefined ? { reasoning } : {}),
+      tools,
+      ...(tool_choice !== undefined ? { tool_choice } : {}),
+      input: turns,
+    },
+    collaborationAlias,
   }
 }
 
@@ -258,9 +274,21 @@ const resultFields = new Set([
   'output_text',
   'metadata',
 ])
-function publicResult(data: Record<string, unknown>) {
+function publicResult(data: Record<string, unknown>, collaborationAlias?: string) {
   const result = Object.fromEntries(Object.entries(data).filter(([key]) => resultFields.has(key)))
-  if (Array.isArray(result.output)) result.output = result.output.map(normalizeAgentCall)
+  if (Array.isArray(result.output)) {
+    result.output = result.output.map((item) =>
+      normalizeAgentCall(restoreCollaborationItem(item, collaborationAlias)),
+    )
+  }
+  if (collaborationAlias) {
+    if (Array.isArray(result.tools)) {
+      result.tools = restoreCollaborationTools(result.tools, collaborationAlias)
+    }
+    if (result.tool_choice !== undefined) {
+      result.tool_choice = restoreCollaborationToolChoice(result.tool_choice, collaborationAlias)
+    }
+  }
   return result
 }
 const eventFields = new Set([
@@ -285,10 +313,14 @@ const eventFields = new Set([
   'action',
   'search_results',
 ])
-function publicEvent(frame: PlanEvent) {
+function publicEvent(frame: PlanEvent, collaborationAlias?: string) {
   const data = Object.fromEntries(Object.entries(frame).filter(([key]) => eventFields.has(key)))
-  if (frame.type === 'response.output_item.done') data.item = normalizeAgentCall(frame.item)
-  if (frame.response) data.response = publicResult(frame.response)
+  if (frame.type === 'response.output_item.added') {
+    data.item = restoreCollaborationItem(frame.item, collaborationAlias)
+  } else if (frame.type === 'response.output_item.done') {
+    data.item = normalizeAgentCall(restoreCollaborationItem(frame.item, collaborationAlias))
+  }
+  if (frame.response) data.response = publicResult(frame.response, collaborationAlias)
   return data
 }
 
@@ -609,8 +641,8 @@ export class PlanPool {
       404,
       '套餐号池提供 Models 和 Responses 接口',
     )
-    const payload = parseRequest(await readJson(req, 16 * 1024 * 1024))
-    await this.invoke(key, req, res, payload, diagnostic, { pin })
+    const parsed = parseRequest(await readJson(req, 16 * 1024 * 1024))
+    await this.invoke(key, req, res, parsed, diagnostic, { pin })
   }
   async benchmark(key: APIKey, req: IncomingMessage, res: ServerResponse, job: Job) {
     return observeGateway(this.db, '/v1/responses', undefined, async (diagnostic) => {
@@ -623,13 +655,14 @@ export class PlanPool {
     authenticated: APIKey,
     req: IncomingMessage,
     res: ServerResponse,
-    payload: ReturnType<typeof parseRequest>,
+    parsed: ReturnType<typeof parseRequest>,
     diagnostic: GatewayDiagnostic,
     { pin, job }: { pin?: string; job?: never } | { job: Job; pin?: never },
   ) {
     const key = currentKey(this.db, authenticated)
     requireThat(key.scope === 'chatgpt', 403, '请使用套餐密钥')
     const { owner } = key
+    const { payload, collaborationAlias } = parsed
     const { model, stream } = payload
     diagnostic.stream = stream
     diagnostic.mark('validated')
@@ -742,7 +775,11 @@ export class PlanPool {
               }
               if (
                 !res.write(
-                  'event: ' + frame.type + '\ndata: ' + JSON.stringify(publicEvent(frame)) + '\n\n',
+                  'event: ' +
+                    frame.type +
+                    '\ndata: ' +
+                    JSON.stringify(publicEvent(frame, collaborationAlias)) +
+                    '\n\n',
                 )
               )
                 await once(res, 'drain', { signal })
@@ -816,7 +853,7 @@ export class PlanPool {
             else {
               res.setHeader('x-routerapi-profile', profileId)
               if (responseTurnState) res.setHeader('x-codex-turn-state', responseTurnState)
-              json(res, publicResult(completed))
+              json(res, publicResult(completed, collaborationAlias))
             }
             return
           } catch (error) {
