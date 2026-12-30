@@ -2,6 +2,7 @@ import { allowsModel, type KeyScope } from '../src/lib/workspace.ts'
 import type { ChannelRecord } from './channels.ts'
 import { requireThat } from './config.ts'
 import type { APIKey } from './repository.ts'
+import { PlanSessions } from './chatgpt/plan-sessions.ts'
 
 type Candidate = ChannelRecord & { quotaTier?: number }
 
@@ -20,12 +21,31 @@ type Active = {
 
 // 每个独立 RouterAPI 实例共用一个计数器，包含网关流式请求和智商测试。
 export class ChannelTraffic {
+  readonly sessions = { api: new PlanSessions(), chatgpt: new PlanSessions() }
   private active = new Set<Active>()
   private upstreams = new Map<string, number>()
   private weights = new Map<string, number[]>()
 
   get inFlight() {
     return this.active.size
+  }
+
+  activeSessions(scope: 'all' | KeyScope) {
+    return scope === 'all'
+      ? this.sessions.api.active() + this.sessions.chatgpt.active()
+      : this.sessions[scope].active()
+  }
+
+  // 调度器内部只传递匿名占用数。不同用户的同名默认渠道各自计算。
+  channelLoads() {
+    const counts = new Map<string, { owner: string; channelId: string; count: number }>()
+    for (const { owner, channelId } of this.active) {
+      const key = owner + ':' + channelId
+      const entry = counts.get(key) ?? { owner, channelId, count: 0 }
+      entry.count++
+      counts.set(key, entry)
+    }
+    return [...counts.values()]
   }
 
   snapshot() {
@@ -141,5 +161,7 @@ export class ChannelTraffic {
   close() {
     for (const slot of this.active) slot.controller.abort()
     this.weights.clear()
+    this.sessions.api.clear()
+    this.sessions.chatgpt.clear()
   }
 }

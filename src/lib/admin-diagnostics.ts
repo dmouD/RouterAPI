@@ -1,5 +1,6 @@
 import * as z from 'zod/mini'
 import { diagnosticOutlets, diagnosticReasons, diagnosticStepsSchema } from './diagnostic-events.ts'
+import { switchReasons } from './admin-cache.ts'
 import { upstreamIdPattern } from './admin-monitor.ts'
 
 const count = z.int().check(z.nonnegative())
@@ -59,6 +60,7 @@ export const adminDiagnosticSchema = z.extend(summary, {
       model,
       health: z.boolean(),
       outlet: z.nullable(z.enum(diagnosticOutlets)),
+      switchReason: z.nullable(z.enum(switchReasons)),
       ...outcome,
       ...usage,
     }),

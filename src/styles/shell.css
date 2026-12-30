@@ -260,6 +260,25 @@
   gap: 4px;
   flex: none;
 }
+.top-actions .alert-bell {
+  position: relative;
+}
+.alert-bell > span {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 0;
+  right: -2px;
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 3px;
+  border-radius: 12px;
+  background: var(--red);
+  color: var(--card);
+  font-weight: 650;
+  font-size: 10px;
+  line-height: 1;
+}
 .menu-button {
   display: none;
 }

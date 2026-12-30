@@ -5,6 +5,7 @@ import {
   type AdminDiagnosticData,
   type AdminDiagnosticsData,
 } from '../src/lib/admin-diagnostics.ts'
+import { switchReasons } from '../src/lib/admin-cache.ts'
 import { monitorRanges, monitorWindowMs, upstreamIdPattern } from '../src/lib/admin-monitor.ts'
 import {
   diagnosticReasons,
@@ -31,6 +32,7 @@ const listQuery = z.strictObject({
     .optional(),
   status: z.union([z.int().min(100).max(599), z.enum(['success', 'failed'])]).optional(),
   reason: z.enum(diagnosticReasons).optional(),
+  switchReason: z.enum(switchReasons).optional(),
   page: adminPage,
 })
 
@@ -81,6 +83,13 @@ export function adminDiagnostics(db: Store, input: unknown): AdminDiagnosticsDat
     filters.push('owner=?')
     args.push(userId)
   }
+  if (query.switchReason) {
+    // 切换原因属于转入账号的尝试，最终请求可能已成功。每个请求仍只返回一行。
+    filters.push(
+      'accountChanges>0 AND EXISTS(SELECT 1 FROM gateway_attempts a WHERE a.requestId=r.id AND a.switchReason=?)',
+    )
+    args.push(query.switchReason)
+  }
   if (query.requestId) {
     filters.push('id=?')
     args.push(query.requestId)
@@ -105,7 +114,7 @@ export function adminDiagnostics(db: Store, input: unknown): AdminDiagnosticsDat
   }
   const where = filters.join(' AND ')
   const { total } = db.one<{ total: number }>(
-    `SELECT count(*) AS total FROM gateway_requests WHERE ${where}`,
+    `SELECT count(*) AS total FROM gateway_requests r WHERE ${where}`,
     ...args,
   )!
   const pageSize = adminPageSize
@@ -145,7 +154,7 @@ export function adminDiagnostic(db: Store, input: unknown): AdminDiagnosticData 
   // 按最近一次尝试倒序取样，再按实际顺序展示，保证包含最终结果。
   const attempts = db
     .all<AttemptRow>(
-      `SELECT seq, accountPrefix, upstreamId, model, health, outlet, time, duration, ttft, status, reason, ${usage}
+      `SELECT seq, accountPrefix, upstreamId, model, health, outlet, switchReason, time, duration, ttft, status, reason, ${usage}
        FROM gateway_attempts WHERE requestId=? ORDER BY seq DESC LIMIT 50`,
       requestId,
     )

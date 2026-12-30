@@ -1,0 +1,48 @@
+.cache-trend .admin-plot-bars > div {
+  height: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  padding-inline: min(0.3%, 2px);
+}
+.cache-trend .admin-plot-bars > [data-selected='true'] {
+  background: var(--blue-bg);
+  outline: 1px solid var(--blue-edge);
+}
+.cache-trend .admin-plot-bars span {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+}
+.cache-trend .admin-plot-bars span[style] {
+  min-height: 2px;
+}
+.cache-trend .row small::before {
+  display: inline-block;
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+.cache-trend .admin-plot-bars span:first-child,
+.cache-trend .row small:first-child::before,
+.cache-page .cache-reasons li i {
+  background: var(--action);
+}
+.cache-trend .admin-plot-bars span:last-child,
+.cache-trend .row small:last-child::before {
+  background: var(--ok);
+}
+.cache-page .admin-filters {
+  max-width: 100%;
+}
+@media (max-width: 460px) {
+  .cache-trend .admin-plot-bars > div {
+    padding-inline: 0;
+    gap: 0;
+  }
+  .cache-trend {
+    padding-inline: 12px;
+  }
+}

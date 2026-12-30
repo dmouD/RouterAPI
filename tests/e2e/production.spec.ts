@@ -83,6 +83,11 @@ test('独立生产进程首次初始化，重启保留登录和密钥，私有�
       headers: { Authorization: 'Bearer ' + value },
     })
     expect(await models.json()).toEqual({ object: 'list', data: [] })
+    await page.goto(server.url + '/admin/cache')
+    await expect(page.getByLabel('缓存与会话指标')).toBeVisible()
+    await page.goto(server.url + '/admin/alerts?tab=rules')
+    await expect(page.getByRole('heading', { name: '实例告警规则' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '订阅告警邮件' })).toBeDisabled()
     await page.goto(server.url + '/admin/diagnostics?requestId=' + requestId)
     await expect(page.getByRole('dialog')).toContainText('密钥无效或已停用')
     for (const path of [

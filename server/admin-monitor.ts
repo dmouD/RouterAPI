@@ -12,6 +12,10 @@ import {
   type MonitorRange,
   type MonitorUpstream,
 } from '../src/lib/admin-monitor.ts'
+import { adminCacheSchema, cacheScopes, type CacheScope } from '../src/lib/admin-cache.ts'
+import type { AlertRule } from '../src/lib/admin-alerts.ts'
+import type { CacheSnapshot } from './cache-stats.ts'
+import type { AlertSamples } from './alert-samples.ts'
 import { Problem, requireThat, type Config } from './config.ts'
 import { empty, type MonitorSnapshot } from './monitor-stats.ts'
 import type { Store } from './store.ts'
@@ -29,13 +33,18 @@ function grade({ requests, successes }: MonitorMetrics): MonitorUpstream['health
   return successes * 100 >= requests * monitorThresholds.degraded ? 'degraded' : 'unhealthy'
 }
 
-type Waiter = { resolve: (data: MonitorSnapshot) => void; reject: (reason: unknown) => void }
+type Snapshot = MonitorSnapshot | CacheSnapshot | AlertSamples
+type Query =
+  | { kind: 'cache'; scope: CacheScope; range: MonitorRange }
+  | { kind: 'monitor'; upstreamId?: string; range: MonitorRange }
+  | { kind: 'alerts'; rules: AlertRule[] }
+type Waiter = { resolve: (data: Snapshot) => void; reject: (reason: unknown) => void }
 type Traffic = { inFlight: number; upstreams: Map<string, number> }
 
-// 每个实例只在打开监控后创建一个只读工作线程，避免大窗口排序阻塞网关和流式输出。
+// 监控、缓存分析与告警共用一个只读工作线程，避免大窗口排序阻塞网关和流式输出。
 // 相同筛选共用未完成的查询。只缓存汇总数据，不缓存权限、配置和当前并发。
 export class AdminMonitor {
-  private cache = new Map<string, MonitorSnapshot>()
+  private cache = new Map<string, MonitorSnapshot | CacheSnapshot>()
   private pending = new Map<string, Waiter[]>()
   private worker?: Worker
   private closed = false
@@ -54,15 +63,15 @@ export class AdminMonitor {
       execArgv: ['--experimental-strip-types'],
       env: {},
     })
-    worker.on('message', ({ key, data }: { key: string; data: MonitorSnapshot }) => {
+    worker.on('message', ({ key, data }: { key: string; data: Snapshot }) => {
       const waiting = this.pending.get(key)
       if (!waiting || worker !== this.worker) return
       this.pending.delete(key)
-      const attempts = Array.from(data.bySource.values()).reduce(
-        (sum, row) => sum + row.requests,
-        0,
-      )
-      if (Math.max(data.totals.requests, attempts) >= 1000) {
+      const attempts =
+        'bySource' in data
+          ? Array.from(data.bySource.values()).reduce((sum, row) => sum + row.requests, 0)
+          : 0
+      if (!('signals' in data) && Math.max(data.totals.requests, attempts) >= 1000) {
         const oldest = this.cache.keys().next()
         if (this.cache.size >= 8 && !oldest.done) this.cache.delete(oldest.value)
         this.cache.set(key, data)
@@ -83,23 +92,46 @@ export class AdminMonitor {
     return worker
   }
 
-  private async history(range: MonitorRange, upstreamId?: string) {
+  private async history(query: Query, now = Date.now()) {
     requireThat(!this.closed, 503, '实例正在关闭')
-    const now = Date.now()
-    const key = range + ':' + (upstreamId ?? '')
+    const key = JSON.stringify(query)
     const last = this.cache.get(key)
-    if (last && last.now <= now && now - last.now < monitorSnapshotMs[range]) return last
+    if (
+      last &&
+      query.kind !== 'alerts' &&
+      last.now <= now &&
+      now - last.now < monitorSnapshotMs[query.range]
+    )
+      return last
     this.cache.delete(key)
-    return new Promise<MonitorSnapshot>((resolve, reject) => {
+    return new Promise<Snapshot>((resolve, reject) => {
       const waiting = this.pending.get(key)
       if (waiting) {
         waiting.push({ resolve, reject })
         return
       }
       requireThat(this.pending.size < 8, 503, '正在汇总其他时段，请稍后重试')
-      this.reader().postMessage({ key, now, range, upstreamId })
+      this.reader().postMessage({ key, now, ...query })
       this.pending.set(key, [{ resolve, reject }])
     })
+  }
+
+  async readCache(input: unknown, active: (scope: CacheScope) => number) {
+    const { range, scope } = z
+      .strictObject({
+        range: z.enum(monitorRanges).default('24h'),
+        scope: z.enum(cacheScopes).default('all'),
+      })
+      .parse(input)
+    const result = await this.history({ kind: 'cache', range, scope })
+    requireThat('reasons' in result, 503, '暂时无法读取缓存分析')
+    return adminCacheSchema.parse({ ...result, range, scope, active: active(scope) })
+  }
+
+  async readAlerts(rules: AlertRule[], now: number) {
+    const result = await this.history({ kind: 'alerts', rules }, now)
+    requireThat('signals' in result, 503, '暂时无法汇总告警数据')
+    return result.signals
   }
 
   async close() {
@@ -121,7 +153,9 @@ export class AdminMonitor {
         404,
         '未找到此上游',
       )
-    const { bySource, ...data } = await this.history(range, upstreamId)
+    const result = await this.history({ kind: 'monitor', range, upstreamId })
+    requireThat('bySource' in result, 503, '暂时无法读取运行监控')
+    const { bySource, ...data } = result
     const live = traffic()
     const sources = upstreamOptions(this.config, this.db).map((item) => ({
       id: item.id,

@@ -64,6 +64,26 @@ CREATE TABLE IF NOT EXISTS admin_grants (
  userId TEXT PRIMARY KEY REFERENCES users(id),actor TEXT NOT NULL REFERENCES users(id),
  permissions TEXT,expires INTEGER,updated INTEGER NOT NULL,version INTEGER NOT NULL,
  CHECK(userId<>actor),CHECK(version>0));
+-- 告警只保留规则、匿名汇总和通知状态。地址始终取自仍有权限的订阅者本人。
+CREATE TABLE IF NOT EXISTS alert_rules (
+ kind TEXT PRIMARY KEY, settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_alerts (
+ id TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, opened INTEGER NOT NULL,
+ lastSeen INTEGER NOT NULL, hits INTEGER NOT NULL, value REAL NOT NULL, samples INTEGER NOT NULL,
+ baseline REAL, threshold INTEGER NOT NULL, acknowledged INTEGER, mutedUntil INTEGER, resolved INTEGER,
+ resolution TEXT, missing INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1);
+CREATE UNIQUE INDEX IF NOT EXISTS alert_active ON admin_alerts(kind,subject) WHERE resolved IS NULL;
+CREATE INDEX IF NOT EXISTS alert_history ON admin_alerts(resolved DESC,opened DESC);
+CREATE TABLE IF NOT EXISTS alert_subscriptions (
+ userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+ alertId TEXT NOT NULL REFERENCES admin_alerts(id) ON DELETE CASCADE,
+ userId TEXT NOT NULL REFERENCES alert_subscriptions(userId) ON DELETE CASCADE,
+ phase TEXT NOT NULL CHECK(phase IN ('opened','resolved')),
+ status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','failed','skipped')),
+ nextAt INTEGER NOT NULL, sent INTEGER, PRIMARY KEY(alertId,userId,phase));
+CREATE INDEX IF NOT EXISTS alert_outbox ON alert_deliveries(status,nextAt);
+CREATE INDEX IF NOT EXISTS alert_recipient ON alert_deliveries(userId,phase,sent DESC);
 CREATE TABLE IF NOT EXISTS resource_quotas (
  owner TEXT PRIMARY KEY REFERENCES users(id), accounts INTEGER, profiles INTEGER, lines INTEGER,
  channels INTEGER, keys INTEGER, stackRewards INTEGER NOT NULL DEFAULT 1 CHECK(stackRewards IN (0,1)),
@@ -206,6 +226,12 @@ export class Store {
           if (!columns.has(name)) this.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
       }
       addColumns('admin_audit', { details: 'TEXT' })
+      addColumns('gateway_requests', {
+        sessionEvent: 'TEXT',
+        accountChanges: 'INTEGER NOT NULL DEFAULT 0',
+        channelChanges: 'INTEGER NOT NULL DEFAULT 0',
+      })
+      addColumns('gateway_attempts', { switchReason: 'TEXT' })
       // 只在旧库升级时认定原始管理员，随后始终按固定的用户 ID 识别。
       this.run(`INSERT OR IGNORE INTO meta(name,value)
         SELECT 'instance-owner',id FROM users WHERE admin=1 ORDER BY rowid LIMIT 1`)
@@ -406,17 +432,42 @@ export class Store {
   all<T>(sql: string, ...args: SQLInputValue[]): T[] {
     return this.conn.prepare(sql).all(...args) as T[]
   }
+  lastWriteFailure?: number
+  private noteWriteFailure(error: unknown) {
+    // 约束冲突属于业务校验。只记录存储故障的发生时间，不保留 SQL、参数或错误正文。
+    if (
+      error instanceof Error &&
+      'errcode' in error &&
+      typeof error.errcode === 'number' &&
+      [5, 6, 7, 8, 10, 11, 13, 14, 15, 26].includes(error.errcode & 255)
+    )
+      this.lastWriteFailure = Date.now()
+  }
   run(sql: string, ...args: SQLInputValue[]) {
-    return this.conn.prepare(sql).run(...args).changes
+    try {
+      return this.conn.prepare(sql).run(...args).changes
+    } catch (error) {
+      this.noteWriteFailure(error)
+      throw error
+    }
   }
   atomic<T>(work: () => T) {
-    this.conn.exec('BEGIN IMMEDIATE')
+    let began = false
     try {
+      this.conn.exec('BEGIN IMMEDIATE')
+      began = true
       const result = work()
       this.conn.exec('COMMIT')
       return result
     } catch (error) {
-      this.conn.exec('ROLLBACK')
+      this.noteWriteFailure(error)
+      if (began) {
+        try {
+          this.conn.exec('ROLLBACK')
+        } catch {
+          // SQLITE_FULL 等存储故障可能已自动回滚，向调用者保留最初的错误。
+        }
+      }
       throw error
     }
   }

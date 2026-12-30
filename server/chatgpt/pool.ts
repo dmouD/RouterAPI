@@ -28,7 +28,6 @@ import { id, type Store } from '../store.ts'
 import { PlanError, responses, safeSessionId, safeTurnState, type PlanEvent } from './inference.ts'
 import type { Management } from './management.ts'
 import { enabled, ExpiredGrant } from './oauth.ts'
-import { PlanSessions } from './plan-sessions.ts'
 import { isRecord, normalizeAgentCall, normalizePlanTools } from './plan-tools.ts'
 import { profileLabel, type Profiles } from './profiles.ts'
 
@@ -312,7 +311,6 @@ export class PlanPool {
   private config: Config
   private management: Management
   private cursor = new Map<string, number>()
-  private sessions = new PlanSessions()
   private loads = new Map<string, { tokens: number; at: number }>()
   private traffic: ChannelTraffic
   constructor(
@@ -375,7 +373,7 @@ export class PlanPool {
   }
   close() {
     this.cursor.clear()
-    this.sessions.clear()
+    this.traffic.sessions.chatgpt.clear()
     this.loads.clear()
   }
   pause(owner: string, profileId: string, status: number, membership?: string) {
@@ -421,7 +419,7 @@ export class PlanPool {
       channelId ?? null,
       channelId ?? null,
     )
-    this.sessions.clearMembers(owner, new Set(rows.map((row) => row.membership)))
+    this.traffic.sessions.chatgpt.clearMembers(owner, new Set(rows.map((row) => row.membership)))
   }
   prioritize(owner: string, profileId: string) {
     const channelId = this.db.atomic(() => {
@@ -647,7 +645,7 @@ export class PlanPool {
     const threadId = safeSessionId(headers['thread-id']) ?? safeSessionId(headers['thread_id'])
     const sessionId = clientSession ?? threadId ?? safeSessionId(payload.prompt_cache_key)
     const turnState = safeTurnState(headers['x-codex-turn-state'])
-    const session = this.sessions.get(
+    const session = this.traffic.sessions.chatgpt.get(
       owner,
       model,
       clientSession ?? threadId ?? payload.prompt_cache_key,
@@ -705,6 +703,15 @@ export class PlanPool {
           let responseTurnState: string | undefined
           let outputStarted = false
           let benchmarkText = ''
+          if (session && !pin)
+            diagnostic.assignment(
+              this.db,
+              key,
+              session.track(
+                { channelId: channel.id, accountId: profileId },
+                session.membership === membership ? 'bound' : 'selected',
+              ),
+            )
           const observation = diagnostic.attempt(
             profileId,
             pin ? 'pinned' : session?.membership === membership ? 'bound' : 'selected',

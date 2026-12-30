@@ -187,6 +187,9 @@ export async function changeAdministrator(
       now,
       version + 1,
     )
+    // 续授已经到期的角色也必须重新订阅，避免重启或重新授权恢复旧收件人。
+    if (previous.role !== 'admin' || !grant?.permissions.includes('alerts'))
+      db.run('DELETE FROM alert_subscriptions WHERE userId=?', userId)
     db.run('DELETE FROM sessions WHERE owner=?', userId)
     const next = lookup(db, userId)
     const action = revoke

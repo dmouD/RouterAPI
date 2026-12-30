@@ -1,5 +1,15 @@
 import { AFFINITY_TTL_MS } from '../../src/lib/plan-scheduler.ts'
 import { digest } from '../store.ts'
+import type { DiagnosticReason } from '../../src/lib/diagnostic-events.ts'
+import type { SessionDecision } from '../../src/lib/admin-cache.ts'
+
+export type SessionTarget = { channelId: string; accountId: string; outcome?: DiagnosticReason }
+export type Assignment = {
+  decision: SessionDecision
+  previous?: SessionTarget
+  manual: boolean
+  target: SessionTarget
+}
 
 const maxSessions = 2048
 const maxTurnStates = 8
@@ -10,8 +20,37 @@ class PlanSession {
   private binding?: { membership: string; pending: number; confirmed: boolean }
   private route?: { membership: string; states: Set<string> }
 
-  constructor(now: number) {
+  private last?: SessionTarget
+  private manual = false
+  private expired: boolean
+  constructor(now: number, expired = false) {
     this.at = now
+    this.expired = expired
+  }
+
+  // 仅同步本地统计的起点。API 前序响应也会建立绑定，指向的账号不计为一次自动换号。
+  rememberTarget(target: SessionTarget) {
+    this.last = target
+    this.manual = false
+  }
+
+  // 仅供分析，不参与账号选择。只在自动调度实际落到账号时调用，绝不接收客户端标识或续轮数据。
+  track(target: SessionTarget, policy: 'bound' | 'selected' | 'rotated'): Assignment {
+    const previous = this.last
+    const decision: SessionDecision = !previous
+      ? this.expired
+        ? 'expired'
+        : 'new'
+      : !this.binding
+        ? 'unbound'
+        : policy === 'bound'
+          ? 'reused'
+          : policy === 'rotated' && previous.channelId === target.channelId
+            ? 'rotated'
+            : 'reassigned'
+    const manual = this.manual
+    this.rememberTarget(target)
+    return { previous, target, decision, manual }
   }
 
   get membership() {
@@ -20,7 +59,10 @@ class PlanSession {
 
   forget(members: ReadonlySet<string>) {
     // 显式指定账号可能只改变轮内状态，不能连带清理其他渠道的自动分配。
-    if (this.binding && members.has(this.binding.membership)) this.binding = undefined
+    if (this.binding && members.has(this.binding.membership)) {
+      this.binding = undefined
+      this.manual = true
+    }
     if (this.route && members.has(this.route.membership)) this.route = undefined
   }
 
@@ -71,7 +113,8 @@ export class PlanSessions {
     const key = `${owner}:${model}:${digest(value)}`
     const now = Date.now()
     const entry = this.entries.get(key)
-    const session = entry && now - entry.at < AFFINITY_TTL_MS ? entry : new PlanSession(now)
+    const session =
+      entry && now - entry.at < AFFINITY_TTL_MS ? entry : new PlanSession(now, !!entry?.membership)
     this.entries.delete(key)
     this.entries.set(key, session)
     if (this.entries.size > maxSessions) {
@@ -79,6 +122,13 @@ export class PlanSessions {
       if (oldest) this.entries.delete(oldest)
     }
     return session
+  }
+
+  active(now = Date.now()) {
+    let count = 0
+    for (const session of this.entries.values())
+      if (session.membership && now - session.at < AFFINITY_TTL_MS) count++
+    return count
   }
 
   clear(owner?: string) {
