@@ -39,6 +39,8 @@ import {
 import { profileLabel, type Profiles } from './profiles.ts'
 
 const record = z.record(z.string(), z.unknown())
+const harnessAgent = /^deepseek-harness\/\d[\w.+-]*(?:\s|$)/i
+const outputTokenLimit = z.int().positive()
 const input = z.strictObject({
   model: modelField,
   input: z.union([z.string().min(1), z.array(record).min(1)]),
@@ -211,10 +213,20 @@ export function inspectInputCapabilities(turns: Record<string, unknown>[]): stri
   return [...tags]
 }
 
-function parseRequest(body: unknown) {
+function parseRequest(body: unknown, userAgent = '') {
   const raw = record.parse(body)
   requireThat(raw.store !== true, 400, '套餐请求不支持保存响应，请使用 store: false')
   requireThat(!raw.previous_response_id, 400, '套餐请求不保存对话，请在 input 中提供完整上下文')
+  // Harness 默认发送输出上限，套餐端点不接受该字段。仅用于协议兼容，不能据此鉴权。
+  const omittedOutputLimit = raw.max_output_tokens !== undefined && harnessAgent.test(userAgent)
+  if (omittedOutputLimit) {
+    requireThat(
+      outputTokenLimit.safeParse(raw.max_output_tokens).success,
+      400,
+      'max_output_tokens 必须是正整数',
+    )
+    delete raw.max_output_tokens
+  }
   const extra = Object.keys(raw).filter((k) => !Object.hasOwn(input.shape, k))
   if (extra.length) {
     const key = extra.find((k) => /^[a-z_]{1,40}$/.test(k))
@@ -248,6 +260,7 @@ function parseRequest(body: unknown) {
       input: turns,
     },
     collaborationAlias,
+    omittedOutputLimit,
   }
 }
 
@@ -641,7 +654,8 @@ export class PlanPool {
       404,
       '套餐号池提供 Models 和 Responses 接口',
     )
-    const parsed = parseRequest(await readJson(req, 16 * 1024 * 1024))
+    const parsed = parseRequest(await readJson(req, 16 * 1024 * 1024), req.headers['user-agent'])
+    if (parsed.omittedOutputLimit) res.setHeader('x-routerapi-ignored-fields', 'max_output_tokens')
     await this.invoke(key, req, res, parsed, diagnostic, { pin })
   }
   async benchmark(key: APIKey, req: IncomingMessage, res: ServerResponse, job: Job) {

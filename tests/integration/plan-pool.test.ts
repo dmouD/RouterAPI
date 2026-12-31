@@ -665,6 +665,87 @@ it('套餐智商测试在明确拒绝后按策略换号，停用密钥后丢弃�
   expect(app.plan.inputs).toHaveLength(5)
 })
 
+it('DeepSeek Harness 的套餐请求省略输出上限，保留工具、推理、会话和实际用量', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const headers = {
+    'user-agent':
+      'deepseek-harness/0.4.0-rc.2 (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/web',
+  }
+  const turns = [{ role: 'user', content: [{ type: 'input_text', text: '示例' }] }]
+  const options = {
+    store: false,
+    prompt_cache_key: 'harness-session',
+    tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: {} } }],
+    reasoning: { effort: 'high' },
+    include: ['reasoning.encrypted_content'],
+  }
+  const stream = await api(value, turns, headers, {
+    ...options,
+    stream: true,
+    max_output_tokens: 128000,
+  })
+  expect(stream.status).toBe(200)
+  expect(stream.headers.get('x-routerapi-ignored-fields')).toBe('max_output_tokens')
+  expect(stream.headers.get('x-should-retry')).toBe('false')
+  const events = await stream.text()
+  expect(events).toContain('response.output_text.delta')
+  expect(events).toContain('response.completed')
+  expect(app.plan.inputs.at(-1)).toEqual({ ...options, model, input: turns, stream: true })
+  expect(app.plan.headers.at(-1)?.['session-id']).toBe(options.prompt_cache_key)
+  expect(app.plan.headers.at(-1)?.['user-agent']).toBeUndefined()
+  expect((await owner.state()).history[0]).toMatchObject({
+    status: 200,
+    input: 12,
+    output: 5,
+    cached: 2,
+  })
+
+  const json = await api(
+    value,
+    '示例',
+    { 'user-agent': 'deepseek-harness/0.4.1' },
+    { max_output_tokens: 512 },
+  )
+  expect(json.status).toBe(200)
+  expect(json.headers.get('x-routerapi-ignored-fields')).toBe('max_output_tokens')
+  expect(await json.json()).toMatchObject({ status: 'completed' })
+  expect(app.plan.inputs.at(-1)).not.toHaveProperty('max_output_tokens')
+
+  const configured = await api(value, turns, headers, options)
+  expect(configured.status).toBe(200)
+  expect(configured.headers.has('x-routerapi-ignored-fields')).toBe(false)
+  expect(app.plan.inputs).toHaveLength(4)
+})
+
+it('Harness 兼容只处理有效的正整数上限，其他客户端和不支持的参数仍在本地拒绝', async () => {
+  await joinPool()
+  const { value } = await addKey()
+  const headers = { 'user-agent': 'deepseek-harness/0.4.0' }
+  const limit = { max_output_tokens: 512 }
+  for (const agent of [
+    'OpenAI/JS',
+    'codex/1.0',
+    'other-deepseek-harness/1.0',
+    'deepseek-harness-preview/1.0',
+  ]) {
+    expect((await api(value, '示例', { 'user-agent': agent }, limit)).status).toBe(400)
+  }
+  for (const max_output_tokens of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '512', null]) {
+    expect((await api(value, '示例', headers, { max_output_tokens })).status).toBe(400)
+  }
+  for (const extra of [
+    { temperature: 0 },
+    { store: true },
+    { previous_response_id: 'resp_a' },
+    { max_tokens: 512 },
+  ]) {
+    expect((await api(value, '示例', headers, { ...limit, ...extra })).status).toBe(400)
+  }
+  expect(app.plan.inputs).toHaveLength(1)
+  expect(app.calls).toEqual([])
+})
+
 it('官方 SDK 可读套餐号池目录、文本及流，实际令牌用量不按 API 计价，保留工具输入', async () => {
   const id = await joinPool()
   const key = await addKey()
