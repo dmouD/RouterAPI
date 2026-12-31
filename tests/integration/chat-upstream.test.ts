@@ -55,6 +55,24 @@ function invoke(key: string, body: object = {}, path = '/v1/responses') {
   })
 }
 
+it('DeepSeek Harness 使用普通密钥时仍向 Chat Completions 上游传递输出上限', async () => {
+  const { key } = await setup()
+  // 模拟上游只在收到 max_tokens 为 256 时接受 ready- 开头的请求。
+  const response = await fetch(app.base + '/v1/responses', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + key.value,
+      'Content-Type': 'application/json',
+      'User-Agent': 'deepseek-harness/0.4.0',
+    },
+    body: JSON.stringify({ model: account.model, input: 'ready-harness', max_output_tokens: 256 }),
+  })
+  expect(response.status).toBe(200)
+  expect(response.headers.has('x-routerapi-ignored-fields')).toBe(false)
+  expect(await response.json()).toMatchObject({ status: 'completed' })
+  expect(app.plan.inputs).toHaveLength(0)
+})
+
 it('兼容渠道的账号拒绝、输出上限和内容过滤不参与服务健康评级，JSON 与流式结果一致', async () => {
   const { key } = await setup()
   const before = app.secondaryCalls.length

@@ -203,6 +203,16 @@ npm start
 - 只允许本人在同一台电脑上的客户端调用。套餐请求体限制为 16 MiB。HTTP 多轮会话请在 `input` 提交必要的历史。当前不支持 Compact、`previous_response_id`、`store: true`、`temperature` 等选项，详见[官方限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 - 默认遇到 401、403 或 429 时暂停本渠道的全部套餐账号。仅在明确选择「当次无感自动切换」、未指定账号且上游明确拒绝、尚未产生输出时，才会尝试同一渠道的另一个可用套餐账号。断流和超时不会重放。暂停账号需手动恢复，客户端也应关闭自动重试。按[官方错误说明](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)检查当前账号及应用限额。
 
+#### 接入 DeepSeek Harness
+
+1. 在 RouterAPI「接入指南」选择「API Key」或「套餐 API」，复制当前实例以 `/v1` 结尾的接口地址。
+2. 在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.zh.md) 打开「设置 → 模型 → 添加模型提供商 → 自定义模型 API」。提供商 ID 可填 `routerapi`，基础 URL 填上一步的地址，协议选 **OpenAI Responses**。即使普通渠道上游使用 Chat Completions，客户端也选择 Responses。
+3. 在该提供商的密钥栏填入 RouterAPI 签发的工作空间密钥，点击「获取可用模型」，勾选需要的模型并保存。新建会话时选择该提供商下的模型。
+
+Harness 默认附带 `max_output_tokens`，但 [ChatGPT 套餐接口](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) 不支持设置输出上限。使用套餐密钥时，网关识别以 `deepseek-harness/<版本>` 开头的 `User-Agent`，校验该字段为正整数后省略它，并返回响应头 `X-RouterAPI-Ignored-Fields: max_output_tokens`。**这个上限不会生效**，用量仍按实际响应记录。普通密钥的输出上限按原渠道协议传递。
+
+如果反向代理改写了 `User-Agent`，导致套餐请求提示不支持 `max_output_tokens`，可让代理保留原始客户端标识。也可以在 Harness 的 `cordis.patch.yml` 中找到该提供商，在 `compat` 下设置 [`supportsMaxOutputTokens: false`](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-pi-ai/README.md#run-with-reasoning-and-wire-compatibility)。已经使用此设置的客户端可以保持原配置。
+
 #### 套餐号池接入 CC Switch
 
 适用于用 CC Switch 管理 Codex CLI 或桌面版的用户。配置完成后，Codex 向自己的 RouterAPI 实例发送 Responses 请求，RouterAPI 依照套餐密钥权限和渠道策略选择账号。下文以 CC Switch v4.0.65 的直连模式为例。[添加供应商说明](https://github.com/farion1231/cc-switch/blob/v4.0.65/docs/user-manual/zh/2-providers/2.1-add.md)
