@@ -1,6 +1,41 @@
-import { chooseOption, expect, post, provision, state, test } from './fixture'
+import { adminTest, chooseOption, expect, post, provision, state, test } from './fixture'
 
 const admin = { email: 'admin@example.org', password: 'fixture-password' }
+
+adminTest('运行趋势只在选中时段有失败时显示失败次数', async ({ page, app }) => {
+  const { key } = await provision(page.request, '趋势测试', app.proxyPort)
+  const data = { model: 'test-model', input: 'sample', stream: true }
+  const sample = await page.request.post('/v1/responses', {
+    headers: { Authorization: 'Bearer ' + key.value },
+    data,
+  })
+  expect(sample.status()).toBe(200)
+  await post(page.request, 'login', admin)
+  await page.goto('/admin/monitor')
+  const trend = page.locator('.monitor-trend')
+  const slider = trend.getByRole('slider', { name: '查看时间段指标' })
+  await expect(trend).toContainText('1 次请求')
+  await expect(trend).not.toContainText('失败')
+  await expect(slider).toHaveAttribute('aria-valuetext', /1 次请求 · 成功 1 次$/)
+
+  expect((await page.request.post('/v1/responses', { data })).status()).toBe(401)
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(trend).toContainText('失败 1 次')
+  await expect(slider).toHaveAttribute('aria-valuetext', /2 次请求 · 成功 1 次 · 失败 1 次$/)
+  await slider.press('Home')
+  await expect(trend).toContainText('暂无请求')
+  await expect(trend).not.toContainText(/成功|失败/)
+  await slider.press('End')
+  await expect(trend).toContainText('失败 1 次')
+  await trend.getByRole('button', { name: 'Token' }).click()
+  await expect(trend).not.toContainText(/成功|失败/)
+
+  await page.getByRole('link', { name: '查看 默认上游 的健康统计' }).click()
+  await expect(slider).toHaveAttribute('aria-valuetext', /1 次尝试 · 成功 1 次$/)
+  await expect(trend).not.toContainText('失败')
+  await slider.press('Home')
+  await expect(trend).toContainText('暂无尝试')
+})
 
 test('网关总览区分本地拒绝和上游尝试，可按时段查看趋势、模型及关联诊断', async ({ page }) => {
   const { key } = await provision(page.request, '监控测试专用线路')

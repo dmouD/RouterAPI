@@ -141,14 +141,13 @@ function Trend({ trend, range, now, upstreamId }: AdminMonitorData) {
   const format = range === '7d' || range === '24h' ? day : clock
   const pos = Math.min(cursor ?? trend.length - 1, trend.length - 1)
   const row = trend[pos]
+  const unit = upstreamId ? '尝试' : '请求'
   const amount =
     row &&
     (metric === '请求量'
-      ? count(row.requests) +
-        (upstreamId ? ' 次尝试' : ' 次请求') +
-        ' · ' +
-        count(row.requests - row.successes) +
-        ' 次失败'
+      ? row.requests
+        ? count(row.requests) + ' 次' + unit
+        : '暂无' + unit
       : metric === 'Token'
         ? row.metered
           ? count(row.tokens) + ' Token'
@@ -157,6 +156,12 @@ function Trend({ trend, range, now, upstreamId }: AdminMonitorData) {
   const readout =
     row &&
     format.format(row.time) + ' – ' + format.format(trend[pos + 1]?.time ?? now) + ' · ' + amount
+  const success =
+    metric === '请求量' && row?.successes ? '成功 ' + count(row.successes) + ' 次' : ''
+  const failure =
+    metric === '请求量' && row && row.requests > row.successes
+      ? '失败 ' + count(row.requests - row.successes) + ' 次'
+      : ''
   return (
     <section className="panel admin-trend monitor-trend">
       <div className="between">
@@ -196,7 +201,7 @@ function Trend({ trend, range, now, upstreamId }: AdminMonitorData) {
                 max={trend.length - 1}
                 value={pos}
                 aria-label="查看时间段指标"
-                aria-valuetext={readout}
+                aria-valuetext={[readout, success, failure].filter(Boolean).join(' · ')}
                 onChange={(e) => move(e.currentTarget.valueAsNumber)}
                 onPointerMove={(e) => {
                   if (e.pointerType !== 'mouse' || e.buttons) return
@@ -216,9 +221,14 @@ function Trend({ trend, range, now, upstreamId }: AdminMonitorData) {
               <span>{format.format(now)}</span>
             </div>
           </div>
-          <div className="between">
+          <div className="between monitor-readout">
             <small>{readout}</small>
-            {metric === '请求量' && <small className="monitor-failure-key">失败</small>}
+            {(success || failure) && (
+              <small className="row wrap monitor-outcomes">
+                {success && <span>{success}</span>}
+                {failure && <span className="monitor-failure">{failure}</span>}
+              </small>
+            )}
           </div>
         </>
       )}
