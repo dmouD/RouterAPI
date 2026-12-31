@@ -5,6 +5,7 @@ import { gzipSync, zstdCompressSync, brotliCompressSync, deflateSync } from 'nod
 import { settings, limits } from '../../server/config'
 import {
   readBytes,
+  readJson,
   validateHost,
   clientIp,
   personalAccess,
@@ -42,6 +43,40 @@ test('按字节同时限制压缩体、展开后的请求和不含长度的请�
   const oversized = input(Buffer.alloc(0), 'identity')
   oversized.headers['content-length'] = String(limits.body + 1)
   await expect(readBytes(oversized, limits.body)).rejects.toMatchObject({ status: 413 })
+})
+
+test('客户端上传请求体中途断开归类为 499，完整传输的非法 JSON 或损坏压缩仍返回 400', async () => {
+  for (const [encoding, partial] of [
+    ['identity', Buffer.from('{"model":"gpt')],
+    ['gzip', gzipSync(Buffer.from('{"model":"gpt-6.3-astra"}')).subarray(0, 8)],
+    ['zstd', zstdCompressSync(Buffer.from('{"model":"gpt-6.3-astra"}')).subarray(0, 8)],
+  ] as const) {
+    const req = new IncomingMessage(new Socket())
+    req.headers = { 'content-type': 'application/json', 'content-encoding': encoding }
+    req.complete = false
+    const pending = readJson(req, 4096)
+    req.push(partial)
+    queueMicrotask(() => {
+      req.aborted = true
+      req.emit('aborted')
+      req.destroy()
+    })
+    await expect(pending).rejects.toMatchObject({ status: 499 })
+  }
+
+  const alreadyAborted = new IncomingMessage(new Socket())
+  alreadyAborted.headers = { 'content-type': 'application/json' }
+  alreadyAborted.complete = false
+  alreadyAborted.aborted = true
+  await expect(readJson(alreadyAborted, 4096)).rejects.toMatchObject({ status: 499 })
+
+  const badJson = input(Buffer.from('{"broken"'), 'identity')
+  badJson.headers['content-type'] = 'application/json'
+  await expect(readJson(badJson, 4096)).rejects.toMatchObject({ status: 400 })
+
+  const badGzip = input(Buffer.from('not-gzip-data'), 'gzip')
+  badGzip.headers['content-type'] = 'application/json'
+  await expect(readJson(badGzip, 4096)).rejects.toMatchObject({ status: 400 })
 })
 
 test('只允许 HTTPS 上游和站点外的数据目录', () => {

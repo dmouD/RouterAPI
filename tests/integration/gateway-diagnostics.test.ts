@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -600,4 +601,43 @@ it('客户端主动断开不计入上游故障，网络或授权中断与无完�
     attempts: [{ health: false }],
   })
   expect((await monitor('default')).totals).toMatchObject({ requests: 1, interrupted: 1 })
+}, 15000)
+
+it('客户端上传请求体中途断开时记录为 499 客户端断开，不误记为 400 请求参数错误', async () => {
+  const url = new URL(app.base)
+  await new Promise<void>((resolve, reject) => {
+    const socket = connect(Number(url.port), url.hostname, () => {
+      const partial = '{"model":"test-model","input":"half'
+      socket.write(
+        [
+          `POST ${endpoint} HTTP/1.1`,
+          `Host: ${url.host}`,
+          `Authorization: Bearer ${owner.key.value}`,
+          'Content-Type: application/json',
+          'Content-Length: 4096',
+          '',
+          partial,
+        ].join('\r\n'),
+        () => {
+          setTimeout(() => {
+            socket.destroy()
+            resolve()
+          }, 30)
+        },
+      )
+    })
+    socket.on('error', reject)
+  })
+  await vi.waitFor(async () => {
+    const list = await owner.call('/api/admin/diagnostics', {
+      source: 'gateway',
+      view: 'inference',
+    })
+    expect(list.total).toBe(1)
+    expect(list.items[0]).toMatchObject({
+      status: 499,
+      reason: 'client_closed',
+      attemptCount: 0,
+    })
+  })
 }, 15000)
