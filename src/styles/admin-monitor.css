@@ -16,8 +16,7 @@
 .monitor-name svg {
   flex-shrink: 0;
 }
-.monitor-health,
-.monitor-failure-key {
+.monitor-health {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -25,8 +24,7 @@
   font-size: 13px;
   white-space: nowrap;
 }
-.monitor-health::before,
-.monitor-failure-key::before {
+.monitor-health::before {
   content: '';
   width: 7px;
   height: 7px;
@@ -40,7 +38,7 @@
   color: var(--warn);
 }
 .monitor-health[data-health='unhealthy'],
-.monitor-failure-key {
+.monitor-failure {
   color: var(--red);
 }
 .monitor-trend .admin-plot-bars {
@@ -54,6 +52,21 @@
   display: block;
   background: var(--red);
   min-height: 1px;
+}
+.monitor-readout {
+  row-gap: 4px;
+}
+.monitor-outcomes span::before {
+  display: inline-block;
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--action);
+}
+.monitor-outcomes .monitor-failure::before {
+  background: currentColor;
 }
 .monitor-errors ol {
   padding: 0;
